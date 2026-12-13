@@ -1,0 +1,237 @@
+package kernel
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/owl-agent/owl/core/workspace"
+	"github.com/owl-agent/owl/pkg/sdk"
+)
+
+func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
+	ws := v1.Group("/workspaces")
+	{
+		ws.GET("", func(c *gin.Context) {
+			list, err := svc.Workspaces.List(c.Request.Context())
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, list)
+		})
+
+		ws.POST("", func(c *gin.Context) {
+			var body struct {
+				Name              string                `json:"name"`
+				Description       string                `json:"description"`
+				Paths             json.RawMessage       `json:"paths"`
+				MemoryEnabled     *bool                 `json:"memory_enabled,omitempty"`
+				MemoryStorageMode sdk.MemoryStorageMode `json:"memory_storage_mode,omitempty"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			type pathInput struct {
+				Path     string `json:"path"`
+				Readonly bool   `json:"readonly"`
+			}
+			var strPaths []string
+			var objPaths []pathInput
+			if len(body.Paths) > 0 && string(body.Paths) != "null" {
+				var tryStrings []string
+				if err := json.Unmarshal(body.Paths, &tryStrings); err == nil {
+					for _, p := range tryStrings {
+						if trimmed := strings.TrimSpace(p); trimmed != "" {
+							strPaths = append(strPaths, trimmed)
+						}
+					}
+				} else if err2 := json.Unmarshal(body.Paths, &objPaths); err2 == nil {
+					for _, p := range objPaths {
+						if trimmed := strings.TrimSpace(p.Path); trimmed != "" {
+							strPaths = append(strPaths, trimmed)
+						}
+					}
+				} else {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "invalid paths field"})
+					return
+				}
+			}
+
+			created, err := svc.Workspaces.Create(c.Request.Context(), body.Name, body.Description, strPaths)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+
+			if len(objPaths) > 0 {
+				readonlyByCanon := make(map[string]bool, len(objPaths))
+				for _, op := range objPaths {
+					if op.Readonly {
+						if canon, cerr := workspace.CanonicalizePath(op.Path); cerr == nil {
+							readonlyByCanon[canon] = true
+						}
+					}
+				}
+				for _, wp := range created.Paths {
+					if readonlyByCanon[wp.Path] {
+						_ = svc.Workspaces.SetPathReadonly(c.Request.Context(), created.ID, wp.ID, true)
+					}
+				}
+			}
+
+			if body.MemoryEnabled != nil || body.MemoryStorageMode != "" {
+				enabled := created.MemoryEnabled
+				if body.MemoryEnabled != nil {
+					enabled = *body.MemoryEnabled
+				}
+				mode := created.MemoryStorageMode
+				if body.MemoryStorageMode != "" {
+					mode = body.MemoryStorageMode
+				}
+				if updated, err := svc.Workspaces.SetMemoryConfig(c.Request.Context(), created.ID, enabled, mode); err == nil {
+					created = updated
+				}
+			}
+			if refreshed, err := svc.Workspaces.Get(c.Request.Context(), created.ID); err == nil {
+				created = refreshed
+			}
+			c.JSON(http.StatusCreated, created)
+		})
+
+		ws.GET("/:id", func(c *gin.Context) {
+			item, err := svc.Workspaces.Get(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, item)
+		})
+
+		updateWS := func(c *gin.Context) {
+			var body struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			updated, err := svc.Workspaces.Update(c.Request.Context(), c.Param("id"), body.Name, body.Description)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, updated)
+		}
+		ws.PUT("/:id", updateWS)
+		ws.PATCH("/:id", updateWS)
+
+		ws.DELETE("/:id", func(c *gin.Context) {
+			if err := svc.Workspaces.Delete(c.Request.Context(), c.Param("id")); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		ws.POST("/:id/open-folder", func(c *gin.Context) {
+			openedPath, err := svc.Workspaces.OpenFolder(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "path": openedPath})
+		})
+
+		updateMemoryCfg := func(c *gin.Context) {
+			var body struct {
+				MemoryEnabled     *bool                  `json:"memory_enabled,omitempty"`
+				MemoryStorageMode *sdk.MemoryStorageMode `json:"memory_storage_mode,omitempty"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			wsID := c.Param("id")
+			existing, err := svc.Workspaces.Get(c.Request.Context(), wsID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			enabled := existing.MemoryEnabled
+			if body.MemoryEnabled != nil {
+				enabled = *body.MemoryEnabled
+			}
+			mode := existing.MemoryStorageMode
+			if body.MemoryStorageMode != nil && *body.MemoryStorageMode != "" {
+				mode = *body.MemoryStorageMode
+			}
+			if mode == "" {
+				mode = sdk.MemoryStorageAppData
+			}
+			updated, err := svc.Workspaces.SetMemoryConfig(c.Request.Context(), wsID, enabled, mode)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, updated)
+		}
+		ws.PUT("/:id/memory", updateMemoryCfg)
+		ws.PATCH("/:id/memory", updateMemoryCfg)
+
+		ws.POST("/:id/paths", func(c *gin.Context) {
+			var body struct {
+				Path     string `json:"path"`
+				Readonly bool   `json:"readonly"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			wp, err := svc.Workspaces.AddPath(c.Request.Context(), c.Param("id"), body.Path, body.Readonly)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, wp)
+		})
+
+		ws.DELETE("/:id/paths/:pathID", func(c *gin.Context) {
+			if err := svc.Workspaces.RemovePath(c.Request.Context(), c.Param("id"), c.Param("pathID")); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		setReadonly := func(c *gin.Context) {
+			var body struct {
+				Readonly bool `json:"readonly"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			wsID := c.Param("id")
+			pathID := c.Param("pathID")
+			if err := svc.Workspaces.SetPathReadonly(c.Request.Context(), wsID, pathID, body.Readonly); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if cur, err := svc.Workspaces.Get(c.Request.Context(), wsID); err == nil {
+				for _, wp := range cur.Paths {
+					if wp.ID == pathID {
+						c.JSON(http.StatusOK, wp)
+						return
+					}
+				}
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		ws.PATCH("/:id/paths/:pathID", setReadonly)
+		ws.PUT("/:id/paths/:pathID", setReadonly)
+	}
+}

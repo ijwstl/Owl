@@ -1,0 +1,364 @@
+package sdk
+
+import "encoding/json"
+
+// SessionMode defines whether a session is pure Chat or Workspace-bound Task.
+type SessionMode string
+
+const (
+	SessionModeChat SessionMode = "chat"
+	SessionModeTask SessionMode = "task"
+)
+
+// SessionApprovalPolicy controls per-session tool execution approval behavior.
+type SessionApprovalPolicy string
+
+const (
+	SessionApprovalDefault  SessionApprovalPolicy = "default"
+	SessionApprovalSmart    SessionApprovalPolicy = "smart"
+	SessionApprovalAllowAll SessionApprovalPolicy = "allow_all"
+)
+
+// SessionStatus tracks the current execution state of a session.
+type SessionStatus string
+
+const (
+	SessionStatusIdle            SessionStatus = "idle"
+	SessionStatusRunning         SessionStatus = "running"
+	SessionStatusWaitingApproval SessionStatus = "waiting_approval"
+	SessionStatusError           SessionStatus = "error"
+)
+
+// EventType enumerates all append-only session_events types.
+type EventType string
+
+const (
+	EventUserMessage       EventType = "user_message"
+	EventAssistantMessage  EventType = "assistant_message"
+	EventToolCall          EventType = "tool_call"
+	EventToolResult        EventType = "tool_result"
+	EventApprovalRequested EventType = "approval_requested"
+	EventApprovalResolved  EventType = "approval_resolved"
+	EventJobCallback       EventType = "job_callback"
+	EventSubagentSpawned   EventType = "subagent_spawned"
+	EventSubagentCompleted EventType = "subagent_completed"
+	EventModeUpgraded      EventType = "mode_upgraded"
+	EventSystemNotice      EventType = "system_notice"
+)
+
+// RiskLevel represents the three-tier HITL approval risk classification.
+type RiskLevel string
+
+const (
+	RiskL1Auto    RiskLevel = "L1"
+	RiskL2Session RiskLevel = "L2"
+	RiskL3Always  RiskLevel = "L3"
+)
+
+// Decision is the approval policy evaluation result.
+type Decision string
+
+const (
+	DecisionAllow Decision = "allow"
+	DecisionAsk   Decision = "ask"
+	DecisionDeny  Decision = "deny"
+)
+
+// ApprovalStatus tracks the lifecycle of a persisted approval ticket.
+type ApprovalStatus string
+
+const (
+	ApprovalPending   ApprovalStatus = "pending"
+	ApprovalApproved  ApprovalStatus = "approved"
+	ApprovalRejected  ApprovalStatus = "rejected"
+	ApprovalCancelled ApprovalStatus = "cancelled"
+)
+
+// MemoryStorageMode determines where project-level memory Markdown files live.
+type MemoryStorageMode string
+
+const (
+	MemoryStorageAppData         MemoryStorageMode = "app_data"
+	MemoryStorageWorkspaceDotOwl MemoryStorageMode = "workspace_dot_owl"
+)
+
+// WorkspacePath is a single root directory attached to a Workspace.
+type WorkspacePath struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Path        string `json:"path"`
+	Readonly    bool   `json:"readonly"`
+	CreatedAt   int64  `json:"created_at"`
+}
+
+// Workspace represents a multi-root project workspace.
+type Workspace struct {
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Description       string            `json:"description"`
+	MemoryEnabled     bool              `json:"memory_enabled"`
+	MemoryStorageMode MemoryStorageMode `json:"memory_storage_mode"`
+	Paths             []WorkspacePath   `json:"paths,omitempty"`
+	CreatedAt         int64             `json:"created_at"`
+	UpdatedAt         int64             `json:"updated_at"`
+}
+
+// Session represents a conversation or task, including child subagent sessions.
+type Session struct {
+	ID              string                `json:"id"`
+	Mode            SessionMode           `json:"mode"`
+	WorkspaceID     string                `json:"workspace_id,omitempty"`
+	ParentSessionID string                `json:"parent_session_id,omitempty"`
+	ParentRunID     string                `json:"parent_run_id,omitempty"`
+	SubagentRole    string                `json:"subagent_role,omitempty"`
+	Incognito       bool                  `json:"incognito"`
+	HeadEventID     string                `json:"head_event_id,omitempty"`
+	Title           string                `json:"title"`
+	Status          SessionStatus         `json:"status"`
+	ModelOverride   string                `json:"model_override,omitempty"`
+	ApprovalPolicy  SessionApprovalPolicy `json:"approval_policy"`
+	Pinned          bool                  `json:"pinned"`
+	PinnedAt        int64                 `json:"pinned_at,omitempty"`
+	CreatedAt       int64                 `json:"created_at"`
+	UpdatedAt       int64                 `json:"updated_at"`
+}
+
+// SessionEvent is an immutable append-only event recorded in session_events.
+type SessionEvent struct {
+	ID            string          `json:"id"`
+	SessionID     string          `json:"session_id"`
+	Seq           int64           `json:"seq"`
+	ParentEventID string          `json:"parent_event_id,omitempty"`
+	RunID         string          `json:"run_id,omitempty"`
+	EventType     EventType       `json:"event_type"`
+	SourceChannel string          `json:"source_channel"`
+	Payload       json.RawMessage `json:"payload"`
+	CreatedAt     int64           `json:"created_at"`
+}
+
+// UserSession represents an authenticated desktop user identity.
+type UserSession struct {
+	SessionID    string            `json:"session_id"`
+	UserID       string            `json:"user_id"`
+	DisplayName  string            `json:"display_name"`
+	Email        string            `json:"email,omitempty"`
+	AccessToken  string            `json:"-"`
+	RefreshToken string            `json:"-"`
+	ExpiresAt    int64             `json:"expires_at,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+}
+
+// LoginRequest carries credentials or parameters for AuthProvider.Login.
+type LoginRequest struct {
+	ProviderID string            `json:"provider_id"`
+	Username   string            `json:"username,omitempty"`
+	Password   string            `json:"-"`
+	Params     map[string]string `json:"params,omitempty"`
+}
+
+// Credentials holds resolved authentication headers for a model provider request.
+type Credentials struct {
+	Headers map[string]string `json:"-"`
+}
+
+// ModelCapabilities declares optional capabilities supported by a model.
+type ModelCapabilities struct {
+	ToolCalling bool `json:"tool_calling"`
+	Vision      bool `json:"vision"`
+	Reasoning   bool `json:"reasoning"`
+	MaxContext  int  `json:"max_context"`
+}
+
+// ModelMeta describes an available model from a provider.
+type ModelMeta struct {
+	ID           string            `json:"id"`
+	ProviderID   string            `json:"provider_id"`
+	Name         string            `json:"name"`
+	Capabilities ModelCapabilities `json:"capabilities"`
+}
+
+// ChatMessage is a single message in a model request/response conversation.
+type ChatMessage struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	Reasoning  string     `json:"reasoning,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolName   string     `json:"tool_name,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+}
+
+// ToolSchema describes a tool exposed to the LLM.
+type ToolSchema struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+// ChatRequest is passed to ModelProvider.ChatStream.
+type ChatRequest struct {
+	SessionID   string            `json:"session_id"`
+	RunID       string            `json:"run_id"`
+	ProviderID  string            `json:"provider_id"`
+	Model       string            `json:"model"`
+	Messages    []ChatMessage     `json:"messages"`
+	Tools       []ToolSchema      `json:"tools,omitempty"`
+	Temperature *float64          `json:"temperature,omitempty"`
+	MaxTokens   int               `json:"max_tokens,omitempty"`
+	ExtraHeader map[string]string `json:"extra_header,omitempty"`
+}
+
+// ChatChunk represents an incremental streaming chunk from a model.
+type ChatChunk struct {
+	ContentDelta       string     `json:"content_delta,omitempty"`
+	ReasoningDelta     string     `json:"reasoning_delta,omitempty"`
+	ToolCalls          []ToolCall `json:"tool_calls,omitempty"`
+	FinishReason       string     `json:"finish_reason,omitempty"`
+	PromptTokens       int        `json:"prompt_tokens,omitempty"`
+	CachedPromptTokens int        `json:"cached_prompt_tokens,omitempty"`
+	OutputTokens       int        `json:"output_tokens,omitempty"`
+	Err                error      `json:"-"`
+}
+
+// ChatResponse is the aggregated result of a completed LLM call.
+type ChatResponse struct {
+	Content            string     `json:"content"`
+	Reasoning          string     `json:"reasoning,omitempty"`
+	ToolCalls          []ToolCall `json:"tool_calls,omitempty"`
+	FinishReason       string     `json:"finish_reason,omitempty"`
+	PromptTokens       int        `json:"prompt_tokens,omitempty"`
+	CachedPromptTokens int        `json:"cached_prompt_tokens,omitempty"`
+	OutputTokens       int        `json:"output_tokens,omitempty"`
+	DurationMs         int64      `json:"duration_ms,omitempty"`
+	FirstTokenMs       int64      `json:"first_token_ms,omitempty"`
+	TokensPerSec       float64    `json:"tokens_per_sec,omitempty"`
+}
+
+// ToolCall represents a single model-invoked tool execution request.
+type ToolCall struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// ToolResult represents the outcome of executing a tool.
+type ToolResult struct {
+	ToolCallID string `json:"tool_call_id"`
+	ToolName   string `json:"tool_name"`
+	Content    string `json:"content"`
+	IsError    bool   `json:"is_error,omitempty"`
+	JobID      string `json:"job_id,omitempty"` // Set when a long-running tool promotes to background job
+}
+
+// ApprovalRequest represents a pending HITL approval broadcast to UI / IM channels.
+type ApprovalRequest struct {
+	ID              string          `json:"id"`
+	SessionID       string          `json:"session_id"`
+	OriginSessionID string          `json:"origin_session_id,omitempty"`
+	RunID           string          `json:"run_id"`
+	ToolCallID      string          `json:"tool_call_id"`
+	SourceType      string          `json:"source_type"`
+	SourceID        string          `json:"source_id"`
+	ToolName        string          `json:"tool_name"`
+	RiskLevel       RiskLevel       `json:"risk_level"`
+	Summary         json.RawMessage `json:"summary"`
+	Args            json.RawMessage `json:"args"`
+	Status          ApprovalStatus  `json:"status"`
+	CreatedAt       int64           `json:"created_at"`
+}
+
+// ChannelEvent represents an inbound message or interactive callback from a channel.
+type ChannelEvent struct {
+	ChannelID      string          `json:"channel_id"`
+	ExternalChatID string          `json:"external_chat_id"`
+	SenderID       string          `json:"sender_id"`
+	Kind           string          `json:"kind"` // "message" | "approval_action"
+	Text           string          `json:"text,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	Timestamp      int64           `json:"timestamp"`
+}
+
+// OutboundMessage is sent by Core to any ChannelAdapter.
+type OutboundMessage struct {
+	ChannelID      string          `json:"channel_id"`
+	ExternalChatID string          `json:"external_chat_id"`
+	SessionID      string          `json:"session_id"`
+	EventType      string          `json:"event_type"`
+	Text           string          `json:"text,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+}
+
+// AuditEvent is written to AuditSink for every sensitive agent or plugin operation.
+type AuditEvent struct {
+	ID             string          `json:"id"`
+	Actor          string          `json:"actor"`
+	Source         string          `json:"source"` // "agent" or "plugin:<id>"
+	SessionID      string          `json:"session_id,omitempty"`
+	Action         string          `json:"action"`
+	Decision       string          `json:"decision"`
+	PayloadSummary json.RawMessage `json:"payload_summary"`
+	CreatedAt      int64           `json:"created_at"`
+}
+
+// MemoryChunk represents a single indexed slice of Markdown memory or knowledge.
+type MemoryChunk struct {
+	ID             string    `json:"id"`
+	Scope          string    `json:"scope"` // "global" | "workspace"
+	Tier           string    `json:"tier"`  // "L1_core" | "L2_daily" | "knowledge"
+	WorkspaceID    string    `json:"workspace_id,omitempty"`
+	FilePath       string    `json:"file_path,omitempty"`
+	FileMtime      int64     `json:"file_mtime,omitempty"`
+	Archived       bool      `json:"archived"`
+	Content        string    `json:"content"`
+	Embedding      []float32 `json:"-"`
+	EmbeddingModel string    `json:"embedding_model,omitempty"`
+	CreatedAt      int64     `json:"created_at"`
+	UpdatedAt      int64     `json:"updated_at"`
+}
+
+// SearchQuery defines parameters for local memory/knowledge retrieval.
+type SearchQuery struct {
+	Query           string   `json:"query"`
+	Scopes          []string `json:"scopes,omitempty"`
+	WorkspaceID     string   `json:"workspace_id,omitempty"`
+	Tiers           []string `json:"tiers,omitempty"`
+	IncludeArchived bool     `json:"include_archived,omitempty"`
+	TopK            int      `json:"top_k,omitempty"`
+}
+
+// SearchHit is a ranked retrieval result.
+type SearchHit struct {
+	Chunk MemoryChunk `json:"chunk"`
+	Score float64     `json:"score"`
+	Mode  string      `json:"mode"` // "bm25" | "hybrid_rrf"
+}
+
+// BackgroundJob tracks a long-running shell, subagent, or plugin background job.
+type BackgroundJob struct {
+	ID            string `json:"id"`
+	SessionID     string `json:"session_id"`
+	RunID         string `json:"run_id,omitempty"`
+	JobType       string `json:"job_type"` // "shell" | "subagent" | "plugin"
+	Status        string `json:"status"`   // "running" | "completed" | "failed" | "cancelled" | "interrupted"
+	Description   string `json:"description"`
+	PID           int    `json:"pid,omitempty"`
+	LogPath       string `json:"log_path,omitempty"`
+	ExitCode      *int   `json:"exit_code,omitempty"`
+	ResultSummary string `json:"result_summary,omitempty"`
+	NotifyMode    string `json:"notify_mode"` // "wakeup_agent" | "notify_only"
+	StartedAt     int64  `json:"started_at"`
+	FinishedAt    *int64 `json:"finished_at,omitempty"`
+}
+
+// MemoryCandidate represents a proposed memory waiting in the Staging Inbox.
+type MemoryCandidate struct {
+	ID              string `json:"id"`
+	Scope           string `json:"scope"` // "global" | "workspace"
+	WorkspaceID     string `json:"workspace_id,omitempty"`
+	TargetTier      string `json:"target_tier"` // "L1_core" | "L2_daily"
+	SourceSessionID string `json:"source_session_id,omitempty"`
+	ProposedContent string `json:"proposed_content"`
+	ConflictChunkID string `json:"conflict_chunk_id,omitempty"`
+	Status          string `json:"status"` // "pending" | "accepted" | "rejected"
+	CreatedAt       int64  `json:"created_at"`
+	ResolvedAt      *int64 `json:"resolved_at,omitempty"`
+}

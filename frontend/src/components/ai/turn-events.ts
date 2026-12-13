@@ -1,0 +1,280 @@
+import type {
+  AssistantMessagePayload,
+  SessionEvent,
+  SubagentCompletedPayload,
+  SubagentSpawnedPayload,
+  ToolCallPayload,
+  ToolResultPayload,
+} from '../../types/owl';
+import { parseJsonSafe } from '../../utils/format';
+
+export interface TurnTelemetrySummary {
+  model?: string;
+  promptTokens: number;
+  cachedPromptTokens: number;
+  outputTokens: number;
+  tokensPerSec?: number;
+  firstTokenMs?: number;
+  stepCount: number;
+  createdAt: number;
+}
+
+export type TimelineItem =
+  | {
+      kind: 'assistant';
+      id: string;
+      event: SessionEvent;
+      payload: AssistantMessagePayload;
+      /** Populated ONLY on the final assistant message of a turn (run_id) so one answer shows one footer. */
+      turnTelemetry?: TurnTelemetrySummary;
+    }
+  | {
+      kind: 'tool';
+      id: string;
+      callEvent: SessionEvent;
+      call: ToolCallPayload;
+      resultEvent?: SessionEvent;
+      result?: ToolResultPayload;
+    }
+  | {
+      kind: 'subagent';
+      id: string;
+      spawnEvent: SessionEvent;
+      spawned: SubagentSpawnedPayload;
+      completedEvent?: SessionEvent;
+      completed?: SubagentCompletedPayload;
+    }
+  | {
+      kind: 'event';
+      id: string;
+      event: SessionEvent;
+    };
+
+/**
+ * Transforms a flat append-only SessionEvent stream into structured shadcn AI timeline items:
+ * 1. Pairs tool_call + tool_result by tool_call_id into single collapsible Tool items.
+ * 2. Pairs subagent_spawned + subagent_completed by child_session_id into single SubagentTrace items,
+ *    and suppresses redundant raw spawn_subagent tool cards when a matching SubagentTrace exists.
+ * 3. Aggregates consumption telemetry across all LLM rounds of a turn (run_id) and attaches it
+ *    strictly once to the final assistant_message of that turn (avoiding duplicate footers mid-turn).
+ */
+export function buildTimelineItems(
+  events: SessionEvent[],
+  activeStreamingRunId?: string
+): TimelineItem[] {
+  // 1. Index tool_result events by tool_call_id
+  const toolResultByCallId = new Map<
+    string,
+    { event: SessionEvent; payload: ToolResultPayload }
+  >();
+  for (const ev of events) {
+    if (ev.event_type === 'tool_result') {
+      const p = parseJsonSafe<ToolResultPayload>(ev.payload);
+      if (p?.tool_call_id) {
+        toolResultByCallId.set(p.tool_call_id, { event: ev, payload: p });
+      }
+    }
+  }
+
+  // 2. Index subagent_spawned & subagent_completed by child_session_id
+  const spawnedChildIds = new Set<string>();
+  const subagentCompletedByChildId = new Map<
+    string,
+    { event: SessionEvent; payload: SubagentCompletedPayload }
+  >();
+  for (const ev of events) {
+    if (ev.event_type === 'subagent_spawned') {
+      const p = parseJsonSafe<SubagentSpawnedPayload>(ev.payload);
+      if (p?.child_session_id) spawnedChildIds.add(p.child_session_id);
+    } else if (ev.event_type === 'subagent_completed') {
+      const p = parseJsonSafe<SubagentCompletedPayload>(ev.payload);
+      if (p?.child_session_id) {
+        subagentCompletedByChildId.set(p.child_session_id, { event: ev, payload: p });
+      }
+    }
+  }
+
+  // Track which spawn_subagent tool_call_ids are already visually represented by a SubagentTrace
+  const subagentToolCallIdsToHide = new Set<string>();
+  for (const ev of events) {
+    if (ev.event_type === 'tool_call') {
+      const call = parseJsonSafe<ToolCallPayload>(ev.payload);
+      if (call?.tool_name === 'spawn_subagent') {
+        const pairedRes = toolResultByCallId.get(call.tool_call_id);
+        if (pairedRes) {
+          const parsedChild = parseJsonSafe<{ child_session_id?: string }>(pairedRes.payload.content);
+          if (parsedChild?.child_session_id && spawnedChildIds.has(parsedChild.child_session_id)) {
+            subagentToolCallIdsToHide.add(call.tool_call_id);
+          }
+        } else if (ev.run_id) {
+          // Still running spawn_subagent: hide raw wrapper if a subagent_spawned already exists in same run
+          const hasSpawnInRun = events.some(
+            (other) => other.event_type === 'subagent_spawned' && other.run_id === ev.run_id
+          );
+          if (hasSpawnInRun) {
+            subagentToolCallIdsToHide.add(call.tool_call_id);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Aggregate turn-level telemetry per run_id (so one user question emits ONE footer at the end)
+  interface RunStatsAcc {
+    lastAssistantEventId: string;
+    hasLaterNonAssistantWork: boolean;
+    model?: string;
+    promptTokens: number;
+    cachedPromptTokens: number;
+    outputTokens: number;
+    tokensPerSec?: number;
+    firstTokenMs?: number;
+    stepCount: number;
+    createdAt: number;
+  }
+  const runAccMap = new Map<string, RunStatsAcc>();
+
+  for (const ev of events) {
+    const runKey = ev.run_id || ev.id;
+    if (ev.event_type === 'assistant_message') {
+      const p = parseJsonSafe<AssistantMessagePayload>(ev.payload);
+      if (!p) continue;
+      const prev = runAccMap.get(runKey);
+      const next: RunStatsAcc = {
+        lastAssistantEventId: ev.id,
+        hasLaterNonAssistantWork: false,
+        model: p.model || prev?.model,
+        // Context/input size reflects the final LLM call of the turn; output tokens sum across all steps
+        promptTokens: p.prompt_tokens || prev?.promptTokens || 0,
+        cachedPromptTokens: p.cached_prompt_tokens || 0,
+        outputTokens: (prev?.outputTokens ?? 0) + (p.output_tokens || 0),
+        tokensPerSec: p.tokens_per_sec && p.tokens_per_sec > 0 ? p.tokens_per_sec : prev?.tokensPerSec,
+        firstTokenMs: p.first_token_ms && p.first_token_ms > 0 ? p.first_token_ms : prev?.firstTokenMs,
+        stepCount: (prev?.stepCount ?? 0) + 1,
+        createdAt: ev.created_at,
+      };
+      runAccMap.set(runKey, next);
+    } else if (
+      ev.event_type === 'tool_call' ||
+      ev.event_type === 'subagent_spawned' ||
+      ev.event_type === 'approval_requested'
+    ) {
+      const prev = runAccMap.get(runKey);
+      if (prev) {
+        prev.hasLaterNonAssistantWork = true;
+      }
+    }
+  }
+
+  // 4. Build final ordered timeline items
+  const consumedToolCallIds = new Set<string>();
+  const consumedSubagentChildIds = new Set<string>();
+  const items: TimelineItem[] = [];
+
+  for (const ev of events) {
+    switch (ev.event_type) {
+      case 'assistant_message': {
+        const p = parseJsonSafe<AssistantMessagePayload>(ev.payload);
+        if (!p || (!p.content && !p.reasoning)) break;
+
+        const runKey = ev.run_id || ev.id;
+        const acc = runAccMap.get(runKey);
+        const isStreamingSameRun = Boolean(activeStreamingRunId && activeStreamingRunId === ev.run_id);
+        const showFooter =
+          Boolean(acc) &&
+          acc?.lastAssistantEventId === ev.id &&
+          !acc.hasLaterNonAssistantWork &&
+          !isStreamingSameRun;
+
+        items.push({
+          kind: 'assistant',
+          id: ev.id,
+          event: ev,
+          payload: p,
+          turnTelemetry:
+            showFooter && acc
+              ? {
+                  model: acc.model,
+                  promptTokens: acc.promptTokens,
+                  cachedPromptTokens: acc.cachedPromptTokens,
+                  outputTokens: acc.outputTokens,
+                  tokensPerSec: acc.tokensPerSec,
+                  firstTokenMs: acc.firstTokenMs,
+                  stepCount: acc.stepCount,
+                  createdAt: acc.createdAt,
+                }
+              : undefined,
+        });
+        break;
+      }
+
+      case 'tool_call': {
+        const call = parseJsonSafe<ToolCallPayload>(ev.payload);
+        if (!call) break;
+        consumedToolCallIds.add(call.tool_call_id);
+        if (subagentToolCallIdsToHide.has(call.tool_call_id)) {
+          break;
+        }
+        const paired = toolResultByCallId.get(call.tool_call_id);
+        items.push({
+          kind: 'tool',
+          id: ev.id,
+          callEvent: ev,
+          call,
+          resultEvent: paired?.event,
+          result: paired?.payload,
+        });
+        break;
+      }
+
+      case 'tool_result': {
+        const res = parseJsonSafe<ToolResultPayload>(ev.payload);
+        if (!res) break;
+        if (consumedToolCallIds.has(res.tool_call_id)) {
+          break;
+        }
+        // Orphan tool_result fallback (rare)
+        items.push({
+          kind: 'tool',
+          id: ev.id,
+          callEvent: ev,
+          call: { tool_call_id: res.tool_call_id, tool_name: res.tool_name, arguments: {} },
+          resultEvent: ev,
+          result: res,
+        });
+        break;
+      }
+
+      case 'subagent_spawned': {
+        const spawned = parseJsonSafe<SubagentSpawnedPayload>(ev.payload);
+        if (!spawned) break;
+        consumedSubagentChildIds.add(spawned.child_session_id);
+        const pairedCompleted = subagentCompletedByChildId.get(spawned.child_session_id);
+        items.push({
+          kind: 'subagent',
+          id: ev.id,
+          spawnEvent: ev,
+          spawned,
+          completedEvent: pairedCompleted?.event,
+          completed: pairedCompleted?.payload,
+        });
+        break;
+      }
+
+      case 'subagent_completed': {
+        const completed = parseJsonSafe<SubagentCompletedPayload>(ev.payload);
+        if (completed?.child_session_id && consumedSubagentChildIds.has(completed.child_session_id)) {
+          break;
+        }
+        items.push({ kind: 'event', id: ev.id, event: ev });
+        break;
+      }
+
+      default:
+        items.push({ kind: 'event', id: ev.id, event: ev });
+        break;
+    }
+  }
+
+  return items;
+}

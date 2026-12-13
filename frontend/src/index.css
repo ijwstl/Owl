@@ -1,0 +1,240 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --owl-bg-canvas: 13 14 17;
+  --owl-bg-rail: 16 17 20;
+  --owl-bg-sidebar: 18 19 23;
+  --owl-bg-panel: 21 22 27;
+  --owl-bg-elevated: 26 28 34;
+  --owl-bg-hover: rgba(255, 255, 255, 0.055);
+  --owl-bg-active: rgba(255, 255, 255, 0.095);
+  --owl-border: rgba(255, 255, 255, 0.085);
+  --owl-border-strong: rgba(255, 255, 255, 0.16);
+  --owl-text-primary: 242 243 245;
+  --owl-text-secondary: 161 161 170;
+  --owl-text-muted: 113 113 122;
+  --owl-accent: 244 244 245;
+  --owl-accent-fg: 15 16 20;
+  --owl-accent-hover: 224 224 228;
+  --owl-accent-soft: rgba(255, 255, 255, 0.08);
+  --owl-send: 59 130 246;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --owl-bg-canvas: 255 255 255;
+  --owl-bg-rail: 246 246 247;
+  --owl-bg-sidebar: 249 249 250;
+  --owl-bg-panel: 252 252 253;
+  --owl-bg-elevated: 255 255 255;
+  --owl-bg-hover: rgba(24, 24, 27, 0.045);
+  --owl-bg-active: rgba(24, 24, 27, 0.08);
+  --owl-border: rgba(24, 24, 27, 0.09);
+  --owl-border-strong: rgba(24, 24, 27, 0.17);
+  --owl-text-primary: 24 24 27;
+  --owl-text-secondary: 82 82 91;
+  --owl-text-muted: 113 113 122;
+  --owl-accent: 24 24 27;
+  --owl-accent-fg: 250 250 250;
+  --owl-accent-hover: 46 46 52;
+  --owl-accent-soft: rgba(24, 24, 27, 0.07);
+  --owl-send: 37 99 235;
+}
+
+/* Comfortable root scale with live user scaling preference */
+html,
+html[data-font-scale='standard'] {
+  font-size: 15px;
+}
+
+html[data-font-scale='large'] {
+  font-size: 16.5px;
+}
+
+html[data-font-scale='xlarge'] {
+  font-size: 18px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  * {
+    border-color: var(--owl-border);
+  }
+
+  ::selection {
+    background: rgba(59, 130, 246, 0.24);
+    color: inherit;
+  }
+
+  .owl-code-surface ::selection {
+    background: rgba(96, 165, 250, 0.36);
+    color: #ffffff;
+  }
+}
+
+/* Hard paint & selection clip boundary for chat text columns in Safari/WKWebView */
+.owl-chat-column {
+  contain: paint;
+  overflow-x: clip;
+  clip-path: inset(0);
+}
+
+.owl-prose {
+  display: flow-root;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.owl-prose p,
+.owl-prose li,
+.owl-prose blockquote {
+  width: fit-content;
+  max-width: 100%;
+}
+
+/* Native desktop unified titlebar drag regions (macOS Wails v3) */
+.owl-drag-region {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+
+.owl-drag-region button,
+.owl-drag-region a,
+.owl-drag-region input,
+.owl-drag-region textarea,
+.owl-drag-region select,
+.owl-drag-region [role='button'],
+.owl-no-drag {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle native scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 140, 150, 0.24);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 140, 150, 0.42);
+}
+
+@keyframes owl-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0.15;
+  }
+}
+
+/* Smooth breathing status indicator glows (Green=Running, Amber=Approval, Red=Error) */
+@keyframes owl-breathe-green {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0);
+    opacity: 0.72;
+  }
+}
+
+@keyframes owl-breathe-amber {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.58);
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0);
+    opacity: 0.72;
+  }
+}
+
+@keyframes owl-breathe-red {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.58);
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(244, 63, 94, 0);
+    opacity: 0.72;
+  }
+}
+
+.owl-dot-running {
+  background-color: #10b981;
+  animation: owl-breathe-green 1.8s ease-in-out infinite;
+}
+
+.owl-dot-approval {
+  background-color: #f59e0b;
+  animation: owl-breathe-amber 1.8s ease-in-out infinite;
+}
+
+.owl-dot-error {
+  background-color: #f43f5e;
+  animation: owl-breathe-red 1.8s ease-in-out infinite;
+}
+
+.owl-stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 15px;
+  vertical-align: -2px;
+  margin-left: 2px;
+  border-radius: 1px;
+  background-color: rgb(var(--owl-text-primary));
+  animation: owl-blink 0.9s infinite;
+}
+
+@layer components {
+  .owl-btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-45 disabled:cursor-not-allowed;
+  }
+  .owl-btn-primary {
+    @apply owl-btn bg-accent text-accent-fg hover:bg-accent-hover shadow-sm;
+  }
+  .owl-btn-ghost {
+    @apply owl-btn text-ink-secondary hover:text-ink hover:bg-hover;
+  }
+  .owl-btn-outline,
+  .owl-btn-secondary {
+    @apply owl-btn border border-hairline bg-elevated text-ink hover:border-hairline-strong hover:bg-hover;
+  }
+  .owl-btn-danger {
+    @apply owl-btn bg-rose-600 text-white hover:bg-rose-500;
+  }
+  .owl-input {
+    @apply w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-hairline-strong focus:outline-none focus:ring-1 focus:ring-accent/30 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .owl-badge {
+    @apply inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium leading-tight;
+  }
+}

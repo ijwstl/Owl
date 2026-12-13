@@ -1,0 +1,1190 @@
+import type {
+  AppInfo,
+  ApprovalRecord,
+  AuditEvent,
+  BackgroundJob,
+  BusEvent,
+  ComposedPrompt,
+  CreateScheduledTaskInput,
+  EffectiveConfig,
+  ImportDiff,
+  JobLogResponse,
+  LogEntry,
+  LogFilter,
+  MarketInstallResult,
+  MarketItem,
+  MarketSource,
+  MCPServerConfig,
+  MCPServerView,
+  MemoryCandidate,
+  MemoryFileResponse,
+  MemoryStorageMode,
+  ModelProviderConfig,
+  ModelProviderView,
+  ModelRoles,
+  PluginSlotDescriptor,
+  ProviderTestResult,
+  RemoteModelMeta,
+  RetrievalReindexResult,
+  RetrievalStats,
+  RuntimeBinaryStatus,
+  SaveSkillInput,
+  ScheduledTask,
+  ScheduledTaskRun,
+  SearchHit,
+  Session,
+  SessionApprovalPolicy,
+  SessionCapabilities,
+  SessionEvent,
+  SessionMode,
+  SessionSearchHit,
+  SessionStats,
+  SkillRecord,
+  ToolMetadata,
+  UpdateScheduledTaskInput,
+  UsageRange,
+  UsageSummary,
+  Workspace,
+  WorkspacePath,
+} from '../types/owl';
+
+// Optional Wails v3 runtime presence detection (gracefully degrades in standalone Vite dev / browser mode).
+interface WailsGlobal {
+  Events?: {
+    On?: (eventName: string, cb: (event: unknown) => void) => () => void;
+  };
+  Dialog?: {
+    OpenFile?: (opts?: Record<string, unknown>) => Promise<string | string[]>;
+  };
+}
+
+declare global {
+  interface Window {
+    wails?: WailsGlobal;
+    __OWL_API_BASE__?: string;
+  }
+}
+
+export function isWailsRuntime(): boolean {
+  return typeof window !== 'undefined' && typeof window.wails === 'object' && window.wails !== null;
+}
+
+export function isMacDesktop(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const isMac = /mac|darwin/i.test(navigator.platform || navigator.userAgent);
+  if (!isMac) return false;
+  return (
+    isWailsRuntime() ||
+    window.location.protocol === 'wails:' ||
+    window.location.hostname === 'wails.localhost' ||
+    window.location.hostname.endsWith('.wails.localhost')
+  );
+}
+
+export class OwlApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly isLocked: boolean;
+  readonly isOffline: boolean;
+
+  constructor(
+    message: string,
+    opts: { status?: number; code?: string; isLocked?: boolean; isOffline?: boolean } = {}
+  ) {
+    super(message);
+    this.name = 'OwlApiError';
+    this.status = opts.status ?? 0;
+    this.code = opts.code;
+    this.isLocked = Boolean(opts.isLocked || this.status === 403 || opts.code === 'locked');
+    this.isOffline = Boolean(opts.isOffline);
+  }
+}
+
+const API_BASE =
+  (typeof window !== 'undefined' && window.__OWL_API_BASE__) ||
+  (import.meta.env.VITE_OWL_API_BASE as string | undefined) ||
+  '';
+
+function apiUrl(path: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  return `${API_BASE}${path}`;
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path), { ...init, headers });
+  } catch {
+    throw new OwlApiError('无法连接到 Owl 后端服务，请确认内核正在运行', {
+      status: 0,
+      code: 'offline',
+      isOffline: true,
+    });
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+
+  if (!res.ok) {
+    let message = `请求失败 (${res.status})`;
+    let code: string | undefined;
+    try {
+      if (contentType.includes('application/json')) {
+        const body = (await res.json()) as { error?: string; message?: string; code?: string };
+        message = body.error || body.message || message;
+        code = body.code;
+      } else {
+        const text = await res.text();
+        if (text.trim()) message = text.trim();
+      }
+    } catch {
+      // keep default message
+    }
+    const isLocked =
+      res.status === 403 ||
+      code === 'locked' ||
+      /locked|enterprise|read-?only/i.test(message);
+    throw new OwlApiError(
+      isLocked ? `配置项已被企业策略锁定：${message}` : message,
+      { status: res.status, code: isLocked ? 'locked' : code, isLocked }
+    );
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  if (contentType.includes('application/json')) {
+    return (await res.json()) as T;
+  }
+
+  return (await res.text()) as unknown as T;
+}
+
+async function requestText(path: string, init: RequestInit = {}): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path), init);
+  } catch {
+    throw new OwlApiError('无法连接到 Owl 后端服务', { status: 0, isOffline: true });
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new OwlApiError(text || `请求失败 (${res.status})`, { status: res.status });
+  }
+  return res.text();
+}
+
+async function requestBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path), init);
+  } catch {
+    throw new OwlApiError('无法连接到 Owl 后端服务', { status: 0, isOffline: true });
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new OwlApiError(text || `下载失败 (${res.status})`, { status: res.status });
+  }
+  return res.blob();
+}
+
+function qs(params: Record<string, string | number | boolean | undefined | null>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') {
+      sp.set(k, String(v));
+    }
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : '';
+}
+
+function unwrapList<T>(data: T[] | { items?: T[]; data?: T[] } | null | undefined): T[] {
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.items)) return data.items;
+  if (data && Array.isArray(data.data)) return data.data;
+  return [];
+}
+
+// ---- Download helpers ----
+
+export function downloadTextFile(filename: string, content: string, mimeType = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mimeType });
+  downloadBlob(filename, blob);
+}
+
+export function downloadBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---- Typed Owl REST API Client ----
+
+export const owlApi = {
+  // App & Config
+  getAppInfo(): Promise<AppInfo> {
+    return requestJson<AppInfo>('/api/v1/app/info');
+  },
+
+  getConfig(): Promise<EffectiveConfig> {
+    return requestJson<EffectiveConfig>('/api/v1/config');
+  },
+
+  patchConfig(patch: Record<string, unknown>): Promise<EffectiveConfig> {
+    return requestJson<EffectiveConfig>('/api/v1/config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async pickDirectories(opts?: { title?: string; multiple?: boolean }): Promise<string[]> {
+    const res = await requestJson<{ paths?: string[] }>('/api/v1/system/pick-directories', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: opts?.title ?? '',
+        multiple: opts?.multiple ?? true,
+      }),
+    });
+    return Array.isArray(res?.paths) ? res.paths : [];
+  },
+
+  async pickFiles(opts?: { title?: string; multiple?: boolean }): Promise<string[]> {
+    const res = await requestJson<{ paths?: string[] }>('/api/v1/system/pick-files', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: opts?.title ?? '',
+        multiple: opts?.multiple ?? true,
+      }),
+    });
+    return Array.isArray(res?.paths) ? res.paths : [];
+  },
+
+  async setWindowTheme(theme: 'dark' | 'light'): Promise<void> {
+    try {
+      await fetch(apiUrl('/api/v1/system/theme'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme }),
+      });
+    } catch {
+      // ignore if offline
+    }
+  },
+
+  // Workspaces
+  async listWorkspaces(): Promise<Workspace[]> {
+    const res = await requestJson<Workspace[] | { items?: Workspace[] }>('/api/v1/workspaces');
+    return unwrapList(res);
+  },
+
+  createWorkspace(input: {
+    name: string;
+    description?: string;
+    paths?: { path: string; readonly?: boolean }[];
+    memory_enabled?: boolean;
+    memory_storage_mode?: MemoryStorageMode;
+  }): Promise<Workspace> {
+    return requestJson<Workspace>('/api/v1/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateWorkspace(
+    id: string,
+    input: { name?: string; description?: string }
+  ): Promise<Workspace> {
+    return requestJson<Workspace>(`/api/v1/workspaces/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateWorkspaceMemory(
+    id: string,
+    input: { memory_enabled?: boolean; memory_storage_mode?: MemoryStorageMode }
+  ): Promise<Workspace> {
+    return requestJson<Workspace>(`/api/v1/workspaces/${encodeURIComponent(id)}/memory`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  addWorkspacePath(
+    workspaceId: string,
+    input: { path: string; readonly?: boolean }
+  ): Promise<WorkspacePath> {
+    return requestJson<WorkspacePath>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/paths`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  removeWorkspacePath(workspaceId: string, pathId: string): Promise<void> {
+    return requestJson<void>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/paths/${encodeURIComponent(pathId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  updateWorkspacePath(
+    workspaceId: string,
+    pathId: string,
+    input: { readonly: boolean }
+  ): Promise<WorkspacePath> {
+    return requestJson<WorkspacePath>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/paths/${encodeURIComponent(pathId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteWorkspace(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/workspaces/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  openWorkspaceFolder(id: string): Promise<{ ok: boolean; path?: string }> {
+    return requestJson<{ ok: boolean; path?: string }>(
+      `/api/v1/workspaces/${encodeURIComponent(id)}/open-folder`,
+      { method: 'POST' }
+    );
+  },
+
+  // Sessions
+  async listSessions(filter?: {
+    workspace_id?: string;
+    include_subagents?: boolean;
+    limit?: number;
+  }): Promise<Session[]> {
+    const res = await requestJson<Session[] | { items?: Session[] }>(
+      `/api/v1/sessions${qs({
+        workspace_id: filter?.workspace_id,
+        include_subagents: filter?.include_subagents,
+        limit: filter?.limit,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  createSession(input: {
+    mode?: SessionMode;
+    workspace_id?: string;
+    title?: string;
+    incognito?: boolean;
+    model_override?: string;
+  }): Promise<Session> {
+    return requestJson<Session>('/api/v1/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getSession(id: string): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}`);
+  },
+
+  renameSession(id: string, title: string): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/title`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+  },
+
+  setSessionIncognito(id: string, incognito: boolean): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/incognito`, {
+      method: 'PATCH',
+      body: JSON.stringify({ incognito }),
+    });
+  },
+
+  setSessionModel(id: string, modelOverride: string): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/model`, {
+      method: 'PATCH',
+      body: JSON.stringify({ model_override: modelOverride }),
+    });
+  },
+
+  setSessionApprovalPolicy(id: string, approvalPolicy: SessionApprovalPolicy): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/approval-policy`, {
+      method: 'PATCH',
+      body: JSON.stringify({ approval_policy: approvalPolicy }),
+    });
+  },
+
+  setSessionPinned(id: string, pinned: boolean): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/pin`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pinned }),
+    });
+  },
+
+  async searchSessions(q: string, limit = 30): Promise<SessionSearchHit[]> {
+    const res = await requestJson<SessionSearchHit[] | { items?: SessionSearchHit[] }>(
+      `/api/v1/sessions/search${qs({ q, limit })}`
+    );
+    return unwrapList(res);
+  },
+
+  upgradeSession(id: string, workspaceId: string): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/upgrade`, {
+      method: 'POST',
+      body: JSON.stringify({ workspace_id: workspaceId }),
+    });
+  },
+
+  deleteSession(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getSessionEvents(id: string): Promise<SessionEvent[]> {
+    const res = await requestJson<SessionEvent[] | { items?: SessionEvent[] }>(
+      `/api/v1/sessions/${encodeURIComponent(id)}/events`
+    );
+    return unwrapList(res);
+  },
+
+  sendMessage(
+    id: string,
+    input: { content: string; source_channel?: string }
+  ): Promise<{
+    handled?: boolean;
+    reply_text?: string;
+    session_id?: string;
+    export_format?: string;
+    export_content?: string;
+  }> {
+    return requestJson(`/api/v1/sessions/${encodeURIComponent(id)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content: input.content,
+        source_channel: input.source_channel ?? 'channel:desktop',
+      }),
+    });
+  },
+
+  cancelSession(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/sessions/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    });
+  },
+
+  getPromptPreview(id: string): Promise<ComposedPrompt> {
+    return requestJson<ComposedPrompt>(
+      `/api/v1/sessions/${encodeURIComponent(id)}/prompt-preview`
+    );
+  },
+
+  getSessionStats(id: string): Promise<SessionStats> {
+    return requestJson<SessionStats>(
+      `/api/v1/sessions/${encodeURIComponent(id)}/stats`
+    );
+  },
+
+  exportSession(id: string, format: 'jsonl' | 'md'): Promise<string> {
+    return requestText(
+      `/api/v1/sessions/${encodeURIComponent(id)}/export${qs({ format })}`
+    );
+  },
+
+  // Approvals
+  async listApprovals(sessionId?: string): Promise<ApprovalRecord[]> {
+    const res = await requestJson<ApprovalRecord[] | { items?: ApprovalRecord[] }>(
+      `/api/v1/approvals${qs({ session_id: sessionId })}`
+    );
+    return unwrapList(res);
+  },
+
+  resolveApproval(
+    id: string,
+    input: { approved: boolean; allow_session?: boolean; reject_reason?: string }
+  ): Promise<ApprovalRecord> {
+    return requestJson<ApprovalRecord>(
+      `/api/v1/approvals/${encodeURIComponent(id)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  // Background Jobs
+  async listJobs(sessionId?: string): Promise<BackgroundJob[]> {
+    const res = await requestJson<BackgroundJob[] | { items?: BackgroundJob[] }>(
+      `/api/v1/jobs${qs({ session_id: sessionId })}`
+    );
+    return unwrapList(res);
+  },
+
+  getJobLog(id: string): Promise<JobLogResponse> {
+    return requestJson<JobLogResponse>(`/api/v1/jobs/${encodeURIComponent(id)}/log`);
+  },
+
+  setJobNotifyMode(
+    id: string,
+    notifyMode: 'wakeup_agent' | 'notify_only'
+  ): Promise<BackgroundJob> {
+    return requestJson<BackgroundJob>(
+      `/api/v1/jobs/${encodeURIComponent(id)}/notify-mode`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ notify_mode: notifyMode }),
+      }
+    );
+  },
+
+  killJob(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/jobs/${encodeURIComponent(id)}/kill`, {
+      method: 'POST',
+    });
+  },
+
+  // Memory
+  getAgentsMd(): Promise<MemoryFileResponse> {
+    return requestJson<MemoryFileResponse>('/api/v1/memory/agents');
+  },
+
+  saveAgentsMd(content: string): Promise<MemoryFileResponse> {
+    return requestJson<MemoryFileResponse>('/api/v1/memory/agents', {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  },
+
+  getCoreMemory(params: {
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+  }): Promise<MemoryFileResponse> {
+    return requestJson<MemoryFileResponse>(`/api/v1/memory/core${qs(params)}`);
+  },
+
+  saveCoreMemory(input: {
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+    content: string;
+  }): Promise<MemoryFileResponse> {
+    return requestJson<MemoryFileResponse>('/api/v1/memory/core', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getDailyMemory(params: {
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+    date?: string;
+  }): Promise<MemoryFileResponse> {
+    return requestJson<MemoryFileResponse>(`/api/v1/memory/daily${qs(params)}`);
+  },
+
+  appendDailyMemory(input: {
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+    date?: string;
+    entry: string;
+  }): Promise<MemoryFileResponse> {
+    return requestJson<MemoryFileResponse>('/api/v1/memory/daily', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async listMemoryCandidates(status = 'pending'): Promise<MemoryCandidate[]> {
+    const res = await requestJson<MemoryCandidate[] | { items?: MemoryCandidate[] }>(
+      `/api/v1/memory/candidates${qs({ status })}`
+    );
+    return unwrapList(res);
+  },
+
+  acceptMemoryCandidate(
+    id: string,
+    editedContent?: string
+  ): Promise<MemoryCandidate> {
+    return requestJson<MemoryCandidate>(
+      `/api/v1/memory/candidates/${encodeURIComponent(id)}/accept`,
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          editedContent !== undefined ? { content: editedContent } : {}
+        ),
+      }
+    );
+  },
+
+  rejectMemoryCandidate(id: string): Promise<MemoryCandidate> {
+    return requestJson<MemoryCandidate>(
+      `/api/v1/memory/candidates/${encodeURIComponent(id)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+  },
+
+  async searchMemory(params: {
+    q: string;
+    scope?: string;
+    workspace_id?: string;
+    top_k?: number;
+  }): Promise<SearchHit[]> {
+    const res = await requestJson<SearchHit[] | { items?: SearchHit[] }>(
+      `/api/v1/memory/search${qs(params)}`
+    );
+    return unwrapList(res);
+  },
+
+  // Model Providers & Roles
+  async listModelProviders(): Promise<ModelProviderView[]> {
+    const res = await requestJson<
+      (ModelProviderView & { api_key_masked?: string })[] | { items?: (ModelProviderView & { api_key_masked?: string })[] }
+    >('/api/v1/models/providers');
+    return unwrapList(res).map((p) => ({
+      ...p,
+      api_key_mask: p.api_key_mask ?? p.api_key_masked,
+    }));
+  },
+
+  upsertModelProvider(provider: ModelProviderConfig): Promise<ModelProviderView> {
+    return requestJson<ModelProviderView>('/api/v1/models/providers', {
+      method: 'POST',
+      body: JSON.stringify(provider),
+    });
+  },
+
+  deleteModelProvider(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/models/providers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  setProviderApiKey(id: string, apiKey: string): Promise<{ api_key_mask?: string }> {
+    return requestJson<{ api_key_mask?: string }>(
+      `/api/v1/models/providers/${encodeURIComponent(id)}/apikey`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ api_key: apiKey }),
+      }
+    );
+  },
+
+  deleteProviderApiKey(id: string): Promise<void> {
+    return requestJson<void>(
+      `/api/v1/models/providers/${encodeURIComponent(id)}/apikey`,
+      { method: 'DELETE' }
+    );
+  },
+
+  updateModelRoles(roles: ModelRoles): Promise<EffectiveConfig> {
+    return requestJson<EffectiveConfig>('/api/v1/models/roles', {
+      method: 'PUT',
+      body: JSON.stringify(roles),
+    });
+  },
+
+  testModelProvider(id: string): Promise<ProviderTestResult> {
+    return requestJson<ProviderTestResult>(
+      `/api/v1/models/providers/${encodeURIComponent(id)}/test`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+
+  async fetchModels(input: {
+    provider_id?: string;
+    protocol?: string;
+    base_url: string;
+    api_key?: string;
+    proxy_url?: string;
+    extra_headers?: Record<string, string>;
+  }): Promise<RemoteModelMeta[]> {
+    const res = await requestJson<RemoteModelMeta[] | { items?: RemoteModelMeta[] }>(
+      '/api/v1/models/fetch',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return unwrapList(res);
+  },
+
+  async listProviderModels(id: string): Promise<RemoteModelMeta[]> {
+    const res = await requestJson<RemoteModelMeta[] | { items?: RemoteModelMeta[] }>(
+      `/api/v1/models/providers/${encodeURIComponent(id)}/models`
+    );
+    return unwrapList(res);
+  },
+
+  // Diagnostics, Config Portability & Audit
+  async exportConfig(opts: { include_secrets?: boolean; passphrase?: string }): Promise<string> {
+    const raw = await requestText('/api/v1/diagnostics/config/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    try {
+      const parsed = JSON.parse(raw) as { bundle?: string };
+      if (typeof parsed?.bundle === 'string') {
+        return parsed.bundle;
+      }
+    } catch {
+      // raw bundle text
+    }
+    return raw;
+  },
+
+  previewConfigImport(bundleJson: string): Promise<ImportDiff> {
+    return requestJson<ImportDiff>('/api/v1/diagnostics/config/preview-import', {
+      method: 'POST',
+      body: JSON.stringify({ bundle: bundleJson }),
+    });
+  },
+
+  importConfig(input: {
+    bundle: string;
+    passphrase?: string;
+  }): Promise<{ config?: EffectiveConfig; diff?: ImportDiff }> {
+    return requestJson('/api/v1/diagnostics/config/import', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async queryLogs(filter: LogFilter): Promise<LogEntry[]> {
+    const res = await requestJson<LogEntry[] | { items?: LogEntry[] }>(
+      `/api/v1/diagnostics/logs${qs({
+        level: filter.level,
+        component: filter.component,
+        session_id: filter.session_id,
+        query: filter.query,
+        limit: filter.limit,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  exportDiagnosticsZip(): Promise<Blob> {
+    return requestBlob('/api/v1/diagnostics/export-zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  },
+
+  async listAuditLogs(params?: {
+    source?: string;
+    session_id?: string;
+    limit?: number;
+  }): Promise<AuditEvent[]> {
+    const res = await requestJson<AuditEvent[] | { items?: AuditEvent[] }>(
+      `/api/v1/diagnostics/audit${qs({
+        source: params?.source,
+        session_id: params?.session_id,
+        limit: params?.limit,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  // Plugins
+  async listPluginSlots(): Promise<PluginSlotDescriptor[]> {
+    const res = await requestJson<PluginSlotDescriptor[] | { items?: PluginSlotDescriptor[] }>(
+      '/api/v1/plugins/slots'
+    );
+    return unwrapList(res);
+  },
+
+  // Phase 2: Session Active Capabilities
+  getSessionCapabilities(sessionId: string): Promise<SessionCapabilities> {
+    return requestJson<SessionCapabilities>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/capabilities`
+    );
+  },
+
+  // Phase 2: Hybrid Retrieval Stats & Vector Reindex
+  getRetrievalStats(): Promise<RetrievalStats> {
+    return requestJson<RetrievalStats>('/api/v1/retrieval/stats');
+  },
+
+  reindexRetrieval(): Promise<RetrievalReindexResult> {
+    return requestJson<RetrievalReindexResult>('/api/v1/retrieval/reindex', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  // Phase 2: Scoped Pure SKILL.md Runtime
+  async listSkills(params?: {
+    scope?: 'global' | 'workspace' | 'all';
+    workspace_id?: string;
+  }): Promise<SkillRecord[]> {
+    const res = await requestJson<SkillRecord[] | { items?: SkillRecord[] }>(
+      `/api/v1/skills${qs({
+        scope: params?.scope,
+        workspace_id: params?.workspace_id,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  getSkill(
+    key: string,
+    params?: { scope?: 'global' | 'workspace' | 'all'; workspace_id?: string }
+  ): Promise<SkillRecord> {
+    return requestJson<SkillRecord>(
+      `/api/v1/skills/${encodeURIComponent(key)}${qs({
+        scope: params?.scope,
+        workspace_id: params?.workspace_id,
+      })}`
+    );
+  },
+
+  saveSkill(input: SaveSkillInput): Promise<SkillRecord> {
+    return requestJson<SkillRecord>('/api/v1/skills', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  setSkillEnabled(
+    key: string,
+    input: { scope: 'global' | 'workspace'; workspace_id?: string; enabled: boolean }
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/skills/${encodeURIComponent(key)}/enabled`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteSkill(
+    key: string,
+    params: { scope: 'global' | 'workspace'; workspace_id?: string }
+  ): Promise<void> {
+    return requestJson<void>(
+      `/api/v1/skills/${encodeURIComponent(key)}${qs({
+        scope: params.scope,
+        workspace_id: params.workspace_id,
+      })}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  // Phase 2: Scoped MCP Client & Runtime Environment Probe
+  async probeMCPEnv(): Promise<RuntimeBinaryStatus[]> {
+    const res = await requestJson<RuntimeBinaryStatus[] | { items?: RuntimeBinaryStatus[] }>(
+      '/api/v1/mcp/env'
+    );
+    return unwrapList(res);
+  },
+
+  async listMCPServers(params?: {
+    scope?: 'global' | 'workspace' | 'all';
+    workspace_id?: string;
+  }): Promise<MCPServerView[]> {
+    const res = await requestJson<MCPServerView[] | { items?: MCPServerView[] }>(
+      `/api/v1/mcp/servers${qs({
+        scope: params?.scope,
+        workspace_id: params?.workspace_id,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  createMCPServer(cfg: MCPServerConfig): Promise<MCPServerView> {
+    return requestJson<MCPServerView>('/api/v1/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    });
+  },
+
+  updateMCPServer(id: string, cfg: MCPServerConfig): Promise<MCPServerView> {
+    return requestJson<MCPServerView>(`/api/v1/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    });
+  },
+
+  deleteMCPServer(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  setMCPServerEnabled(id: string, enabled: boolean): Promise<MCPServerView> {
+    return requestJson<MCPServerView>(
+      `/api/v1/mcp/servers/${encodeURIComponent(id)}/enabled`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      }
+    );
+  },
+
+  connectMCPServer(id: string): Promise<MCPServerView> {
+    return requestJson<MCPServerView>(
+      `/api/v1/mcp/servers/${encodeURIComponent(id)}/connect`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+
+  disconnectMCPServer(id: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/mcp/servers/${encodeURIComponent(id)}/disconnect`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+
+  testMCPServer(cfg: MCPServerConfig): Promise<MCPServerView> {
+    return requestJson<MCPServerView>('/api/v1/mcp/test', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    });
+  },
+
+  // Phase 2: Unified Tools Registry
+  async listTools(params?: {
+    scope?: 'global' | 'workspace';
+    workspace_id?: string;
+  }): Promise<ToolMetadata[]> {
+    const res = await requestJson<ToolMetadata[] | { items?: ToolMetadata[] }>(
+      `/api/v1/tools${qs({
+        scope: params?.scope,
+        workspace_id: params?.workspace_id,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  setToolEnabled(
+    name: string,
+    input: { scope: 'global' | 'workspace'; workspace_id?: string; enabled: boolean }
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/tools/${encodeURIComponent(name)}/enabled`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  // Phase 2: Pluggable Open-Source / Enterprise Marketplace
+  async listMarketSources(): Promise<MarketSource[]> {
+    const res = await requestJson<MarketSource[] | { items?: MarketSource[] }>(
+      '/api/v1/market/sources'
+    );
+    return unwrapList(res);
+  },
+
+  addMarketSource(src: {
+    name: string;
+    kind: 'http_json' | 'git_raw';
+    url: string;
+    enabled?: boolean;
+  }): Promise<MarketSource> {
+    return requestJson<MarketSource>('/api/v1/market/sources', {
+      method: 'POST',
+      body: JSON.stringify({ ...src, enabled: src.enabled ?? true }),
+    });
+  },
+
+  removeMarketSource(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/market/sources/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async searchMarketItems(params?: {
+    q?: string;
+    kind?: '' | 'skill' | 'mcp';
+    source_id?: string;
+  }): Promise<MarketItem[]> {
+    const res = await requestJson<MarketItem[] | { items?: MarketItem[] }>(
+      `/api/v1/market/items${qs({
+        q: params?.q,
+        kind: params?.kind,
+        source_id: params?.source_id,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  installMarketItem(input: {
+    item_id: string;
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+    force_update?: boolean;
+  }): Promise<MarketInstallResult> {
+    return requestJson<MarketInstallResult>('/api/v1/market/install', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  // Scheduled Tasks
+  async listSchedules(): Promise<ScheduledTask[]> {
+    const res = await requestJson<ScheduledTask[] | { items?: ScheduledTask[] }>('/api/v1/schedules');
+    return unwrapList(res);
+  },
+
+  createSchedule(input: CreateScheduledTaskInput): Promise<ScheduledTask> {
+    return requestJson<ScheduledTask>('/api/v1/schedules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateSchedule(id: string, input: UpdateScheduledTaskInput): Promise<ScheduledTask> {
+    return requestJson<ScheduledTask>(`/api/v1/schedules/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  setScheduleEnabled(id: string, enabled: boolean): Promise<ScheduledTask> {
+    return requestJson<ScheduledTask>(`/api/v1/schedules/${encodeURIComponent(id)}/enabled`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  deleteSchedule(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/schedules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  runScheduleNow(id: string): Promise<ScheduledTaskRun> {
+    return requestJson<ScheduledTaskRun>(`/api/v1/schedules/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async listScheduleRuns(id: string, limit = 20): Promise<ScheduledTaskRun[]> {
+    const res = await requestJson<ScheduledTaskRun[] | { items?: ScheduledTaskRun[] }>(
+      `/api/v1/schedules/${encodeURIComponent(id)}/runs${qs({ limit })}`
+    );
+    return unwrapList(res);
+  },
+
+  // Usage Analytics
+  getUsageSummary(range: UsageRange = '7d'): Promise<UsageSummary> {
+    return requestJson<UsageSummary>(`/api/v1/analytics/usage${qs({ range })}`);
+  },
+};
+
+// ---- Auto-reconnecting Real-time SSE Client ----
+
+const SSE_NAMED_EVENTS = [
+  'session.stream_delta',
+  'session.event_appended',
+  'session.approval_updated',
+  'session.status_changed',
+  'session.job_log_chunk',
+  'session.job_updated',
+  'session.updated',
+  'schedule.updated',
+] as const;
+
+export interface EventStreamCallbacks {
+  onEvent: (evt: BusEvent) => void;
+  onStatusChange?: (connected: boolean) => void;
+}
+
+export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void {
+  let closed = false;
+  let source: EventSource | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryDelayMs = 800;
+
+  const dispatchRaw = (raw: string, fallbackType?: string) => {
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as BusEvent;
+      if (!parsed.type && fallbackType) {
+        parsed.type = fallbackType;
+      }
+      if (parsed.type) {
+        callbacks.onEvent(parsed);
+      }
+    } catch {
+      // ignore keep-alive pings or malformed non-JSON lines
+    }
+  };
+
+  const connect = () => {
+    if (closed) return;
+    try {
+      source = new EventSource(apiUrl('/api/v1/events'));
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+
+    source.onopen = () => {
+      retryDelayMs = 800;
+      callbacks.onStatusChange?.(true);
+    };
+
+    source.onmessage = (e) => {
+      dispatchRaw(e.data);
+    };
+
+    for (const eventName of SSE_NAMED_EVENTS) {
+      source.addEventListener(eventName, (e) => {
+        dispatchRaw((e as MessageEvent<string>).data, eventName);
+      });
+    }
+
+    source.onerror = () => {
+      callbacks.onStatusChange?.(false);
+      if (source) {
+        source.close();
+        source = null;
+      }
+      scheduleReconnect();
+    };
+  };
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryDelayMs = Math.min(retryDelayMs * 1.6, 8000);
+      connect();
+    }, retryDelayMs);
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (source) {
+      source.close();
+      source = null;
+    }
+    callbacks.onStatusChange?.(false);
+  };
+}

@@ -1,0 +1,21 @@
+{
+  "appName": "Owl",
+  "appId": "com.owl.desktop",
+  "auth": {
+    "provider": "local",
+    "issuerUrl": "",
+    "locked": false
+  },
+  "models": {
+    "defaultBaseUrl": "https://api.openai.com/v1",
+    "allowCustomProviders": true,
+    "locked": false
+  },
+  "approval": {
+    "shellExec": "always_ask",
+    "locked": false
+  },
+  "builtinPlugins": [
+    "builtin/channel-desktop"
+  ]
+}

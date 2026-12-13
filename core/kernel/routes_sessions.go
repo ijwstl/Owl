@@ -1,0 +1,324 @@
+package kernel
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/owl-agent/owl/core/session"
+	"github.com/owl-agent/owl/pkg/sdk"
+)
+
+func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
+	sessions := v1.Group("/sessions")
+	{
+		sessions.GET("", func(c *gin.Context) {
+			filter := session.ListSessionsFilter{
+				WorkspaceID:      strings.TrimSpace(c.Query("workspace_id")),
+				IncludeSubagents: parseBoolQuery(c.Query("include_subagents")),
+				Limit:            parseIntQuery(c.Query("limit")),
+			}
+			list, err := svc.Sessions.List(c.Request.Context(), filter)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, list)
+		})
+
+		sessions.GET("/search", func(c *gin.Context) {
+			hits, err := svc.Sessions.Search(
+				c.Request.Context(),
+				c.Query("q"),
+				parseIntQuery(c.Query("limit")),
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, hits)
+		})
+
+		sessions.POST("", func(c *gin.Context) {
+			var in session.CreateSessionInput
+			if err := bindJSON(c, &in, true); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sess, err := svc.Sessions.Create(c.Request.Context(), in)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, sess)
+		})
+
+		sessions.GET("/:id", func(c *gin.Context) {
+			sess, err := svc.Sessions.Get(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, sess)
+		})
+
+		sessions.DELETE("/:id", func(c *gin.Context) {
+			if err := svc.Sessions.Delete(c.Request.Context(), c.Param("id")); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		sessions.GET("/:id/children", func(c *gin.Context) {
+			children, err := svc.Sessions.ListChildSessions(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, children)
+		})
+
+		updateTitle := func(c *gin.Context) {
+			var body struct {
+				Title string `json:"title"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.UpdateTitle(c.Request.Context(), sessID, body.Title); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/title", updateTitle)
+		sessions.PUT("/:id/title", updateTitle)
+
+		setIncognito := func(c *gin.Context) {
+			var body struct {
+				Incognito bool `json:"incognito"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.SetIncognito(c.Request.Context(), sessID, body.Incognito); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/incognito", setIncognito)
+		sessions.PUT("/:id/incognito", setIncognito)
+
+		setModelOverride := func(c *gin.Context) {
+			var body struct {
+				ModelOverride string `json:"model_override"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.SetModelOverride(c.Request.Context(), sessID, body.ModelOverride); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/model", setModelOverride)
+		sessions.PUT("/:id/model", setModelOverride)
+
+		setApprovalPolicy := func(c *gin.Context) {
+			var body struct {
+				ApprovalPolicy sdk.SessionApprovalPolicy `json:"approval_policy"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.SetApprovalPolicy(c.Request.Context(), sessID, body.ApprovalPolicy); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/approval-policy", setApprovalPolicy)
+		sessions.PUT("/:id/approval-policy", setApprovalPolicy)
+
+		setPinned := func(c *gin.Context) {
+			var body struct {
+				Pinned bool `json:"pinned"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.SetPinned(c.Request.Context(), sessID, body.Pinned); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/pin", setPinned)
+		sessions.PUT("/:id/pin", setPinned)
+
+		sessions.POST("/:id/upgrade", func(c *gin.Context) {
+			var body struct {
+				WorkspaceID string `json:"workspace_id"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sess, err := svc.Sessions.UpgradeToTask(c.Request.Context(), c.Param("id"), body.WorkspaceID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, sess)
+		})
+
+		sessions.GET("/:id/events", func(c *gin.Context) {
+			events, err := svc.Sessions.ListEvents(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, events)
+		})
+
+		sessions.POST("/:id/messages", func(c *gin.Context) {
+			var body struct {
+				Content string `json:"content"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Sessions.SendMessage(c.Request.Context(), c.Param("id"), body.Content)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		sessions.POST("/:id/cancel", func(c *gin.Context) {
+			if err := svc.Sessions.Cancel(c.Request.Context(), c.Param("id")); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		promptPreview := func(c *gin.Context) {
+			prompt, err := svc.Sessions.PreviewSystemPrompt(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, prompt)
+		}
+		sessions.GET("/:id/prompt", promptPreview)
+		sessions.GET("/:id/prompt-preview", promptPreview)
+
+		sessions.GET("/:id/stats", func(c *gin.Context) {
+			stats, err := svc.Sessions.GetStats(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, stats)
+		})
+
+		sessions.GET("/:id/capabilities", func(c *gin.Context) {
+			caps, err := svc.Sessions.GetCapabilities(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, caps)
+		})
+
+		sessions.GET("/:id/jobs", func(c *gin.Context) {
+			list, err := svc.Jobs.ListBySession(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, list)
+		})
+
+		sessions.GET("/:id/export", func(c *gin.Context) {
+			format := strings.ToLower(strings.TrimSpace(c.Query("format")))
+			if format == "jsonl" {
+				content, err := svc.Sessions.ExportJSONL(c.Request.Context(), c.Param("id"))
+				if err != nil {
+					respondServiceError(c, err)
+					return
+				}
+				c.Data(http.StatusOK, "application/x-ndjson; charset=utf-8", []byte(content))
+				return
+			}
+			content, err := svc.Sessions.ExportMarkdown(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(content))
+		})
+
+		sessions.GET("/:id/export/jsonl", func(c *gin.Context) {
+			content, err := svc.Sessions.ExportJSONL(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if parseBoolQuery(c.Query("raw")) {
+				c.Data(http.StatusOK, "application/x-ndjson; charset=utf-8", []byte(content))
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"format": "jsonl", "content": content})
+		})
+
+		sessions.GET("/:id/export/markdown", func(c *gin.Context) {
+			content, err := svc.Sessions.ExportMarkdown(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if parseBoolQuery(c.Query("raw")) {
+				c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(content))
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"format": "markdown", "content": content})
+		})
+	}
+}

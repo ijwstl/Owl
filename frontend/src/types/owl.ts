@@ -1,0 +1,924 @@
+// Complete TypeScript DTOs mirroring Owl's Go backend JSON contracts
+// (pkg/sdk/types.go, core/config/*, core/session/*, core/approval/*, core/memory/*, core/logging/*).
+
+export type ThemeMode = 'dark' | 'light';
+export type UIFontScale = 'standard' | 'large' | 'xlarge';
+export type UILanguage = 'zh-CN' | 'en-US';
+export type AppView =
+  | 'workbench'
+  | 'memory'
+  | 'skills'
+  | 'schedules'
+  | 'analytics'
+  | 'plugins'
+  | 'settings';
+export type RightPanelTab = 'jobs' | 'prompt' | 'capabilities' | 'workspace';
+
+// ---- App & Config ----
+
+export interface AppInfo {
+  app_name: string;
+  app_id: string;
+  app_version: string;
+  data_dir: string;
+  platform?: string;
+  go_version?: string;
+  retrieval_mode?: 'bm25' | 'hybrid_rrf' | string;
+}
+
+export interface AuthConfig {
+  provider: string;
+  issuer_url: string;
+}
+
+export interface ModelCapabilities {
+  tool_calling: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  max_context: number;
+}
+
+export interface ModelProviderConfig {
+  id: string;
+  name: string;
+  protocol: 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama' | string;
+  base_url: string;
+  proxy_url?: string;
+  extra_headers?: Record<string, string>;
+  default_model?: string;
+  capabilities: ModelCapabilities;
+  enabled: boolean;
+}
+
+export interface ModelProviderView extends ModelProviderConfig {
+  has_api_key?: boolean;
+  api_key_mask?: string;
+  locked?: boolean;
+}
+
+export interface ModelRoles {
+  primary_provider_id: string;
+  primary_model: string;
+  light_provider_id?: string;
+  light_model?: string;
+  embedding_provider_id?: string;
+  embedding_model?: string;
+}
+
+export interface ModelsConfig {
+  default_base_url: string;
+  allow_custom_providers: boolean;
+  proxy_url?: string;
+  providers?: ModelProviderConfig[];
+  roles: ModelRoles;
+}
+
+export interface ApprovalConfig {
+  shell_exec: 'always_ask' | 'deny' | string;
+}
+
+export interface RuntimeConfig {
+  llm_timeout_sec: number;
+  llm_first_byte_timeout_sec: number;
+  max_retries: number;
+  retry_backoff_ms: number;
+  max_tool_turns: number;
+  default_max_context_tokens: number;
+  context_compact_ratio: number;
+  shell_sync_wait_sec: number;
+  shell_max_timeout_sec: number;
+  max_subagent_depth: number;
+  max_concurrent_subagents: number;
+  memory_enabled: boolean;
+  global_memory_enabled: boolean;
+  workspace_memory_enabled: boolean;
+  memory_mode: 'manual' | 'gated_auto' | string;
+  memory_core_token_budget: number;
+  memory_daily_retain_days: number;
+  memory_require_approval: boolean;
+  custom_system_prompt?: string;
+  ui_language?: UILanguage | string;
+  ui_font_scale?: UIFontScale | string;
+  log_level: 'debug' | 'info' | 'warn' | 'error' | string;
+  debug_dump_llm_io: boolean;
+}
+
+export interface RemoteModelMeta {
+  id: string;
+  name?: string;
+  capabilities?: ModelCapabilities;
+}
+
+export interface EffectiveConfig {
+  app_name: string;
+  app_id: string;
+  auth: AuthConfig;
+  models: ModelsConfig;
+  approval: ApprovalConfig;
+  runtime: RuntimeConfig;
+  builtin_plugins: string[];
+  locked_paths: string[];
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latency_ms?: number;
+  models?: { id: string; name?: string }[];
+  error?: string;
+}
+
+// ---- Workspaces ----
+
+export type MemoryStorageMode = 'app_data' | 'workspace_dot_owl';
+
+export interface WorkspacePath {
+  id: string;
+  workspace_id: string;
+  path: string;
+  readonly: boolean;
+  created_at: number;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  description: string;
+  memory_enabled: boolean;
+  memory_storage_mode: MemoryStorageMode;
+  paths?: WorkspacePath[];
+  created_at: number;
+  updated_at: number;
+}
+
+// ---- Sessions & Append-only Event Stream ----
+
+export type SessionMode = 'chat' | 'task';
+export type SessionStatus = 'idle' | 'running' | 'waiting_approval' | 'error';
+export type SessionApprovalPolicy = 'default' | 'smart' | 'allow_all';
+
+export type EventType =
+  | 'user_message'
+  | 'assistant_message'
+  | 'tool_call'
+  | 'tool_result'
+  | 'approval_requested'
+  | 'approval_resolved'
+  | 'job_callback'
+  | 'subagent_spawned'
+  | 'subagent_completed'
+  | 'mode_upgraded'
+  | 'system_notice';
+
+export interface Session {
+  id: string;
+  mode: SessionMode;
+  workspace_id?: string;
+  parent_session_id?: string;
+  parent_run_id?: string;
+  subagent_role?: string;
+  incognito: boolean;
+  head_event_id?: string;
+  title: string;
+  status: SessionStatus;
+  model_override?: string;
+  approval_policy?: SessionApprovalPolicy;
+  pinned?: boolean;
+  pinned_at?: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SessionSearchHit {
+  session: Session;
+  match_type: 'title' | 'content' | string;
+  snippet?: string;
+  matched_at: number;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: unknown;
+}
+
+export interface SessionEvent {
+  id: string;
+  session_id: string;
+  seq: number;
+  parent_event_id?: string;
+  run_id?: string;
+  event_type: EventType;
+  source_channel: string;
+  payload: unknown;
+  created_at: number;
+}
+
+export interface UserMessagePayload {
+  content: string;
+}
+
+export interface AssistantMessagePayload {
+  content?: string;
+  reasoning?: string;
+  tool_calls?: ToolCall[];
+  finish_reason?: string;
+  model?: string;
+  provider_id?: string;
+  prompt_tokens?: number;
+  cached_prompt_tokens?: number;
+  output_tokens?: number;
+  duration_ms?: number;
+  first_token_ms?: number;
+  tokens_per_sec?: number;
+  context_max_tokens?: number;
+}
+
+export interface SessionStats {
+  session_id: string;
+  context_used_tokens: number;
+  context_max_tokens: number;
+  context_usage_ratio: number;
+  last_prompt_tokens: number;
+  last_cached_tokens: number;
+  last_output_tokens: number;
+  cache_hit_rate: number;
+  total_prompt_tokens: number;
+  total_cached_tokens: number;
+  total_output_tokens: number;
+  last_tokens_per_sec: number;
+  last_first_token_ms: number;
+  last_duration_ms: number;
+  assistant_turn_count: number;
+}
+
+export interface ToolCallPayload {
+  tool_call_id: string;
+  tool_name: string;
+  arguments: unknown;
+}
+
+export interface ToolResultPayload {
+  tool_call_id: string;
+  tool_name: string;
+  content: string;
+  is_error?: boolean;
+  job_id?: string;
+}
+
+export interface ApprovalEventPayload {
+  approval_id: string;
+  session_id: string;
+  origin_session_id?: string;
+  tool_call_id: string;
+  tool_name: string;
+  risk_level: RiskLevel;
+  status: ApprovalStatus;
+  summary?: unknown;
+  allow_session?: boolean;
+  operator_channel?: string;
+  operator_id?: string;
+  reject_reason?: string;
+}
+
+export interface JobCallbackPayload {
+  job_id: string;
+  job_type: string;
+  status: string;
+  description: string;
+  exit_code?: number | null;
+  duration_ms: number;
+  result_summary?: string;
+  log_path?: string;
+  notify_mode: string;
+}
+
+export interface SubagentSpawnedPayload {
+  child_session_id: string;
+  role: string;
+  task: string;
+  async: boolean;
+  job_id?: string;
+  model_override?: string;
+  depth: number;
+}
+
+export interface SubagentCompletedPayload {
+  child_session_id: string;
+  role: string;
+  async: boolean;
+  job_id?: string;
+  status: SessionStatus;
+  summary?: string;
+  pending_approval_id?: string;
+  error?: string;
+}
+
+export interface ModeUpgradedPayload {
+  from_mode: SessionMode;
+  to_mode: SessionMode;
+  workspace_id: string;
+  workspace_name: string;
+  paths: string[];
+}
+
+export interface SystemNoticePayload {
+  level?: 'info' | 'warn' | 'error' | string;
+  message: string;
+}
+
+// ---- Approvals (HITL) ----
+
+export type RiskLevel = 'L1' | 'L2' | 'L3';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface FSWriteSummary {
+  path: string;
+  scope?: string;
+  is_new_file?: boolean;
+  added_lines?: number;
+  removed_lines?: number;
+  diff?: string;
+}
+
+export interface FSEditSummary {
+  path: string;
+  scope?: string;
+  replacements?: number;
+  added_lines?: number;
+  removed_lines?: number;
+  diff?: string;
+}
+
+export interface FSDeleteSummary {
+  path: string;
+  scope?: string;
+  is_dir?: boolean;
+  affected_files?: number;
+}
+
+export interface ShellExecSummary {
+  command: string;
+  cwd?: string;
+  timeout_sec?: number;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  session_id: string;
+  origin_session_id?: string;
+  run_id: string;
+  tool_call_id: string;
+  source_type: 'agent' | 'subagent' | 'plugin' | string;
+  source_id: string;
+  tool_name: string;
+  risk_level: RiskLevel;
+  summary: unknown;
+  args: unknown;
+  status: ApprovalStatus;
+  allow_session?: boolean;
+  operator_channel?: string;
+  operator_id?: string;
+  reject_reason?: string;
+  created_at: number;
+  resolved_at?: number | null;
+}
+
+// ---- Background Jobs ----
+
+export interface BackgroundJob {
+  id: string;
+  session_id: string;
+  run_id?: string;
+  job_type: 'shell' | 'subagent' | 'plugin' | string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | string;
+  description: string;
+  pid?: number;
+  log_path?: string;
+  exit_code?: number | null;
+  result_summary?: string;
+  notify_mode: 'wakeup_agent' | 'notify_only' | string;
+  started_at: number;
+  finished_at?: number | null;
+}
+
+export interface JobLogResponse {
+  job_id: string;
+  content: string;
+  log_path?: string;
+}
+
+// ---- Tiered Memory & Prompt Composer ----
+
+export interface MemoryFileResponse {
+  path?: string;
+  content: string;
+  tokens?: number;
+  budget?: number;
+  scope?: 'global' | 'workspace';
+  workspace_id?: string;
+  date?: string;
+}
+
+export interface MemoryChunk {
+  id: string;
+  scope: 'global' | 'workspace';
+  tier: 'L1_core' | 'L2_daily' | 'knowledge';
+  workspace_id?: string;
+  file_path?: string;
+  file_mtime?: number;
+  archived: boolean;
+  content: string;
+  embedding_model?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SearchHit {
+  chunk: MemoryChunk;
+  score: number;
+  mode: 'bm25' | 'hybrid_rrf' | string;
+}
+
+export interface MemoryCandidate {
+  id: string;
+  scope: 'global' | 'workspace';
+  workspace_id?: string;
+  target_tier: 'L1_core' | 'L2_daily';
+  source_session_id?: string;
+  proposed_content: string;
+  conflict_chunk_id?: string;
+  conflict_content?: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  created_at: number;
+  resolved_at?: number | null;
+}
+
+export interface PromptSection {
+  layer: 'P0' | 'P1' | 'P2' | 'P3' | 'P4' | string;
+  title: string;
+  source: string;
+  content: string;
+  tokens: number;
+  truncated?: boolean;
+}
+
+export interface ComposedPrompt {
+  full_prompt: string;
+  total_tokens: number;
+  sections: PromptSection[];
+}
+
+// ---- Diagnostics, Portability & Audit ----
+
+export interface ImportDiffEntry {
+  path: string;
+  old_val?: unknown;
+  new_val?: unknown;
+}
+
+export interface ImportDiff {
+  added: ImportDiffEntry[];
+  updated: ImportDiffEntry[];
+  skipped_locked: string[];
+  has_secret_payload: boolean;
+}
+
+export interface LogEntry {
+  time: string;
+  level: string;
+  msg: string;
+  component?: string;
+  session_id?: string;
+  run_id?: string;
+  trace_id?: string;
+  job_id?: string;
+  extra?: Record<string, unknown>;
+}
+
+export interface LogFilter {
+  level?: string;
+  component?: string;
+  session_id?: string;
+  query?: string;
+  limit?: number;
+}
+
+export interface AuditEvent {
+  id: string;
+  actor: string;
+  source: string;
+  session_id?: string;
+  action: string;
+  decision: string;
+  payload_summary: unknown;
+  created_at: number;
+}
+
+// ---- Plugins & Slots ----
+
+export interface PluginSlotDescriptor {
+  id: string;
+  plugin_id: string;
+  slot: string;
+  tier: 'native' | 'declarative' | 'iframe';
+  title?: string;
+  label?: string;
+  icon?: string;
+  url?: string;
+  command?: string;
+  order?: number;
+  keep_alive?: boolean;
+  config?: Record<string, unknown>;
+}
+
+// ---- Real-time SSE EventBus Frames ----
+
+export type BusEventType =
+  | 'session.stream_delta'
+  | 'session.event_appended'
+  | 'session.approval_updated'
+  | 'session.status_changed'
+  | 'session.job_log_chunk'
+  | 'session.job_updated'
+  | 'session.updated'
+  | 'schedule.updated';
+
+export interface BusEvent {
+  type: BusEventType | string;
+  session_id: string;
+  root_session_id?: string;
+  payload?: unknown;
+  timestamp: number;
+}
+
+export interface StreamDeltaPayload {
+  session_id: string;
+  run_id?: string;
+  content_delta?: string;
+  reasoning_delta?: string;
+  output_tokens?: number;
+  first_token_ms?: number;
+  tokens_per_sec?: number;
+}
+
+export interface StatusChangedPayload {
+  session_id: string;
+  status: SessionStatus;
+  error?: string;
+}
+
+export interface JobLogChunkPayload {
+  job_id: string;
+  session_id: string;
+  chunk: string;
+}
+
+// ---- UI Overlays ----
+
+export interface ToastItem {
+  id: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  title: string;
+  description?: string;
+  source?: string;
+}
+
+export interface ModalRequest {
+  id: string;
+  title: string;
+  body?: string;
+  source?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  onConfirm?: () => void;
+  onCancel?: () => void;
+}
+
+// ---- Phase 2: Scoped Skills, MCP, Tools, Marketplace & Hybrid Retrieval ----
+
+export type ExtensionScope = 'global' | 'workspace';
+
+export interface SkillRecord {
+  key: string;
+  name: string;
+  description: string;
+  scope: ExtensionScope;
+  workspace_id?: string;
+  source_kind: string;
+  source_id?: string;
+  source_item_id?: string;
+  version?: string;
+  installed_at?: number;
+  dir_path: string;
+  file_path: string;
+  tags?: string[];
+  allowed_tools?: string[];
+  disable_model_invocation?: boolean;
+  enabled: boolean;
+  read_only?: boolean;
+  scripts?: string[];
+  references?: string[];
+  content?: string;
+  body?: string;
+  updated_at: number;
+}
+
+export interface SaveSkillInput {
+  key?: string;
+  scope: ExtensionScope;
+  workspace_id?: string;
+  name?: string;
+  description?: string;
+  tags?: string[];
+  allowed_tools?: string[];
+  disable_model_invocation?: boolean;
+  body?: string;
+  content?: string;
+  scripts?: Record<string, string>;
+  references?: Record<string, string>;
+}
+
+export interface MCPToolSummary {
+  name: string;
+  registered_name?: string;
+  description?: string;
+}
+
+export interface MCPServerConfig {
+  id?: string;
+  scope: ExtensionScope;
+  workspace_id?: string;
+  name: string;
+  description?: string;
+  transport: 'stdio' | 'http' | 'sse';
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  risk_level?: RiskLevel;
+  allowed_in_chat?: boolean;
+  enabled: boolean;
+  source_kind?: string;
+  source_id?: string;
+  source_item_id?: string;
+  version?: string;
+  installed_at?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface MCPServerView extends MCPServerConfig {
+  id: string;
+  status: 'connected' | 'connecting' | 'disconnected' | 'error';
+  last_error?: string;
+  tool_count: number;
+  tools?: MCPToolSummary[];
+  last_connected_at?: number;
+}
+
+export interface RuntimeBinaryStatus {
+  name: string;
+  available: boolean;
+  path?: string;
+  version?: string;
+  install_hint?: string;
+}
+
+export interface ToolMetadata {
+  name: string;
+  description: string;
+  category: 'builtin' | 'mcp' | 'skill' | 'subagent' | 'plugin' | string;
+  source_id: string;
+  source_name: string;
+  scope: ExtensionScope;
+  workspace_id?: string;
+  allowed_in_chat: boolean;
+  default_risk: RiskLevel;
+  enabled: boolean;
+}
+
+export interface MarketSource {
+  id: string;
+  name: string;
+  kind: 'builtin' | 'http_json' | 'git_raw' | string;
+  url: string;
+  enabled: boolean;
+  builtin?: boolean;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface MarketMCPTemplate {
+  name: string;
+  description?: string;
+  transport: 'stdio' | 'http' | 'sse';
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  risk_level?: RiskLevel;
+  allowed_in_chat?: boolean;
+  requires_bin?: string;
+}
+
+export interface MarketSkillTemplate {
+  slug: string;
+  content: string;
+  scripts?: Record<string, string>;
+  references?: Record<string, string>;
+}
+
+export interface MarketItem {
+  id: string;
+  source_id: string;
+  source_name?: string;
+  kind: 'skill' | 'mcp';
+  name: string;
+  display_name: string;
+  description: string;
+  author?: string;
+  version?: string;
+  tags?: string[];
+  homepage?: string;
+  skill_template?: MarketSkillTemplate;
+  mcp_template?: MarketMCPTemplate;
+}
+
+export interface MarketInstallResult {
+  kind: 'skill' | 'mcp';
+  updated?: boolean;
+  skill?: SkillRecord;
+  mcp_server?: MCPServerView;
+}
+
+export interface SessionCapabilities {
+  session_id: string;
+  mode: SessionMode;
+  workspace_id?: string;
+  skills: SkillRecord[];
+  mcp_servers: MCPServerView[];
+  tools: ToolMetadata[];
+}
+
+export interface RetrievalStats {
+  mode: 'bm25' | 'hybrid_rrf' | string;
+  embedding_model?: string;
+  total_chunks: number;
+  embedded_chunks: number;
+  cached_vectors: number;
+}
+
+export interface RetrievalReindexResult {
+  embedded_count: number;
+  stats: RetrievalStats;
+}
+
+// ---- Scheduled Tasks (Manual + Agent-Autonomous) ----
+
+export type ScheduleKind = 'cron' | 'interval' | 'once';
+export type ScheduleSessionPolicy = 'dedicated' | 'new_session' | 'existing';
+
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  description?: string;
+  kind: ScheduleKind;
+  cron_expr?: string;
+  interval_sec?: number;
+  run_at?: number;
+  timezone?: string;
+  prompt: string;
+  target_mode: SessionMode;
+  workspace_id?: string;
+  session_policy: ScheduleSessionPolicy;
+  session_id?: string;
+  model_override?: string;
+  created_by: 'user' | 'agent' | string;
+  source_session_id?: string;
+  enabled: boolean;
+  next_run_at: number;
+  last_run_at: number;
+  last_status?: string;
+  last_error?: string;
+  last_session_id?: string;
+  run_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ScheduledTaskRun {
+  id: string;
+  task_id: string;
+  session_id?: string;
+  trigger_type: 'schedule' | 'manual' | string;
+  status: 'running' | 'completed' | 'failed' | string;
+  summary?: string;
+  error?: string;
+  started_at: number;
+  finished_at: number;
+}
+
+export interface CreateScheduledTaskInput {
+  name: string;
+  description?: string;
+  kind: ScheduleKind;
+  cron_expr?: string;
+  interval_sec?: number;
+  run_at?: number;
+  timezone?: string;
+  prompt: string;
+  target_mode?: SessionMode;
+  workspace_id?: string;
+  session_policy?: ScheduleSessionPolicy;
+  session_id?: string;
+  model_override?: string;
+  enabled?: boolean;
+}
+
+export interface UpdateScheduledTaskInput {
+  name?: string;
+  description?: string;
+  kind?: ScheduleKind;
+  cron_expr?: string;
+  interval_sec?: number;
+  run_at?: number;
+  timezone?: string;
+  prompt?: string;
+  target_mode?: SessionMode;
+  workspace_id?: string;
+  session_policy?: ScheduleSessionPolicy;
+  session_id?: string;
+  model_override?: string;
+  enabled?: boolean;
+}
+
+// ---- Usage Analytics & Token Consumption ----
+
+export type UsageRange = 'today' | '7d' | '30d' | 'all';
+
+export interface ModelUsageStat {
+  provider_id: string;
+  model: string;
+  requests: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_hit_rate: number;
+  avg_tokens_per_sec: number;
+  avg_first_token_ms: number;
+}
+
+export interface ProviderUsageStat {
+  provider_id: string;
+  requests: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_hit_rate: number;
+}
+
+export interface DailyUsagePoint {
+  date: string;
+  requests: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+export interface WorkspaceUsageStat {
+  workspace_id: string;
+  workspace_name: string;
+  sessions: number;
+  requests: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsageSummary {
+  range: UsageRange | string;
+  generated_at: number;
+  total_requests: number;
+  total_prompt_tokens: number;
+  total_cached_tokens: number;
+  total_output_tokens: number;
+  total_tokens: number;
+  cache_hit_rate: number;
+  avg_tokens_per_sec: number;
+  avg_first_token_ms: number;
+  total_sessions: number;
+  active_sessions: number;
+  running_sessions: number;
+  pending_approvals: number;
+  enabled_schedules: number;
+  by_model: ModelUsageStat[];
+  by_provider: ProviderUsageStat[];
+  daily: DailyUsagePoint[];
+  by_workspace: WorkspaceUsageStat[];
+}
