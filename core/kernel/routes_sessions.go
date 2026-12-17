@@ -205,6 +205,23 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, sess)
 		})
 
+		sessions.POST("/:id/fork", func(c *gin.Context) {
+			var body struct {
+				UpToEventID string `json:"up_to_event_id"`
+				Title       string `json:"title"`
+			}
+			if err := bindJSON(c, &body, true); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			forked, err := svc.Sessions.Fork(c.Request.Context(), c.Param("id"), body.UpToEventID, body.Title)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, forked)
+		})
+
 		sessions.GET("/:id/events", func(c *gin.Context) {
 			events, err := svc.Sessions.ListEvents(c.Request.Context(), c.Param("id"))
 			if err != nil {

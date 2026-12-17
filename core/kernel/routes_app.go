@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strings"
 
@@ -73,6 +74,47 @@ func registerAppRoutes(v1 *gin.RouterGroup, svc *Services) {
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"paths": paths})
+		})
+
+		sys.POST("/save-file", func(c *gin.Context) {
+			var body struct {
+				Title         string `json:"title"`
+				Filename      string `json:"filename"`
+				Content       string `json:"content"`
+				ContentBase64 string `json:"content_base64"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if !svc.App.HasSaveFileDialog() {
+				c.JSON(http.StatusNotImplemented, gin.H{
+					"error":    "native save file dialog is not available",
+					"fallback": true,
+				})
+				return
+			}
+			var data []byte
+			if strings.TrimSpace(body.ContentBase64) != "" {
+				decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(body.ContentBase64))
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "invalid content_base64: " + err.Error()})
+					return
+				}
+				data = decoded
+			} else {
+				data = []byte(body.Content)
+			}
+			destPath, cancelled, err := svc.App.SaveExportFile(c.Request.Context(), body.Title, body.Filename, data)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"saved":     !cancelled && destPath != "",
+				"cancelled": cancelled,
+				"path":      destPath,
+			})
 		})
 
 		sys.POST("/theme", func(c *gin.Context) {

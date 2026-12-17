@@ -100,6 +100,9 @@ func runDesktop(
 			TitleBar:                application.MacTitleBarHiddenInset,
 			InvisibleTitleBarHeight: 38,
 		},
+		Windows: application.WindowsWindow{
+			Theme: application.SystemDefault,
+		},
 	})
 
 	// Sync native window background color with frontend light/dark theme so the macOS titlebar matches seamlessly.
@@ -129,10 +132,7 @@ func runDesktop(
 			}
 			clean := make([]string, 0, len(paths))
 			for _, p := range paths {
-				trimmed := strings.TrimSpace(p)
-				if trimmed != "/" {
-					trimmed = strings.TrimRight(trimmed, "/")
-				}
+				trimmed := cleanSelectedDirPath(p)
 				if trimmed != "" {
 					clean = append(clean, trimmed)
 				}
@@ -143,10 +143,7 @@ func runDesktop(
 		if err != nil {
 			return nil, err
 		}
-		trimmed := strings.TrimSpace(single)
-		if trimmed != "/" {
-			trimmed = strings.TrimRight(trimmed, "/")
-		}
+		trimmed := cleanSelectedDirPath(single)
 		if trimmed == "" {
 			return []string{}, nil
 		}
@@ -184,6 +181,31 @@ func runDesktop(
 			return []string{trimmed}, nil
 		}
 		return []string{}, nil
+	})
+
+	// Register Wails v3 native OS save-file dialog (macOS NSSavePanel / Windows IFileSaveDialog / Linux GTK).
+	k.SetSaveFilePicker(func(_ context.Context, title, defaultFilename string) (string, error) {
+		if strings.TrimSpace(title) == "" {
+			title = "导出文件"
+		}
+		dlg := app.Dialog.SaveFile().
+			AttachToWindow(mainWin).
+			SetMessage(title).
+			CanCreateDirectories(true)
+		if fn := strings.TrimSpace(defaultFilename); fn != "" {
+			dlg.SetFilename(fn)
+		}
+		selected, err := dlg.PromptForSingleSelection()
+		if err != nil {
+			// Wails returns an error or empty path when the user cancels the dialog;
+			// treat cancellation as empty string + nil error.
+			lower := strings.ToLower(err.Error())
+			if strings.Contains(lower, "cancel") {
+				return "", nil
+			}
+			return "", err
+		}
+		return strings.TrimSpace(selected), nil
 	})
 
 	// Hide window to system tray instead of exiting when user closes the window,
@@ -308,6 +330,18 @@ func runDesktop(
 	tray.OnRightClick(openFreshTrayMenu)
 
 	return app.Run()
+}
+
+func cleanSelectedDirPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "/" {
+		return trimmed
+	}
+	// Preserve Windows drive roots like "C:\"
+	if len(trimmed) == 3 && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+		return trimmed
+	}
+	return strings.TrimRight(trimmed, "/\\")
 }
 
 func formatCompactTokens(n int64) string {

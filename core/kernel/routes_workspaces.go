@@ -101,6 +101,36 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusCreated, created)
 		})
 
+		ws.GET("/file-preview", func(c *gin.Context) {
+			rawPath := c.Query("path")
+			sessionID := c.Query("session_id")
+			workspaceID := c.Query("workspace_id")
+			res, err := svc.Workspaces.PreviewFile(c.Request.Context(), rawPath, sessionID, workspaceID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.POST("/reveal-file", func(c *gin.Context) {
+			var body struct {
+				Path        string `json:"path"`
+				SessionID   string `json:"session_id"`
+				WorkspaceID string `json:"workspace_id"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			resolved, err := svc.Workspaces.RevealFile(c.Request.Context(), body.Path, body.SessionID, body.WorkspaceID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "path": resolved})
+		})
+
 		ws.GET("/:id", func(c *gin.Context) {
 			item, err := svc.Workspaces.Get(c.Request.Context(), c.Param("id"))
 			if err != nil {
@@ -138,7 +168,11 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 		})
 
 		ws.POST("/:id/open-folder", func(c *gin.Context) {
-			openedPath, err := svc.Workspaces.OpenFolder(c.Request.Context(), c.Param("id"))
+			var body struct {
+				PathID string `json:"path_id,omitempty"`
+			}
+			_ = bindJSON(c, &body, true)
+			openedPath, err := svc.Workspaces.OpenFolderPath(c.Request.Context(), c.Param("id"), body.PathID)
 			if err != nil {
 				respondServiceError(c, err)
 				return

@@ -3,6 +3,7 @@ package kernel
 import (
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/owl-agent/owl/core/config"
@@ -101,6 +102,51 @@ func registerDiagnosticsAndPluginRoutes(v1 *gin.RouterGroup, svc *Services) {
 				return
 			}
 			c.JSON(http.StatusOK, gin.H{"path": outPath})
+		})
+
+		diag.POST("/save-zip", func(c *gin.Context) {
+			var body struct {
+				Title    string `json:"title"`
+				Filename string `json:"filename"`
+			}
+			if err := bindJSON(c, &body, true); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if !svc.App.HasSaveFileDialog() {
+				c.JSON(http.StatusNotImplemented, gin.H{
+					"error":    "native save file dialog is not available",
+					"fallback": true,
+				})
+				return
+			}
+			filename := strings.TrimSpace(body.Filename)
+			if filename == "" {
+				filename = "owl-diagnostics.zip"
+			}
+			destPath, err := svc.App.PickSaveFile(c.Request.Context(), body.Title, filename)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if strings.TrimSpace(destPath) == "" {
+				c.JSON(http.StatusOK, gin.H{
+					"saved":     false,
+					"cancelled": true,
+					"path":      "",
+				})
+				return
+			}
+			outPath, err := svc.Diagnostics.ExportDiagnosticsZip(destPath)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"saved":     true,
+				"cancelled": false,
+				"path":      outPath,
+			})
 		})
 
 		diag.POST("/export-zip", func(c *gin.Context) {

@@ -27,9 +27,19 @@ const (
 	// BusEventJobUpdated is published when a background job completes, fails, is cancelled, or is interrupted.
 	BusEventJobUpdated = "session.job_updated"
 
+	// BusEventJobPromotePrompt is published during the final countdown window before a long-running
+	// shell command auto-promotes to background, letting the UI offer Promote / Extend / Block Wait.
+	BusEventJobPromotePrompt = "session.job_promote_prompt"
+
 	// BusEventSessionUpdated is published when session metadata (e.g. auto-generated title,
 	// approval_policy, model_override, incognito) changes so all connected UI clients update live.
 	BusEventSessionUpdated = "session.updated"
+
+	// BusEventTerminalOutput carries live UTF-8 decoded output chunks from an embedded terminal tab.
+	BusEventTerminalOutput = "terminal.output"
+
+	// BusEventTerminalStatus carries terminal tab lifecycle changes (running / exited).
+	BusEventTerminalStatus = "terminal.status"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -39,13 +38,44 @@ const (
 	NotifyModeWakeupAgent = "wakeup_agent"
 	NotifyModeNotifyOnly  = "notify_only"
 
-	defaultSyncWait       = 10 * time.Second
-	defaultMaxTimeout     = 30 * time.Minute
-	defaultSummaryTailLen = 4096
-	defaultInitialCapLen  = 32 * 1024
-	killReapWaitTimeout   = 2 * time.Second
-	finalizeDBTimeout     = 5 * time.Second
+	// Interactive pre-promotion countdown actions submitted by the user before auto-promotion.
+	PromoteActionPromoteNow = "promote_now"
+	PromoteActionExtend     = "extend"
+	PromoteActionBlockWait  = "block_wait"
+
+	defaultSyncWait         = 10 * time.Second
+	defaultMaxTimeout       = 30 * time.Minute
+	defaultSummaryTailLen   = 4096
+	defaultInitialCapLen    = 32 * 1024
+	killReapWaitTimeout     = 2 * time.Second
+	finalizeDBTimeout       = 5 * time.Second
+	defaultPromoteCountdown = 10 * time.Second
+	defaultMinSyncForPrompt = 3 * time.Second
+	defaultMinSilentWait    = 2 * time.Second
+	defaultPromoteExtend    = 30 * time.Second
 )
+
+// PromotePrompt carries live countdown metadata pushed to the UI during the final
+// pre-promotion window before a long-running shell command auto-promotes to background.
+type PromotePrompt struct {
+	JobID     string `json:"job_id"`
+	SessionID string `json:"session_id"`
+	RunID     string `json:"run_id,omitempty"`
+	Command   string `json:"command"`
+	StartedAt int64  `json:"started_at"`
+	PromoteAt int64  `json:"promote_at"`
+	ExtendSec int    `json:"extend_sec"`
+	Active    bool   `json:"active"`
+}
+
+// PromoteDecision represents a user choice during the pre-promotion countdown.
+type PromoteDecision struct {
+	Action    string
+	ExtendSec int
+}
+
+// PromotePromptHandler receives real-time pre-promotion countdown prompts (Active=true/false).
+type PromotePromptHandler func(prompt PromotePrompt)
 
 // JobCallback carries structured completion metadata delivered to the registered CallbackHandler
 // when a background job reaches a terminal state.
@@ -69,6 +99,9 @@ type CallbackHandler func(ctx context.Context, cb JobCallback)
 // LogStreamHandler receives real-time output chunks emitted by promoted shell background jobs.
 type LogStreamHandler func(jobID, sessionID, chunk string)
 
+// StartHandler receives real-time notifications as soon as a background job is created/promoted.
+type StartHandler func(job sdk.BackgroundJob)
+
 type activeJob struct {
 	jobID     string
 	sessionID string
@@ -88,12 +121,21 @@ type Manager struct {
 	logsDir string
 	logMgr  *logging.Manager
 
-	cbMu             sync.RWMutex
-	callbackHandler  CallbackHandler
-	logStreamHandler LogStreamHandler
+	cbMu                 sync.RWMutex
+	callbackHandler      CallbackHandler
+	logStreamHandler     LogStreamHandler
+	startHandler         StartHandler
+	promotePromptHandler PromotePromptHandler
 
-	mu     sync.RWMutex
-	active map[string]*activeJob
+	// Pre-promotion interactive countdown timings (defaults: 10s window, >=3s syncWait, >=2s silent wait, +30s extend).
+	promoteCountdown time.Duration
+	minSyncForPrompt time.Duration
+	minSilentWait    time.Duration
+	defaultExtend    time.Duration
+
+	mu                sync.RWMutex
+	active            map[string]*activeJob
+	pendingPromotions map[string]chan PromoteDecision
 }
 
 // NewManager creates a background job Manager backed by storage.DB.
@@ -103,11 +145,16 @@ func NewManager(appCtx context.Context, db *storage.DB, logsDir string, logMgr *
 		appCtx = context.Background()
 	}
 	return &Manager{
-		appCtx:  appCtx,
-		db:      db,
-		logsDir: strings.TrimSpace(logsDir),
-		logMgr:  logMgr,
-		active:  make(map[string]*activeJob),
+		appCtx:            appCtx,
+		db:                db,
+		logsDir:           strings.TrimSpace(logsDir),
+		logMgr:            logMgr,
+		promoteCountdown:  defaultPromoteCountdown,
+		minSyncForPrompt:  defaultMinSyncForPrompt,
+		minSilentWait:     defaultMinSilentWait,
+		defaultExtend:     defaultPromoteExtend,
+		active:            make(map[string]*activeJob),
+		pendingPromotions: make(map[string]chan PromoteDecision),
 	}
 }
 
@@ -123,6 +170,63 @@ func (m *Manager) SetLogStreamHandler(fn LogStreamHandler) {
 	m.cbMu.Lock()
 	m.logStreamHandler = fn
 	m.cbMu.Unlock()
+}
+
+// SetStartHandler registers or replaces the job-started handler safely across goroutines.
+func (m *Manager) SetStartHandler(fn StartHandler) {
+	m.cbMu.Lock()
+	m.startHandler = fn
+	m.cbMu.Unlock()
+}
+
+// SetPromotePromptHandler registers or replaces the interactive pre-promotion countdown handler.
+func (m *Manager) SetPromotePromptHandler(fn PromotePromptHandler) {
+	m.cbMu.Lock()
+	m.promotePromptHandler = fn
+	m.cbMu.Unlock()
+}
+
+func (m *Manager) getPromotePromptHandler() PromotePromptHandler {
+	m.cbMu.RLock()
+	fn := m.promotePromptHandler
+	m.cbMu.RUnlock()
+	return fn
+}
+
+// DecidePromotion delivers a user decision ("promote_now" | "extend" | "block_wait")
+// to a running shell command currently inside its pre-promotion countdown window.
+func (m *Manager) DecidePromotion(jobID, action string, extendSec int) error {
+	jobID = strings.TrimSpace(jobID)
+	action = strings.TrimSpace(action)
+	if jobID == "" {
+		return fmt.Errorf("%w: job_id is required", sdk.ErrNotFound)
+	}
+	switch action {
+	case PromoteActionPromoteNow, PromoteActionExtend, PromoteActionBlockWait:
+	default:
+		return fmt.Errorf("jobs: invalid promotion action %q (expected promote_now, extend, or block_wait)", action)
+	}
+
+	m.mu.RLock()
+	ch, ok := m.pendingPromotions[jobID]
+	m.mu.RUnlock()
+	if !ok || ch == nil {
+		return fmt.Errorf("%w: no pending promotion countdown for job %s", sdk.ErrNotFound, jobID)
+	}
+
+	select {
+	case ch <- PromoteDecision{Action: action, ExtendSec: extendSec}:
+		return nil
+	default:
+		return fmt.Errorf("jobs: promotion decision already submitted for job %s", jobID)
+	}
+}
+
+func (m *Manager) getStartHandler() StartHandler {
+	m.cbMu.RLock()
+	fn := m.startHandler
+	m.cbMu.RUnlock()
+	return fn
 }
 
 func (m *Manager) getCallbackHandler() CallbackHandler {
@@ -220,13 +324,12 @@ func (m *Manager) RunOrPromote(
 		}
 	}
 
-	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd := newJobShellCommand(command)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	cmd.Stdout = writer
 	cmd.Stderr = writer
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	startedAt := time.Now()
 	if startErr := cmd.Start(); startErr != nil {
@@ -255,56 +358,265 @@ func (m *Manager) RunOrPromote(
 
 	deadline := startedAt.Add(maxTimeout)
 	maxTimer := time.NewTimer(maxTimeout)
+	defer maxTimer.Stop()
 
-	var (
-		syncTimer *time.Timer
-		syncCh    <-chan time.Time
-	)
-	if syncWait < maxTimeout {
-		syncTimer = time.NewTimer(syncWait)
-		syncCh = syncTimer.C
-	}
+	promptHandler := m.getPromotePromptHandler()
+	useInteractiveCountdown := promptHandler != nil &&
+		syncWait < maxTimeout &&
+		syncWait >= m.minSyncForPrompt
 
-	stopTimers := func() {
-		if syncTimer != nil {
-			syncTimer.Stop()
+	if !useInteractiveCountdown {
+		var (
+			syncTimer *time.Timer
+			syncCh    <-chan time.Time
+		)
+		if syncWait < maxTimeout {
+			syncTimer = time.NewTimer(syncWait)
+			syncCh = syncTimer.C
 		}
-		maxTimer.Stop()
-	}
 
-	select {
-	case waitErr := <-waitDone:
-		stopTimers()
-		return finishSync(waitErr)
+		stopSyncTimer := func() {
+			if syncTimer != nil {
+				syncTimer.Stop()
+			}
+		}
 
-	case <-ctx.Done():
-		stopTimers()
-		killProcessGroup(pgid)
-		<-waitDone
-		cleanupSyncLog()
-		return writer.HeadTailString(), 0, "", ctx.Err()
-
-	case <-m.appCtx.Done():
-		stopTimers()
-		killProcessGroup(pgid)
-		<-waitDone
-		cleanupSyncLog()
-		return writer.HeadTailString(), 0, "", m.appCtx.Err()
-
-	case <-maxTimer.C:
-		stopTimers()
-		killProcessGroup(pgid)
-		<-waitDone
-		cleanupSyncLog()
-		return writer.HeadTailString(), 0, "", context.DeadlineExceeded
-
-	case <-syncCh:
-		stopTimers()
-		// Re-check non-blocking in case the command exited right as syncWait elapsed.
 		select {
 		case waitErr := <-waitDone:
+			stopSyncTimer()
 			return finishSync(waitErr)
-		default:
+
+		case <-ctx.Done():
+			stopSyncTimer()
+			killProcessGroup(pgid)
+			<-waitDone
+			cleanupSyncLog()
+			return writer.HeadTailString(), 0, "", ctx.Err()
+
+		case <-m.appCtx.Done():
+			stopSyncTimer()
+			killProcessGroup(pgid)
+			<-waitDone
+			cleanupSyncLog()
+			return writer.HeadTailString(), 0, "", m.appCtx.Err()
+
+		case <-maxTimer.C:
+			stopSyncTimer()
+			killProcessGroup(pgid)
+			<-waitDone
+			cleanupSyncLog()
+			return writer.HeadTailString(), 0, "", context.DeadlineExceeded
+
+		case <-syncCh:
+			stopSyncTimer()
+			// Re-check non-blocking in case the command exited right as syncWait elapsed.
+			select {
+			case waitErr := <-waitDone:
+				return finishSync(waitErr)
+			default:
+			}
+		}
+	} else {
+		promoteAt := startedAt.Add(syncWait)
+		blockWait := false
+		promptActive := false
+		var decisionCh chan PromoteDecision
+
+		extendSecDefault := int(m.defaultExtend / time.Second)
+		if extendSecDefault <= 0 {
+			extendSecDefault = 30
+		}
+
+		dismissPrompt := func() {
+			if !promptActive {
+				return
+			}
+			promptActive = false
+			m.mu.Lock()
+			delete(m.pendingPromotions, candidateID)
+			m.mu.Unlock()
+			if fn := m.getPromotePromptHandler(); fn != nil {
+				fn(PromotePrompt{
+					JobID:     candidateID,
+					SessionID: execCtx.SessionID,
+					RunID:     execCtx.RunID,
+					Command:   command,
+					StartedAt: startedAt.UnixMilli(),
+					PromoteAt: promoteAt.UnixMilli(),
+					ExtendSec: extendSecDefault,
+					Active:    false,
+				})
+			}
+		}
+		defer dismissPrompt()
+
+	waitLoop:
+		for {
+			if blockWait {
+				select {
+				case waitErr := <-waitDone:
+					return finishSync(waitErr)
+				case <-ctx.Done():
+					killProcessGroup(pgid)
+					<-waitDone
+					cleanupSyncLog()
+					return writer.HeadTailString(), 0, "", ctx.Err()
+				case <-m.appCtx.Done():
+					killProcessGroup(pgid)
+					<-waitDone
+					cleanupSyncLog()
+					return writer.HeadTailString(), 0, "", m.appCtx.Err()
+				case <-maxTimer.C:
+					killProcessGroup(pgid)
+					<-waitDone
+					cleanupSyncLog()
+					return writer.HeadTailString(), 0, "", context.DeadlineExceeded
+				}
+			}
+
+			now := time.Now()
+			if !now.Before(promoteAt) {
+				dismissPrompt()
+				select {
+				case waitErr := <-waitDone:
+					return finishSync(waitErr)
+				default:
+				}
+				break waitLoop
+			}
+
+			earliestPromptAt := startedAt.Add(m.minSilentWait)
+			promptAt := promoteAt.Add(-m.promoteCountdown)
+			if promptAt.Before(earliestPromptAt) {
+				promptAt = earliestPromptAt
+			}
+			if promptAt.After(promoteAt) {
+				promptAt = promoteAt
+			}
+
+			// Phase A: silent wait until the final countdown window begins.
+			if !promptActive && now.Before(promptAt) {
+				silentTimer := time.NewTimer(promptAt.Sub(now))
+				select {
+				case waitErr := <-waitDone:
+					silentTimer.Stop()
+					return finishSync(waitErr)
+				case <-ctx.Done():
+					silentTimer.Stop()
+					killProcessGroup(pgid)
+					<-waitDone
+					cleanupSyncLog()
+					return writer.HeadTailString(), 0, "", ctx.Err()
+				case <-m.appCtx.Done():
+					silentTimer.Stop()
+					killProcessGroup(pgid)
+					<-waitDone
+					cleanupSyncLog()
+					return writer.HeadTailString(), 0, "", m.appCtx.Err()
+				case <-maxTimer.C:
+					silentTimer.Stop()
+					killProcessGroup(pgid)
+					<-waitDone
+					cleanupSyncLog()
+					return writer.HeadTailString(), 0, "", context.DeadlineExceeded
+				case <-silentTimer.C:
+					silentTimer.Stop()
+				}
+				continue
+			}
+
+			// Phase B: final countdown window — notify UI and wait for user choice or timeout.
+			if !promptActive {
+				decisionCh = make(chan PromoteDecision, 1)
+				m.mu.Lock()
+				m.pendingPromotions[candidateID] = decisionCh
+				m.mu.Unlock()
+				promptActive = true
+				if fn := m.getPromotePromptHandler(); fn != nil {
+					fn(PromotePrompt{
+						JobID:     candidateID,
+						SessionID: execCtx.SessionID,
+						RunID:     execCtx.RunID,
+						Command:   command,
+						StartedAt: startedAt.UnixMilli(),
+						PromoteAt: promoteAt.UnixMilli(),
+						ExtendSec: extendSecDefault,
+						Active:    true,
+					})
+				}
+			}
+
+			remaining := time.Until(promoteAt)
+			if remaining <= 0 {
+				dismissPrompt()
+				select {
+				case waitErr := <-waitDone:
+					return finishSync(waitErr)
+				default:
+				}
+				break waitLoop
+			}
+
+			promoteTimer := time.NewTimer(remaining)
+			select {
+			case waitErr := <-waitDone:
+				promoteTimer.Stop()
+				dismissPrompt()
+				return finishSync(waitErr)
+			case <-ctx.Done():
+				promoteTimer.Stop()
+				dismissPrompt()
+				killProcessGroup(pgid)
+				<-waitDone
+				cleanupSyncLog()
+				return writer.HeadTailString(), 0, "", ctx.Err()
+			case <-m.appCtx.Done():
+				promoteTimer.Stop()
+				dismissPrompt()
+				killProcessGroup(pgid)
+				<-waitDone
+				cleanupSyncLog()
+				return writer.HeadTailString(), 0, "", m.appCtx.Err()
+			case <-maxTimer.C:
+				promoteTimer.Stop()
+				dismissPrompt()
+				killProcessGroup(pgid)
+				<-waitDone
+				cleanupSyncLog()
+				return writer.HeadTailString(), 0, "", context.DeadlineExceeded
+			case dec := <-decisionCh:
+				promoteTimer.Stop()
+				dismissPrompt()
+				switch dec.Action {
+				case PromoteActionPromoteNow:
+					select {
+					case waitErr := <-waitDone:
+						return finishSync(waitErr)
+					default:
+					}
+					break waitLoop
+				case PromoteActionExtend:
+					ext := time.Duration(dec.ExtendSec) * time.Second
+					if ext <= 0 {
+						ext = m.defaultExtend
+					}
+					promoteAt = time.Now().Add(ext)
+					if promoteAt.After(deadline) {
+						promoteAt = deadline
+					}
+				case PromoteActionBlockWait:
+					blockWait = true
+				}
+			case <-promoteTimer.C:
+				promoteTimer.Stop()
+				dismissPrompt()
+				select {
+				case waitErr := <-waitDone:
+					return finishSync(waitErr)
+				default:
+				}
+				break waitLoop
+			}
 		}
 	}
 
@@ -357,6 +669,21 @@ func (m *Manager) RunOrPromote(
 	m.mu.Unlock()
 
 	initialOutput := writer.MarkPromoted()
+
+	if onStart := m.getStartHandler(); onStart != nil {
+		onStart(sdk.BackgroundJob{
+			ID:          candidateID,
+			SessionID:   execCtx.SessionID,
+			RunID:       execCtx.RunID,
+			JobType:     JobTypeShell,
+			Status:      StatusRunning,
+			Description: command,
+			PID:         pgid,
+			LogPath:     logPath,
+			NotifyMode:  NotifyModeWakeupAgent,
+			StartedAt:   startedAtMs,
+		})
+	}
 
 	traceCtx := logging.WithTrace(ctx, logging.TraceFields{
 		SessionID: execCtx.SessionID,
@@ -550,7 +877,7 @@ func (m *Manager) RegisterAsyncJob(
 		"notify_mode", notifyMode,
 	)
 
-	return &sdk.BackgroundJob{
+	job := sdk.BackgroundJob{
 		ID:          jobID,
 		SessionID:   sessionID,
 		RunID:       runID,
@@ -559,7 +886,12 @@ func (m *Manager) RegisterAsyncJob(
 		Description: description,
 		NotifyMode:  notifyMode,
 		StartedAt:   startedAt,
-	}, nil
+	}
+	if onStart := m.getStartHandler(); onStart != nil {
+		onStart(job)
+	}
+
+	return &job, nil
 }
 
 // CompleteAsyncJob atomically transitions a running background job to a terminal status,
@@ -704,9 +1036,16 @@ func (m *Manager) SetNotifyMode(ctx context.Context, jobID, notifyMode string) e
 	if !isValidNotifyMode(notifyMode) {
 		return fmt.Errorf("jobs: invalid notify_mode %q", notifyMode)
 	}
+	job, err := m.Get(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if isTerminalStatus(job.Status) {
+		return fmt.Errorf("jobs: cannot change notify_mode for finished job %s (status=%s)", jobID, job.Status)
+	}
 	res, err := m.db.Writer().ExecContext(ctx, `
-		UPDATE background_jobs SET notify_mode = ? WHERE id = ?
-	`, notifyMode, jobID)
+		UPDATE background_jobs SET notify_mode = ? WHERE id = ? AND status = ?
+	`, notifyMode, jobID, StatusRunning)
 	if err != nil {
 		return fmt.Errorf("jobs: set notify_mode for %s: %w", jobID, err)
 	}
@@ -715,7 +1054,7 @@ func (m *Manager) SetNotifyMode(ctx context.Context, jobID, notifyMode string) e
 		return fmt.Errorf("jobs: set notify_mode rows affected: %w", err)
 	}
 	if affected == 0 {
-		return sdk.ErrNotFound
+		return fmt.Errorf("jobs: job %s is no longer running", jobID)
 	}
 	return nil
 }
@@ -1102,22 +1441,6 @@ func isTerminalStatus(status string) bool {
 	default:
 		return false
 	}
-}
-
-func killProcessGroup(pgid int) {
-	if pgid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	_ = syscall.Kill(pgid, syscall.SIGKILL)
-}
-
-func isProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 func readFileTail(path string, maxBytes int) (string, error) {

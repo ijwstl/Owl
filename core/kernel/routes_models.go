@@ -41,6 +41,20 @@ func registerModelRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, list)
 		})
 
+		models.POST("/probe", func(c *gin.Context) {
+			var in ProbeModelInput
+			if err := bindJSON(c, &in, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Models.ProbeModel(c.Request.Context(), in)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
 		providers := models.Group("/providers")
 		{
 			providers.GET("", func(c *gin.Context) {
@@ -128,6 +142,21 @@ func registerModelRoutes(v1 *gin.RouterGroup, svc *Services) {
 					return
 				}
 				c.JSON(http.StatusOK, list)
+			})
+
+			providers.POST("/:id/models/probe", func(c *gin.Context) {
+				var in ProbeModelInput
+				if err := bindJSON(c, &in, false); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				in.ProviderID = c.Param("id")
+				res, err := svc.Models.ProbeModel(c.Request.Context(), in)
+				if err != nil {
+					respondServiceError(c, err)
+					return
+				}
+				c.JSON(http.StatusOK, res)
 			})
 
 			providers.POST("/:id/test", func(c *gin.Context) {

@@ -52,10 +52,10 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 
 	stats := &SessionStats{
 		SessionID:        sessionID,
-		ContextMaxTokens: resolveMaxContextTokens(cfg, cfg.Models.Roles.PrimaryProviderID),
+		ContextMaxTokens: resolveMaxContextTokens(cfg, cfg.Models.Roles.PrimaryProviderID, cfg.Models.Roles.PrimaryModel),
 	}
 
-	var lastProviderID string
+	var lastProviderID, lastModel string
 	for _, ev := range events {
 		if ev.EventType != sdk.EventAssistantMessage {
 			continue
@@ -77,22 +77,29 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 		if p.ProviderID != "" {
 			lastProviderID = p.ProviderID
 		}
+		if p.Model != "" {
+			lastModel = p.Model
+		}
 		if p.ContextMaxTokens > 0 {
 			stats.ContextMaxTokens = p.ContextMaxTokens
 		}
 	}
 
-	if lastProviderID != "" {
-		if maxCtx := resolveMaxContextTokens(cfg, lastProviderID); maxCtx > 0 {
+	if lastProviderID != "" || lastModel != "" {
+		if maxCtx := resolveMaxContextTokens(cfg, lastProviderID, lastModel); maxCtx > 0 {
 			stats.ContextMaxTokens = maxCtx
 		}
 	}
 	if sess != nil && strings.TrimSpace(sess.ModelOverride) != "" {
-		if idx := strings.IndexByte(sess.ModelOverride, '/'); idx > 0 {
-			overrideProvider := strings.TrimSpace(sess.ModelOverride[:idx])
-			if maxCtx := resolveMaxContextTokens(cfg, overrideProvider); maxCtx > 0 {
-				stats.ContextMaxTokens = maxCtx
-			}
+		override := strings.TrimSpace(sess.ModelOverride)
+		overrideProvider := cfg.Models.Roles.PrimaryProviderID
+		overrideModel := override
+		if idx := strings.IndexByte(override, '/'); idx > 0 {
+			overrideProvider = strings.TrimSpace(override[:idx])
+			overrideModel = strings.TrimSpace(override[idx+1:])
+		}
+		if maxCtx := resolveMaxContextTokens(cfg, overrideProvider, overrideModel); maxCtx > 0 {
+			stats.ContextMaxTokens = maxCtx
 		}
 	}
 
@@ -129,15 +136,10 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 	return stats, nil
 }
 
-func resolveMaxContextTokens(cfg *config.EffectiveConfig, providerID string) int {
+func resolveMaxContextTokens(cfg *config.EffectiveConfig, providerID, modelID string) int {
 	if cfg != nil {
-		for _, p := range cfg.Models.Providers {
-			if p.ID == providerID && p.Capabilities.MaxContext > 0 {
-				return p.Capabilities.MaxContext
-			}
-		}
-		if cfg.Runtime.DefaultMaxContextTokens > 0 {
-			return cfg.Runtime.DefaultMaxContextTokens
+		if maxCtx := cfg.ResolveModelMaxContext(providerID, modelID); maxCtx > 0 {
+			return maxCtx
 		}
 	}
 	return fallbackDefaultContextTokens

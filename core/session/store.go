@@ -248,6 +248,147 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 	return sess, nil
 }
 
+// ForkSession creates a brand-new independent root session cloned from sourceSessionID's
+// active branch events up to and including upToEventID (or all events if upToEventID is empty).
+func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, newTitle string) (*sdk.Session, error) {
+	if s.db == nil {
+		return nil, errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sourceSessionID = strings.TrimSpace(sourceSessionID)
+	upToEventID = strings.TrimSpace(upToEventID)
+	if sourceSessionID == "" {
+		return nil, fmt.Errorf("%w: empty source session id", sdk.ErrNotFound)
+	}
+
+	source, err := s.GetSession(ctx, sourceSessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	events, err := s.ListActiveBranchEvents(ctx, sourceSessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	sliced := events
+	if upToEventID != "" {
+		cutIdx := -1
+		for i, ev := range events {
+			if ev.ID == upToEventID {
+				cutIdx = i
+				break
+			}
+		}
+		if cutIdx < 0 {
+			return nil, fmt.Errorf("%w: event %s not found in session %s", sdk.ErrNotFound, upToEventID, sourceSessionID)
+		}
+		sliced = events[:cutIdx+1]
+	}
+
+	title := strings.TrimSpace(newTitle)
+	if title == "" {
+		baseTitle := strings.TrimSpace(source.Title)
+		if baseTitle == "" {
+			baseTitle = "New Conversation"
+		}
+		title = baseTitle + " (Fork)"
+	}
+
+	policy := source.ApprovalPolicy
+	if policy == "" {
+		policy = sdk.SessionApprovalDefault
+	}
+
+	now := time.Now().UnixMilli()
+	forked := &sdk.Session{
+		ID:             storage.NewID(),
+		Mode:           source.Mode,
+		WorkspaceID:    source.WorkspaceID,
+		Incognito:      source.Incognito,
+		Title:          title,
+		Status:         sdk.SessionStatusIdle,
+		ModelOverride:  source.ModelOverride,
+		ApprovalPolicy: policy,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+
+	tx, err := s.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("session: begin fork tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO sessions(
+			id, mode, workspace_id, parent_session_id, parent_run_id,
+			subagent_role, incognito, head_event_id, title, status,
+			model_override, approval_policy, created_at, updated_at
+		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, ?)
+	`,
+		forked.ID,
+		string(forked.Mode),
+		nullableString(forked.WorkspaceID),
+		boolToInt(forked.Incognito),
+		forked.Title,
+		string(forked.Status),
+		forked.ModelOverride,
+		string(forked.ApprovalPolicy),
+		forked.CreatedAt,
+		forked.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("session: insert forked session: %w", err)
+	}
+
+	var prevNewID string
+	for i, ev := range sliced {
+		newEvID := storage.NewID()
+		seq := int64(i + 1)
+		payloadStr := string(ev.Payload)
+		if strings.TrimSpace(payloadStr) == "" {
+			payloadStr = "{}"
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO session_events(
+				id, session_id, seq, parent_event_id, run_id,
+				event_type, source_channel, payload_json, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			newEvID,
+			forked.ID,
+			seq,
+			nullableString(prevNewID),
+			ev.RunID,
+			string(ev.EventType),
+			ev.SourceChannel,
+			payloadStr,
+			ev.CreatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("session: clone event %d for fork: %w", i, err)
+		}
+		prevNewID = newEvID
+	}
+
+	if prevNewID != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET head_event_id = ?, updated_at = ? WHERE id = ?
+		`, prevNewID, now, forked.ID); err != nil {
+			return nil, fmt.Errorf("session: update forked head_event_id: %w", err)
+		}
+		forked.HeadEventID = prevNewID
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("session: commit fork tx: %w", err)
+	}
+	return forked, nil
+}
+
 // GetSession retrieves a session by ID, returning sdk.ErrNotFound if it does not exist.
 func (s *Store) GetSession(ctx context.Context, id string) (*sdk.Session, error) {
 	if s.db == nil {
@@ -673,6 +814,7 @@ type SessionSearchHit struct {
 	Session   sdk.Session `json:"session"`
 	MatchType string      `json:"match_type"` // "title" | "content"
 	Snippet   string      `json:"snippet,omitempty"`
+	EventID   string      `json:"event_id,omitempty"`
 	MatchedAt int64       `json:"matched_at"`
 }
 
@@ -719,7 +861,7 @@ func (s *Store) SearchSessions(ctx context.Context, query string, limit int) ([]
 
 	// 2. Search persisted user_message & assistant_message payloads across root sessions.
 	rows, err := s.db.Reader().QueryContext(ctx, `
-		SELECT e.session_id, e.event_type, e.payload_json, e.created_at
+		SELECT e.id, e.session_id, e.event_type, e.payload_json, e.created_at
 		FROM session_events e
 		INNER JOIN sessions s ON s.id = e.session_id
 		WHERE (s.parent_session_id IS NULL OR s.parent_session_id = '')
@@ -735,12 +877,13 @@ func (s *Store) SearchSessions(ctx context.Context, query string, limit int) ([]
 
 	for rows.Next() {
 		var (
+			eventID   string
 			sid       string
 			eventType string
 			raw       string
 			createdAt int64
 		)
-		if scanErr := rows.Scan(&sid, &eventType, &raw, &createdAt); scanErr != nil {
+		if scanErr := rows.Scan(&eventID, &sid, &eventType, &raw, &createdAt); scanErr != nil {
 			return nil, fmt.Errorf("session: scan search hit: %w", scanErr)
 		}
 		sess, ok := sessionMap[sid]
@@ -758,6 +901,7 @@ func (s *Store) SearchSessions(ctx context.Context, query string, limit int) ([]
 		if existing, exists := hitsByID[sid]; exists {
 			if existing.Snippet == "" {
 				existing.Snippet = snippet
+				existing.EventID = eventID
 				if createdAt > existing.MatchedAt {
 					existing.MatchedAt = createdAt
 				}
@@ -769,6 +913,7 @@ func (s *Store) SearchSessions(ctx context.Context, query string, limit int) ([]
 			Session:   sess,
 			MatchType: "content",
 			Snippet:   snippet,
+			EventID:   eventID,
 			MatchedAt: createdAt,
 		}
 		order = append(order, sid)
@@ -1229,25 +1374,53 @@ func (s *Store) ListActiveBranchEvents(ctx context.Context, sessionID string) ([
 }
 
 // ProjectChatMessages projects an active-branch slice of immutable SessionEvents into:
-//  1. messages: clean LLM conversation history ([]sdk.ChatMessage) containing user messages,
-//     assistant messages (with tool_calls), tool results, and formatted job callbacks.
+//  1. messages: clean LLM conversation history ([]sdk.ChatMessage) strictly preserving the
+//     assistant(tool_calls) -> tool_result(each tool_call_id) invariant required by OpenAI,
+//     DeepSeek, Anthropic, and Gemini APIs (even if user messages or job callbacks arrive
+//     mid-tool-batch, or if a previous run was cancelled/interrupted before all tool results).
 //  2. pendingCalls: any tool_calls from the latest assistant_message that do not yet have a
 //     matching tool_result event by tool_call_id (preserving original declaration order for
 //     restart-safe multi-tool batch resume).
 func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage, pendingCalls []sdk.ToolCall) {
 	messages = make([]sdk.ChatMessage, 0, len(events))
 
-	lastAssistantIdx := -1
-	var lastAssistantCalls []sdk.ToolCall
+	var (
+		openCalls    []sdk.ToolCall
+		openPending  = make(map[string]struct{})
+		deferredMsgs []sdk.ChatMessage
+	)
 
-	activePending := make(map[string]struct{})
-	var deferredCallbacks []sdk.ChatMessage
 	flushDeferred := func() {
-		if len(deferredCallbacks) > 0 {
-			messages = append(messages, deferredCallbacks...)
-			deferredCallbacks = deferredCallbacks[:0]
+		if len(deferredMsgs) > 0 {
+			messages = append(messages, deferredMsgs...)
+			deferredMsgs = deferredMsgs[:0]
 		}
 	}
+
+	closeOpenToolBatch := func(synthesizeMissing bool) {
+		if synthesizeMissing && len(openPending) > 0 {
+			for _, tc := range openCalls {
+				if tc.ID == "" {
+					continue
+				}
+				if _, stillPending := openPending[tc.ID]; stillPending {
+					messages = append(messages, sdk.ChatMessage{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						ToolName:   tc.Name,
+						Content:    "Tool execution was interrupted or cancelled before completing.",
+					})
+					delete(openPending, tc.ID)
+				}
+			}
+		}
+		openCalls = nil
+		clear(openPending)
+		flushDeferred()
+	}
+
+	lastAssistantIdx := -1
+	var lastAssistantCalls []sdk.ToolCall
 
 	for i, ev := range events {
 		switch ev.EventType {
@@ -1256,24 +1429,32 @@ func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage,
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {
 				continue
 			}
-			flushDeferred()
-			clear(activePending)
-			messages = append(messages, sdk.ChatMessage{
+			msg := sdk.ChatMessage{
 				Role:    "user",
 				Content: p.Content,
-			})
+			}
+			if len(openPending) > 0 {
+				deferredMsgs = append(deferredMsgs, msg)
+			} else {
+				messages = append(messages, msg)
+			}
 
 		case sdk.EventAssistantMessage:
 			var p AssistantMessagePayload
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {
 				continue
 			}
-			flushDeferred()
-			clear(activePending)
+			// Always close any unfinished previous assistant tool_calls batch before emitting
+			// the next assistant message so provider APIs never see dangling tool_calls.
+			closeOpenToolBatch(true)
+
 			calls := cloneToolCalls(p.ToolCalls)
-			for _, tc := range calls {
-				if tc.ID != "" {
-					activePending[tc.ID] = struct{}{}
+			if len(calls) > 0 {
+				openCalls = calls
+				for _, tc := range calls {
+					if tc.ID != "" {
+						openPending[tc.ID] = struct{}{}
+					}
 				}
 			}
 			messages = append(messages, sdk.ChatMessage{
@@ -1290,14 +1471,23 @@ func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage,
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {
 				continue
 			}
+			// Only emit tool_result messages matching an active pending tool_call_id from the
+			// currently open assistant_message (prevents stray/duplicate role="tool" 400 errors).
+			if p.ToolCallID == "" {
+				continue
+			}
+			if _, expected := openPending[p.ToolCallID]; !expected {
+				continue
+			}
 			messages = append(messages, sdk.ChatMessage{
 				Role:       "tool",
 				ToolCallID: p.ToolCallID,
 				ToolName:   p.ToolName,
 				Content:    p.Content,
 			})
-			delete(activePending, p.ToolCallID)
-			if len(activePending) == 0 {
+			delete(openPending, p.ToolCallID)
+			if len(openPending) == 0 {
+				openCalls = nil
 				flushDeferred()
 			}
 
@@ -1310,15 +1500,15 @@ func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage,
 				Role:    "user",
 				Content: formatJobCallbackForModel(p),
 			}
-			if len(activePending) > 0 {
-				deferredCallbacks = append(deferredCallbacks, msg)
+			if len(openPending) > 0 {
+				deferredMsgs = append(deferredMsgs, msg)
 			} else {
 				messages = append(messages, msg)
 			}
 		}
 	}
-	flushDeferred()
 
+	// Compute unanswered tool_calls for the latest assistant_message (used for approval resume).
 	if lastAssistantIdx >= 0 && len(lastAssistantCalls) > 0 {
 		answered := make(map[string]struct{}, len(lastAssistantCalls))
 		for i := lastAssistantIdx + 1; i < len(events); i++ {
@@ -1330,7 +1520,6 @@ func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage,
 				answered[p.ToolCallID] = struct{}{}
 			}
 		}
-
 		for _, tc := range lastAssistantCalls {
 			if _, ok := answered[tc.ID]; !ok {
 				pendingCalls = append(pendingCalls, cloneToolCall(tc))
@@ -1338,7 +1527,83 @@ func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage,
 		}
 	}
 
+	// If deferred user messages or job callbacks arrived after an incomplete/cancelled tool batch,
+	// synthesize missing tool results before appending the deferred messages so the projected
+	// history always remains 100% valid for strict OpenAI/DeepSeek/Anthropic/Gemini APIs.
+	if len(deferredMsgs) > 0 {
+		closeOpenToolBatch(true)
+	}
+
 	return messages, pendingCalls
+}
+
+// SanitizeMessagesForLLM guarantees that every assistant message with tool_calls in msgs
+// is immediately followed by tool messages answering every tool_call_id before any
+// non-tool message or end-of-history.
+func SanitizeMessagesForLLM(msgs []sdk.ChatMessage) []sdk.ChatMessage {
+	if len(msgs) == 0 {
+		return msgs
+	}
+	out := make([]sdk.ChatMessage, 0, len(msgs))
+	var (
+		openCalls   []sdk.ToolCall
+		openPending = make(map[string]struct{})
+	)
+	closeMissing := func() {
+		if len(openPending) == 0 {
+			openCalls = nil
+			return
+		}
+		for _, tc := range openCalls {
+			if tc.ID == "" {
+				continue
+			}
+			if _, missing := openPending[tc.ID]; missing {
+				out = append(out, sdk.ChatMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Content:    "Tool execution was interrupted or cancelled before completing.",
+				})
+				delete(openPending, tc.ID)
+			}
+		}
+		openCalls = nil
+		clear(openPending)
+	}
+
+	for _, m := range msgs {
+		switch m.Role {
+		case "tool":
+			if m.ToolCallID == "" {
+				continue
+			}
+			if _, expected := openPending[m.ToolCallID]; !expected {
+				continue
+			}
+			out = append(out, m)
+			delete(openPending, m.ToolCallID)
+			if len(openPending) == 0 {
+				openCalls = nil
+			}
+		case "assistant":
+			closeMissing()
+			out = append(out, m)
+			if len(m.ToolCalls) > 0 {
+				openCalls = m.ToolCalls
+				for _, tc := range m.ToolCalls {
+					if tc.ID != "" {
+						openPending[tc.ID] = struct{}{}
+					}
+				}
+			}
+		default:
+			closeMissing()
+			out = append(out, m)
+		}
+	}
+	closeMissing()
+	return out
 }
 
 func formatJobCallbackForModel(p JobCallbackPayload) string {

@@ -15,6 +15,7 @@ import (
 	"github.com/owl-agent/owl/core/logging"
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/storage"
+	"github.com/owl-agent/owl/core/tools"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
@@ -27,12 +28,13 @@ const (
 )
 
 type workItem struct {
-	kind          workKind
-	runID         string
-	sourceChannel string
-	approvalRec   *approval.ApprovalRecord
-	jobCallback   *JobCallbackPayload
-	resultCh      chan *RunOutcome
+	kind            workKind
+	runID           string
+	sourceChannel   string
+	triggerEventSeq int64
+	approvalRec     *approval.ApprovalRecord
+	jobCallback     *JobCallbackPayload
+	resultCh        chan *RunOutcome
 }
 
 // sessionRunner serializes work items for a single sessionID while allowing all other
@@ -42,15 +44,29 @@ type sessionRunner struct {
 	scheduler *Scheduler
 	sessionID string
 
-	mu        sync.Mutex
-	running   bool
-	queue     []*workItem
-	cancelRun context.CancelFunc
-	idleCh    chan struct{}
+	mu             sync.Mutex
+	running        bool
+	queue          []*workItem
+	cancelRun      context.CancelFunc
+	idleCh         chan struct{}
+	lastLLMSeenSeq int64
 }
 
 func (r *sessionRunner) enqueue(item *workItem) {
 	r.mu.Lock()
+	// Coalesce consecutive queued background-job wakeups when no caller is awaiting a specific
+	// resultCh: all job_callback events are already persisted and will be processed together.
+	if item.kind == workKindJobWakeup && item.resultCh == nil && len(r.queue) > 0 {
+		last := r.queue[len(r.queue)-1]
+		if last.kind == workKindJobWakeup && last.resultCh == nil {
+			last.jobCallback = item.jobCallback
+			if item.triggerEventSeq > last.triggerEventSeq {
+				last.triggerEventSeq = item.triggerEventSeq
+			}
+			r.mu.Unlock()
+			return
+		}
+	}
 	r.queue = append(r.queue, item)
 	if !r.running {
 		r.running = true
@@ -128,9 +144,39 @@ func (r *sessionRunner) drainLoop() {
 	}
 }
 
+func (r *sessionRunner) isTriggerAlreadySeenByLLM(triggerSeq int64) bool {
+	if triggerSeq <= 0 {
+		return false
+	}
+	r.mu.Lock()
+	seen := r.lastLLMSeenSeq
+	r.mu.Unlock()
+	return triggerSeq <= seen
+}
+
+func (r *sessionRunner) markLLMSeenSeq(seq int64) {
+	if seq <= 0 {
+		return
+	}
+	r.mu.Lock()
+	if seq > r.lastLLMSeenSeq {
+		r.lastLLMSeenSeq = seq
+	}
+	r.mu.Unlock()
+}
+
 func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *RunOutcome {
 	switch item.kind {
 	case workKindTurn:
+		// If a user message arrived while an earlier multi-step ReAct turn was running and that
+		// turn's subsequent LLM call already included triggerEventSeq in its prompt, skip a duplicate turn.
+		if item.resultCh == nil && r.isTriggerAlreadySeenByLLM(item.triggerEventSeq) {
+			return &RunOutcome{
+				SessionID: r.sessionID,
+				RunID:     item.runID,
+				Status:    sdk.SessionStatusIdle,
+			}
+		}
 		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, nil)
 
 	case workKindJobWakeup:
@@ -150,6 +196,13 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 				SessionID: r.sessionID,
 				RunID:     item.runID,
 				Status:    sdk.SessionStatusWaitingApproval,
+			}
+		}
+		if item.resultCh == nil && r.isTriggerAlreadySeenByLLM(item.triggerEventSeq) {
+			return &RunOutcome{
+				SessionID: r.sessionID,
+				RunID:     item.runID,
+				Status:    sdk.SessionStatusIdle,
 			}
 		}
 		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, item.jobCallback)
@@ -376,7 +429,12 @@ func (r *sessionRunner) runAgentLoop(
 		if err != nil {
 			return r.finishWithError(turnCtx, runID, sourceChannel, err)
 		}
+		var maxSeenSeq int64
+		if len(events) > 0 {
+			maxSeenSeq = events[len(events)-1].Seq
+		}
 		historyMsgs, _ := ProjectChatMessages(events)
+		historyMsgs = SanitizeMessagesForLLM(historyMsgs)
 
 		// If a job callback arrived while the previous turn was mid-stream, its persisted event
 		// may precede that turn's assistant_message. Ensure the wakeup LLM request ends on a
@@ -415,13 +473,16 @@ func (r *sessionRunner) runAgentLoop(
 		}
 		messages = append(messages, historyMsgs...)
 
+		modelCaps := cfg.ResolveModelCapabilities(provider.ID(), modelName)
 		chatReq := sdk.ChatRequest{
-			SessionID:  r.sessionID,
-			RunID:      runID,
-			ProviderID: provider.ID(),
-			Model:      modelName,
-			Messages:   messages,
-			Tools:      s.toolSchemasForSession(sess),
+			SessionID:      r.sessionID,
+			RunID:          runID,
+			ProviderID:     provider.ID(),
+			Model:          modelName,
+			Messages:       messages,
+			Tools:          s.toolSchemasForSession(sess),
+			MaxTokens:      modelCaps.MaxOutputTokens,
+			ThinkingEffort: modelCaps.ThinkingEffort,
 		}
 
 		if s.hookPipe != nil {
@@ -434,6 +495,7 @@ func (r *sessionRunner) runAgentLoop(
 		if err != nil {
 			return r.finishWithError(turnCtx, runID, sourceChannel, err)
 		}
+		r.markLLMSeenSeq(maxSeenSeq)
 
 		chatResp, err := r.consumeStream(turnCtx, runID, chunkCh)
 		if err != nil {
@@ -462,7 +524,7 @@ func (r *sessionRunner) runAgentLoop(
 			DurationMs:         chatResp.DurationMs,
 			FirstTokenMs:       chatResp.FirstTokenMs,
 			TokensPerSec:       chatResp.TokensPerSec,
-			ContextMaxTokens:   resolveMaxContextTokens(cfg, provider.ID()),
+			ContextMaxTokens:   resolveMaxContextTokens(cfg, provider.ID(), chatReq.Model),
 		}); err != nil {
 			return r.finishWithError(turnCtx, runID, sourceChannel, err)
 		}
@@ -515,9 +577,50 @@ func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh
 		promptTokens       int
 		cachedPromptTokens int
 		outputTokens       int
+		estOutTokens       int
 		streamStart        = time.Now()
 		firstTokenAt       time.Time
+		lastPublishAt      time.Time
+		pendingContent     strings.Builder
+		pendingReasoning   strings.Builder
 	)
+
+	flushPendingDelta := func(force bool) {
+		if pendingContent.Len() == 0 && pendingReasoning.Len() == 0 {
+			return
+		}
+		if !force && !lastPublishAt.IsZero() && time.Since(lastPublishAt) < 35*time.Millisecond {
+			return
+		}
+		estOut := outputTokens
+		if estOut == 0 {
+			estOut = estOutTokens
+		}
+		var liveTps float64
+		if !firstTokenAt.IsZero() {
+			if elapsed := time.Since(firstTokenAt).Seconds(); elapsed >= 0.1 && estOut > 0 {
+				liveTps = roundOneDecimal(float64(estOut) / elapsed)
+			}
+		}
+		if r.scheduler.bus != nil {
+			r.scheduler.bus.Publish(BusEvent{
+				Type:      BusEventStreamDelta,
+				SessionID: r.sessionID,
+				Payload: StreamDeltaPayload{
+					SessionID:      r.sessionID,
+					RunID:          runID,
+					ContentDelta:   pendingContent.String(),
+					ReasoningDelta: pendingReasoning.String(),
+					OutputTokens:   estOut,
+					FirstTokenMs:   firstTokenAt.Sub(streamStart).Milliseconds(),
+					TokensPerSec:   liveTps,
+				},
+			})
+		}
+		pendingContent.Reset()
+		pendingReasoning.Reset()
+		lastPublishAt = time.Now()
+	}
 
 	for {
 		select {
@@ -525,6 +628,7 @@ func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh
 			return sdk.ChatResponse{}, ctx.Err()
 		case chunk, ok := <-chunkCh:
 			if !ok {
+				flushPendingDelta(true)
 				totalElapsed := time.Since(streamStart)
 				durationMs := totalElapsed.Milliseconds()
 				var firstTokenMs int64
@@ -575,35 +679,20 @@ func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh
 				}
 				if chunk.ContentDelta != "" {
 					contentBuf.WriteString(chunk.ContentDelta)
+					pendingContent.WriteString(chunk.ContentDelta)
+					estOutTokens += memory.EstimateTokens(chunk.ContentDelta)
 				}
 				if chunk.ReasoningDelta != "" {
 					reasoningBuf.WriteString(chunk.ReasoningDelta)
+					pendingReasoning.WriteString(chunk.ReasoningDelta)
+					estOutTokens += memory.EstimateTokens(chunk.ReasoningDelta)
 				}
-				estOut := outputTokens
-				if estOut == 0 {
-					estOut = memory.EstimateTokens(contentBuf.String() + reasoningBuf.String())
-				}
-				var liveTps float64
-				if elapsed := time.Since(firstTokenAt).Seconds(); elapsed >= 0.1 && estOut > 0 {
-					liveTps = roundOneDecimal(float64(estOut) / elapsed)
-				}
-				if r.scheduler.bus != nil {
-					r.scheduler.bus.Publish(BusEvent{
-						Type:      BusEventStreamDelta,
-						SessionID: r.sessionID,
-						Payload: StreamDeltaPayload{
-							SessionID:      r.sessionID,
-							RunID:          runID,
-							ContentDelta:   chunk.ContentDelta,
-							ReasoningDelta: chunk.ReasoningDelta,
-							OutputTokens:   estOut,
-							FirstTokenMs:   firstTokenAt.Sub(streamStart).Milliseconds(),
-							TokensPerSec:   liveTps,
-						},
-					})
-				}
+				flushPendingDelta(false)
 			}
 
+			if len(chunk.ToolCalls) > 0 {
+				flushPendingDelta(true)
+			}
 			for _, tc := range chunk.ToolCalls {
 				if firstTokenAt.IsZero() {
 					firstTokenAt = time.Now()
@@ -932,6 +1021,11 @@ func (r *sessionRunner) executeApprovedTool(
 				)
 			}
 		}
+	}
+
+	const maxPersistedToolResultBytes = 64 * 1024
+	if len(res.Content) > maxPersistedToolResultBytes {
+		res.Content = tools.TruncateHeadTail(res.Content, maxPersistedToolResultBytes)
 	}
 
 	_, err := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{

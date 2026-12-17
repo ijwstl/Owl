@@ -109,5 +109,22 @@ func registerApprovalAndJobRoutes(v1 *gin.RouterGroup, svc *Services) {
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true})
 		})
+
+		jobs.POST("/:id/promote-decision", func(c *gin.Context) {
+			var body struct {
+				Action    string `json:"action"`
+				ExtendSec int    `json:"extend_sec,omitempty"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			jobID := c.Param("id")
+			if err := svc.Jobs.DecidePromotion(jobID, body.Action, body.ExtendSec); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true, "job_id": jobID, "action": body.Action})
+		})
 	}
 }

@@ -135,6 +135,26 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 	}
 
 	if s.jobMgr != nil {
+		s.jobMgr.SetStartHandler(func(job sdk.BackgroundJob) {
+			if s.bus == nil {
+				return
+			}
+			s.bus.Publish(BusEvent{
+				Type:      BusEventJobUpdated,
+				SessionID: job.SessionID,
+				Payload:   job,
+			})
+		})
+		s.jobMgr.SetPromotePromptHandler(func(prompt jobs.PromotePrompt) {
+			if s.bus == nil {
+				return
+			}
+			s.bus.Publish(BusEvent{
+				Type:      BusEventJobPromotePrompt,
+				SessionID: prompt.SessionID,
+				Payload:   prompt,
+			})
+		})
 		s.jobMgr.SetLogStreamHandler(func(jobID, sessionID, chunk string) {
 			if s.bus == nil {
 				return
@@ -266,9 +286,10 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 	}
 
 	runID := storage.NewID()
-	if _, err := s.store.AppendEvent(ctx, sessionID, runID, sourceChannel, sdk.EventUserMessage, UserMessagePayload{
+	ev, err := s.store.AppendEvent(ctx, sessionID, runID, sourceChannel, sdk.EventUserMessage, UserMessagePayload{
 		Content: in.Content,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -279,10 +300,11 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 
 	runner := s.getOrCreateRunner(sessionID)
 	runner.enqueue(&workItem{
-		kind:          workKindTurn,
-		runID:         runID,
-		sourceChannel: sourceChannel,
-		resultCh:      resultCh,
+		kind:            workKindTurn,
+		runID:           runID,
+		sourceChannel:   sourceChannel,
+		triggerEventSeq: ev.Seq,
+		resultCh:        resultCh,
 	})
 	return resultCh, nil
 }
@@ -400,7 +422,8 @@ func (s *Scheduler) DeliverJobCallback(ctx context.Context, cb jobs.JobCallback)
 		NotifyMode:    cb.NotifyMode,
 	}
 
-	if _, err := s.store.AppendEvent(ctx, sessionID, cb.RunID, DefaultChannelDesktop, sdk.EventJobCallback, payload); err != nil {
+	cbEvent, err := s.store.AppendEvent(ctx, sessionID, cb.RunID, DefaultChannelDesktop, sdk.EventJobCallback, payload)
+	if err != nil {
 		return fmt.Errorf("session: append job_callback event: %w", err)
 	}
 
@@ -419,10 +442,11 @@ func (s *Scheduler) DeliverJobCallback(ctx context.Context, cb jobs.JobCallback)
 		cbCopy := payload
 		runner := s.getOrCreateRunner(sessionID)
 		runner.enqueue(&workItem{
-			kind:          workKindJobWakeup,
-			runID:         wakeupRunID,
-			sourceChannel: DefaultChannelDesktop,
-			jobCallback:   &cbCopy,
+			kind:            workKindJobWakeup,
+			runID:           wakeupRunID,
+			sourceChannel:   DefaultChannelDesktop,
+			triggerEventSeq: cbEvent.Seq,
+			jobCallback:     &cbCopy,
 		})
 	}
 

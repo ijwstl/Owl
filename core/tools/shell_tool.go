@@ -9,8 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/owl-agent/owl/core/config"
 	"github.com/owl-agent/owl/core/workspace"
@@ -216,11 +216,10 @@ func runShellDirect(ctx context.Context, command, cwd string, maxTimeout time.Du
 	defer cancel()
 
 	buf := newHeadTailBuffer(maxShellOutputBytes)
-	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd := newShellCommand(command)
 	cmd.Dir = cwd
 	cmd.Stdout = buf
 	cmd.Stderr = buf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {
 		return toolErrResult("shell_exec", fmt.Errorf("shell_exec: start command: %w", err))
@@ -240,9 +239,8 @@ func runShellDirect(ctx context.Context, command, cwd string, maxTimeout time.Du
 		// Process exited cleanly or with exit code before timeout/cancel.
 	case <-runCtx.Done():
 		ctxErr = runCtx.Err()
-		// Kill the entire process group so background child processes cannot leak.
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		_ = syscall.Kill(pgid, syscall.SIGKILL)
+		// Kill the entire process tree/group so background child processes cannot leak.
+		killShellProcessTree(pgid)
 		waitErr = <-waitDone
 	}
 
@@ -293,16 +291,29 @@ func formatShellResult(output string, exitCode int) sdk.ToolResult {
 	}
 }
 
-// TruncateHeadTail caps s to maxBytes by preserving the head and tail halves
+// TruncateHeadTail caps s to maxBytes by preserving UTF-8 rune-safe head and tail halves
 // with an explicit truncation notice in the middle.
 func TruncateHeadTail(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	headLen := maxBytes / 2
-	tailLen := maxBytes - headLen
-	dropped := len(s) - maxBytes
-	return s[:headLen] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", dropped) + s[len(s)-tailLen:]
+	headEnd := maxBytes / 2
+	for headEnd > 0 && !utf8.RuneStart(s[headEnd]) {
+		headEnd--
+	}
+	tailStart := len(s) - (maxBytes - headEnd)
+	if tailStart < headEnd {
+		tailStart = headEnd
+	}
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	droppedBytes := tailStart - headEnd
+	droppedLines := strings.Count(s[headEnd:tailStart], "\n")
+	if droppedLines > 0 {
+		return s[:headEnd] + fmt.Sprintf("\n... [truncated %d bytes / ~%d lines] ...\n", droppedBytes, droppedLines) + s[tailStart:]
+	}
+	return s[:headEnd] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", droppedBytes) + s[tailStart:]
 }
 
 // headTailBuffer is a thread-safe bounded io.Writer that retains up to headCap bytes from the

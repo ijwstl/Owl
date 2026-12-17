@@ -22,6 +22,7 @@ import (
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/session"
 	"github.com/owl-agent/owl/core/storage"
+	"github.com/owl-agent/owl/core/terminal"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
@@ -49,6 +50,7 @@ type Services struct {
 	Retrieval   *RetrievalService
 	Schedules   *ScheduleService
 	Analytics   *AnalyticsService
+	Terminals   *TerminalService
 }
 
 // Services constructs all service facades sharing the same underlying Kernel instance.
@@ -70,6 +72,7 @@ func (k *Kernel) Services() *Services {
 		Retrieval:   NewRetrievalService(k),
 		Schedules:   NewScheduleService(k),
 		Analytics:   NewAnalyticsService(k),
+		Terminals:   NewTerminalService(k),
 	}
 }
 
@@ -194,6 +197,37 @@ func (s *AppService) PickFiles(ctx context.Context, title string, multiple bool)
 	return paths, nil
 }
 
+// HasSaveFileDialog reports whether a native OS save-file dialog is available.
+func (s *AppService) HasSaveFileDialog() bool {
+	return s.k.HasSaveFilePicker()
+}
+
+// PickSaveFile opens the native OS save-file dialog and returns the selected destination path ("" if cancelled).
+func (s *AppService) PickSaveFile(ctx context.Context, title, defaultFilename string) (string, error) {
+	return s.k.PickSaveFile(defaultCtx(ctx), title, defaultFilename)
+}
+
+// SaveExportFile opens the native OS save-file dialog and writes data to the selected file path.
+func (s *AppService) SaveExportFile(ctx context.Context, title, defaultFilename string, data []byte) (string, bool, error) {
+	destPath, err := s.k.PickSaveFile(defaultCtx(ctx), title, defaultFilename)
+	if err != nil {
+		return "", false, err
+	}
+	destPath = strings.TrimSpace(destPath)
+	if destPath == "" {
+		return "", true, nil
+	}
+	if dir := filepath.Dir(destPath); dir != "" && dir != "." {
+		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+			return "", false, mkErr
+		}
+	}
+	if err := os.WriteFile(destPath, data, 0o600); err != nil {
+		return "", false, err
+	}
+	return destPath, false, nil
+}
+
 // SetWindowTheme syncs the native desktop window appearance/background with the UI theme.
 func (s *AppService) SetWindowTheme(theme string) {
 	s.k.ApplyWindowTheme(theme)
@@ -252,6 +286,11 @@ func (s *WorkspaceService) Delete(ctx context.Context, id string) error {
 // OpenFolder opens the primary mounted directory of the workspace in the host OS file manager
 // (Finder on macOS, xdg-open on Linux, Explorer on Windows).
 func (s *WorkspaceService) OpenFolder(ctx context.Context, id string) (string, error) {
+	return s.OpenFolderPath(ctx, id, "")
+}
+
+// OpenFolderPath opens a specific mounted directory (by pathID) or the primary directory if pathID is empty.
+func (s *WorkspaceService) OpenFolderPath(ctx context.Context, id, pathID string) (string, error) {
 	ws, err := s.k.Workspaces.Get(defaultCtx(ctx), id)
 	if err != nil {
 		return "", err
@@ -259,19 +298,39 @@ func (s *WorkspaceService) OpenFolder(ctx context.Context, id string) (string, e
 	if len(ws.Paths) == 0 {
 		return "", errors.New("workspace has no mounted directories")
 	}
+	pathID = strings.TrimSpace(pathID)
 	var target string
-	for _, wp := range ws.Paths {
-		p := strings.TrimSpace(wp.Path)
-		if p == "" {
-			continue
+	if pathID != "" {
+		found := false
+		for _, wp := range ws.Paths {
+			if wp.ID == pathID {
+				found = true
+				p := strings.TrimSpace(wp.Path)
+				if info, statErr := os.Stat(p); statErr == nil && info.IsDir() {
+					target = p
+				} else {
+					return "", fmt.Errorf("workspace directory does not exist: %s", p)
+				}
+				break
+			}
 		}
-		if info, statErr := os.Stat(p); statErr == nil && info.IsDir() {
-			target = p
-			break
+		if !found {
+			return "", fmt.Errorf("%w: workspace path %s", sdk.ErrNotFound, pathID)
 		}
-	}
-	if target == "" {
-		return "", fmt.Errorf("workspace directory does not exist: %s", ws.Paths[0].Path)
+	} else {
+		for _, wp := range ws.Paths {
+			p := strings.TrimSpace(wp.Path)
+			if p == "" {
+				continue
+			}
+			if info, statErr := os.Stat(p); statErr == nil && info.IsDir() {
+				target = p
+				break
+			}
+		}
+		if target == "" {
+			return "", fmt.Errorf("workspace directory does not exist: %s", ws.Paths[0].Path)
+		}
 	}
 
 	var cmd *exec.Cmd
@@ -288,6 +347,81 @@ func (s *WorkspaceService) OpenFolder(ctx context.Context, id string) (string, e
 	}
 	go func() { _ = cmd.Wait() }()
 	return target, nil
+}
+
+// ---------------------------------------------------------------------------
+// TerminalService
+// ---------------------------------------------------------------------------
+
+// TerminalService manages embedded multi-tab interactive terminals.
+type TerminalService struct {
+	k *Kernel
+}
+
+// NewTerminalService creates a TerminalService bound to k.
+func NewTerminalService(k *Kernel) *TerminalService {
+	return &TerminalService{k: k}
+}
+
+func (s *TerminalService) List(includeOutput bool) []terminal.SessionMeta {
+	if s.k.Terminals == nil {
+		return []terminal.SessionMeta{}
+	}
+	return s.k.Terminals.List(includeOutput)
+}
+
+func (s *TerminalService) Get(id string) (*terminal.SessionMeta, error) {
+	if s.k.Terminals == nil {
+		return nil, errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.Get(id)
+}
+
+func (s *TerminalService) Create(ctx context.Context, in terminal.CreateInput) (*terminal.SessionMeta, error) {
+	if s.k.Terminals == nil {
+		return nil, errors.New("terminal manager not initialized")
+	}
+	if strings.TrimSpace(in.Cwd) == "" && strings.TrimSpace(in.WorkspaceID) != "" && s.k.Workspaces != nil {
+		if ws, err := s.k.Workspaces.Get(defaultCtx(ctx), strings.TrimSpace(in.WorkspaceID)); err == nil && ws != nil && len(ws.Paths) > 0 {
+			in.Cwd = ws.Paths[0].Path
+		}
+	}
+	return s.k.Terminals.Create(in)
+}
+
+func (s *TerminalService) Write(id, data string) error {
+	if s.k.Terminals == nil {
+		return errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.Write(id, data)
+}
+
+func (s *TerminalService) Resize(id string, cols, rows int) error {
+	if s.k.Terminals == nil {
+		return errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.Resize(id, cols, rows)
+}
+
+func (s *TerminalService) Interrupt(id string) error {
+	if s.k.Terminals == nil {
+		return errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.Interrupt(id)
+}
+
+func (s *TerminalService) Clear(id string) error {
+	if s.k.Terminals == nil {
+		return errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.Clear(id)
+}
+
+func (s *TerminalService) Close(id string) error {
+	if s.k.Terminals == nil {
+		return errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.CloseSession(id)
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +489,10 @@ func (s *SessionService) Search(ctx context.Context, query string, limit int) ([
 
 func (s *SessionService) UpgradeToTask(ctx context.Context, sessionID, workspaceID string) (*sdk.Session, error) {
 	return s.k.Sessions.UpgradeToTask(defaultCtx(ctx), sessionID, workspaceID)
+}
+
+func (s *SessionService) Fork(ctx context.Context, sourceSessionID, upToEventID, title string) (*sdk.Session, error) {
+	return s.k.Sessions.ForkSession(defaultCtx(ctx), sourceSessionID, upToEventID, title)
 }
 
 func (s *SessionService) Delete(ctx context.Context, id string) error {
@@ -571,6 +709,10 @@ func (s *JobService) SetNotifyMode(ctx context.Context, jobID, notifyMode string
 
 func (s *JobService) Kill(ctx context.Context, jobID string) error {
 	return s.k.Jobs.Kill(defaultCtx(ctx), jobID)
+}
+
+func (s *JobService) DecidePromotion(jobID, action string, extendSec int) error {
+	return s.k.Jobs.DecidePromotion(jobID, action, extendSec)
 }
 
 // ---------------------------------------------------------------------------
@@ -837,6 +979,7 @@ func (s *ModelService) SaveProvider(ctx context.Context, p config.ModelProviderC
 	if err != nil {
 		return nil, err
 	}
+	s.k.evictProvider(p.ID)
 	return eff, nil
 }
 
@@ -1000,6 +1143,69 @@ func (s *ModelService) FetchModels(ctx context.Context, in FetchModelsInput) ([]
 		}
 	}
 	return models, nil
+}
+
+// ProbeModelInput carries parameters to actively probe a single model's multimodal/context capabilities.
+type ProbeModelInput struct {
+	ProviderID   string            `json:"provider_id,omitempty"`
+	Protocol     string            `json:"protocol,omitempty"`
+	BaseURL      string            `json:"base_url,omitempty"`
+	APIKey       string            `json:"api_key,omitempty"`
+	ProxyURL     string            `json:"proxy_url,omitempty"`
+	ExtraHeaders map[string]string `json:"extra_headers,omitempty"`
+	ModelID      string            `json:"model_id"`
+}
+
+// ProbeModel actively probes whether a model supports multimodal vision inputs (and context length on Ollama).
+func (s *ModelService) ProbeModel(ctx context.Context, in ProbeModelInput) (*agent.ModelProbeResult, error) {
+	ctx = defaultCtx(ctx)
+	cfg := s.k.Config.Current()
+	pid := strings.TrimSpace(in.ProviderID)
+
+	protocol := strings.TrimSpace(in.Protocol)
+	baseURL := strings.TrimSpace(in.BaseURL)
+	proxyURL := strings.TrimSpace(in.ProxyURL)
+	extra := map[string]string{}
+	if pid != "" {
+		if existing, ok := findProviderConfig(cfg, pid); ok {
+			if protocol == "" {
+				protocol = existing.Protocol
+			}
+			if baseURL == "" {
+				baseURL = existing.BaseURL
+			}
+			if proxyURL == "" {
+				proxyURL = existing.ProxyURL
+			}
+			for k, v := range existing.ExtraHeaders {
+				extra[k] = v
+			}
+		}
+	}
+	for k, v := range in.ExtraHeaders {
+		extra[k] = v
+	}
+	protocol = agent.NormalizeProtocol(protocol)
+	if baseURL == "" && protocol == agent.ProtocolOpenAICompatible && cfg != nil {
+		baseURL = cfg.Models.DefaultBaseURL
+	}
+	if proxyURL == "" && cfg != nil {
+		proxyURL = cfg.Models.ProxyURL
+	}
+
+	apiKey := strings.TrimSpace(in.APIKey)
+	if apiKey == "" && pid != "" && s.k.Secrets != nil {
+		if saved, err := s.k.Secrets.Get(storage.ProviderAPIKeyName(pid)); err == nil {
+			apiKey = saved
+		}
+	}
+
+	res, err := agent.ProbeModelCapabilities(ctx, protocol, baseURL, apiKey, proxyURL, extra, in.ModelID)
+	if err != nil {
+		return nil, err
+	}
+	res.ProviderID = pid
+	return res, nil
 }
 
 // ListRemoteModels queries GET /models for a configured providerID.

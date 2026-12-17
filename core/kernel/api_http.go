@@ -83,6 +83,7 @@ func buildAPIEngine(_ *Kernel, svc *Services) *gin.Engine {
 	registerExtensionRoutes(v1, svc)
 	registerScheduleRoutes(v1, svc)
 	registerAnalyticsRoutes(v1, svc)
+	registerTerminalRoutes(v1, svc)
 
 	engine.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
@@ -399,7 +400,8 @@ func httpStatusForError(err error) int {
 	switch {
 	case errors.Is(err, sdk.ErrConfigLocked),
 		errors.Is(err, sdk.ErrUnauthorizedOperator),
-		errors.Is(err, sdk.ErrProtectedMemoryFile):
+		errors.Is(err, sdk.ErrProtectedMemoryFile),
+		errors.Is(err, ErrPreviewOutsideWorkspace):
 		return http.StatusForbidden
 	case errors.Is(err, sdk.ErrNotFound),
 		errors.Is(err, sdk.ErrSecretNotFound):

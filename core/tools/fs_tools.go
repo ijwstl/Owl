@@ -23,10 +23,11 @@ const (
 	defaultListMaxDepth    = 3
 	maxListDepthLimit      = 10
 	maxListEntries         = 2000
-	defaultSearchMaxResult = 50
-	maxSearchResultLimit   = 500
-	maxSearchFileBytes     = 5 * 1024 * 1024
-	maxSummaryDiffBytes    = 64 * 1024
+	defaultSearchMaxResult    = 50
+	maxSearchResultLimit      = 500
+	maxSearchFileBytes        = 5 * 1024 * 1024
+	maxSearchLinePreviewRunes = 400
+	maxSummaryDiffBytes       = 64 * 1024
 )
 
 var ignoredFSNames = map[string]struct{}{
@@ -694,7 +695,11 @@ func searchFile(ctx context.Context, path string, re *regexp.Regexp, limit int) 
 			if len(results) >= limit {
 				return results, true, nil
 			}
-			results = append(results, fmt.Sprintf("%s:%d: %s", path, lineNum, trimmed))
+			preview := trimmed
+			if runes := []rune(preview); len(runes) > maxSearchLinePreviewRunes {
+				preview = string(runes[:maxSearchLinePreviewRunes]) + "… [line truncated]"
+			}
+			results = append(results, fmt.Sprintf("%s:%d: %s", path, lineNum, preview))
 		}
 		if errors.Is(lerr, io.EOF) {
 			break

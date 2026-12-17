@@ -29,6 +29,7 @@ import (
 	"github.com/owl-agent/owl/core/skill"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/core/subagent"
+	"github.com/owl-agent/owl/core/terminal"
 	"github.com/owl-agent/owl/core/tools"
 	"github.com/owl-agent/owl/core/workspace"
 	"github.com/owl-agent/owl/pkg/sdk"
@@ -77,6 +78,7 @@ type Kernel struct {
 	Schedules      *schedule.Manager
 	Subagents      *subagent.Orchestrator
 	Gateway        *channel.Gateway
+	Terminals      *terminal.Manager
 	DataDir        string
 	PluginsDir     string
 	AppVersion     string
@@ -96,6 +98,7 @@ type Kernel struct {
 	pickerMu        sync.RWMutex
 	directoryPicker DirectoryPicker
 	filePicker      FilePicker
+	saveFilePicker  SaveFilePicker
 	themeHook       WindowThemeHook
 
 	closeOnce sync.Once
@@ -107,6 +110,9 @@ type DirectoryPicker func(ctx context.Context, title string, multiple bool) ([]s
 
 // FilePicker opens a native OS file selection dialog and returns the selected local file paths.
 type FilePicker func(ctx context.Context, title string, multiple bool) ([]string, error)
+
+// SaveFilePicker opens a native OS save-file dialog and returns the chosen destination path ("" if cancelled).
+type SaveFilePicker func(ctx context.Context, title string, defaultFilename string) (string, error)
 
 // WindowThemeHook notifies the native desktop window frame when the UI theme switches ("dark" | "light").
 type WindowThemeHook func(theme string)
@@ -145,6 +151,33 @@ func (k *Kernel) PickFiles(ctx context.Context, title string, multiple bool) ([]
 		return nil, errors.New("native file picker is not available in this runtime")
 	}
 	return fn(ctx, title, multiple)
+}
+
+// SetSaveFilePicker registers the host OS save-file dialog implementation.
+func (k *Kernel) SetSaveFilePicker(fn SaveFilePicker) {
+	k.pickerMu.Lock()
+	k.saveFilePicker = fn
+	k.pickerMu.Unlock()
+}
+
+// HasSaveFilePicker reports whether a native OS save-file dialog is registered.
+func (k *Kernel) HasSaveFilePicker() bool {
+	k.pickerMu.RLock()
+	has := k.saveFilePicker != nil
+	k.pickerMu.RUnlock()
+	return has
+}
+
+// PickSaveFile invokes the registered native OS save-file dialog.
+// An empty string with nil error means the user cancelled the dialog.
+func (k *Kernel) PickSaveFile(ctx context.Context, title, defaultFilename string) (string, error) {
+	k.pickerMu.RLock()
+	fn := k.saveFilePicker
+	k.pickerMu.RUnlock()
+	if fn == nil {
+		return "", errors.New("native save file dialog is not available in this runtime")
+	}
+	return fn(ctx, title, defaultFilename)
 }
 
 // SetWindowThemeHook registers a callback to sync native desktop window chrome with the UI theme.
@@ -317,10 +350,23 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		marketProvider = marketdefault.NewDefaultMarket(db)
 	}
 
-	// 8. ApprovalManager, EventBus, SessionStore.
+	// 8. ApprovalManager, EventBus, SessionStore, Embedded Terminals.
 	approvalMgr := approval.NewManager(db, cfgMgr, auditSink, nil)
 	bus := session.NewEventBus()
 	sessionStore := session.NewStore(db, wsMgr, bus)
+	termMgr := terminal.NewManager()
+	termMgr.SetOutputHandler(func(payload terminal.OutputPayload) {
+		bus.Publish(session.BusEvent{
+			Type:    session.BusEventTerminalOutput,
+			Payload: payload,
+		})
+	})
+	termMgr.SetStatusHandler(func(meta terminal.SessionMeta) {
+		bus.Publish(session.BusEvent{
+			Type:    session.BusEventTerminalStatus,
+			Payload: meta,
+		})
+	})
 
 	credResolver := agent.NewKeychainCredentialResolver(secrets, cfgMgr)
 
@@ -343,6 +389,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		Approvals:      approvalMgr,
 		Bus:            bus,
 		Sessions:       sessionStore,
+		Terminals:      termMgr,
 		DataDir:        dataDir,
 		PluginsDir:     pluginsDir,
 		AppVersion:     appVersion,
@@ -508,6 +555,9 @@ func (k *Kernel) Close() error {
 		}
 		if k.MCP != nil {
 			recordErr(k.MCP.Close())
+		}
+		if k.Terminals != nil {
+			recordErr(k.Terminals.Close())
 		}
 
 		// 2. Kill all running background jobs cleanly before cancelling kernelCtx so shell

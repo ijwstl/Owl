@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -566,18 +565,18 @@ func TestShellExecDirectCancellationAndPromoter(t *testing.T) {
 		t.Fatal("shell_exec did not terminate promptly after context cancellation")
 	}
 
-	// Verify the grandchild sleep process in the process group is actually dead (ESRCH).
+	// Verify the grandchild sleep process in the process group is actually dead.
 	killed := false
 	killDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(killDeadline) {
-		if err := syscall.Kill(childPID, 0); errors.Is(err, syscall.ESRCH) {
+		if !isShellProcessAlive(childPID) {
 			killed = true
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !killed {
-		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		killShellProcessTree(childPID)
 		t.Fatalf("expected child process %d in process group to be killed on cancel, still alive", childPID)
 	}
 
