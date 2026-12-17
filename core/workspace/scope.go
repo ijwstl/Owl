@@ -6,8 +6,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/owl-agent/owl/pkg/sdk"
 )
@@ -38,6 +38,10 @@ func CanonicalizePath(rawPath string) (string, error) {
 				cleaned = unescaped
 			} else {
 				cleaned = u.Path
+			}
+			// Convert file:///C:/Users/... to C:/Users/... on Windows (or cross-platform drive URIs).
+			if len(cleaned) >= 3 && cleaned[0] == '/' && cleaned[2] == ':' {
+				cleaned = cleaned[1:]
 			}
 		}
 	}
@@ -111,10 +115,6 @@ func canonicalizePath(p string, depth int) (string, error) {
 		tail = append(tail, filepath.Base(cur))
 		cur = parent
 	}
-}
-
-func isPathWalkableErr(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func rejoinSegments(base string, reversedTail []string) string {
@@ -212,6 +212,10 @@ func ResolveWorkspaceScope(ws *sdk.Workspace, targetPath string) (PathScope, str
 func IsWithinDir(target, root string) bool {
 	target = filepath.Clean(target)
 	root = filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		target = strings.ToLower(target)
+		root = strings.ToLower(root)
+	}
 	if target == root {
 		return true
 	}

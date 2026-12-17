@@ -2,7 +2,7 @@ GO ?= go
 NPM ?= npm
 LDFLAGS := -s -w
 
-.PHONY: test test-race vet frontend build-desktop build-headless dev-web clean
+.PHONY: test test-race vet frontend build-desktop build-headless build-windows-headless build-windows-desktop dev-web clean
 
 ## Run all pure-Go unit & M1.5 end-to-end tests (strictly CGO_ENABLED=0)
 test:
@@ -29,6 +29,16 @@ build-desktop: frontend
 build-headless: frontend
 	mkdir -p bin
 	CGO_ENABLED=0 $(GO) build -tags "headless nomsgpack" -ldflags="$(LDFLAGS)" -o bin/owl-headless ./cmd/owl
+
+## Cross-compile pure-Go Windows headless/web executable (amd64)
+build-windows-headless: frontend
+	mkdir -p bin
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -tags "headless nomsgpack" -ldflags="$(LDFLAGS)" -o bin/owl-windows-amd64-headless.exe ./cmd/owl
+
+## Build native Windows Wails v3 desktop executable (WebView2, pure-Go on Windows / cross-compile)
+build-windows-desktop: frontend
+	mkdir -p bin
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -tags nomsgpack -ldflags="$(LDFLAGS) -H=windowsgui" -o bin/owl-windows-amd64.exe ./cmd/owl
 
 ## Launch Owl in local browser/SPA server mode on http://127.0.0.1:18420
 dev-web: frontend

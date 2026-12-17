@@ -128,7 +128,8 @@ func buildDSN(dbPath string, readOnly bool) string {
 	if readOnly {
 		params = append(params, "mode=ro")
 	}
-	return fmt.Sprintf("file:%s?%s", filepath.ToSlash(dbPath), strings.Join(params, "&"))
+	escapedPath := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(filepath.ToSlash(dbPath))
+	return fmt.Sprintf("file:%s?%s", escapedPath, strings.Join(params, "&"))
 }
 
 func applyPragmas(ctx context.Context, db *sql.DB) error {

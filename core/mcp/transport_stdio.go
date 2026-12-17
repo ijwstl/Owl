@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -79,7 +78,7 @@ func NewStdioClient(opts StdioOptions) (*StdioClient, error) {
 	if dir := strings.TrimSpace(opts.WorkDir); dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureSubprocess(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -222,12 +221,11 @@ func (c *StdioClient) Close() error {
 		case <-timer.C:
 		}
 
-		if c.pgid > 0 {
-			_ = syscall.Kill(-c.pgid, syscall.SIGKILL)
+		var proc *os.Process
+		if c.cmd != nil {
+			proc = c.cmd.Process
 		}
-		if c.cmd != nil && c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
-		}
+		killSubprocessTree(c.pgid, proc)
 
 		select {
 		case <-c.done:

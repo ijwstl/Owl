@@ -59,8 +59,36 @@ func probeSingleBinary(ctx context.Context, name string) RuntimeBinaryStatus {
 		Name: name,
 	}
 
-	binPath, err := exec.LookPath(name)
-	if err != nil {
+	candidates := []string{name}
+	if runtime.GOOS == "windows" && name == "python3" {
+		candidates = []string{"python", "python3", "py"}
+	}
+
+	var binPath string
+	var version string
+	found := false
+	for _, cand := range candidates {
+		p, err := exec.LookPath(cand)
+		if err != nil {
+			continue
+		}
+		binCtx, cancel := context.WithTimeout(ctx, probeBinaryTimeout)
+		cmd := exec.CommandContext(binCtx, p, "--version")
+		hideProbeWindow(cmd)
+		out, runErr := cmd.CombinedOutput()
+		cancel()
+		line := firstNonEmptyLine(string(out))
+		// On Windows, Microsoft Store stubs (WindowsApps\python3.exe) exit non-zero without printing a Python version.
+		if runtime.GOOS == "windows" && name == "python3" && runErr != nil && !strings.Contains(strings.ToLower(line), "python") {
+			continue
+		}
+		binPath = p
+		version = line
+		found = true
+		break
+	}
+
+	if !found {
 		st.Available = false
 		st.InstallHint = installHintForBinary(name, runtime.GOOS)
 		return st
@@ -68,16 +96,7 @@ func probeSingleBinary(ctx context.Context, name string) RuntimeBinaryStatus {
 
 	st.Available = true
 	st.Path = binPath
-
-	binCtx, cancel := context.WithTimeout(ctx, probeBinaryTimeout)
-	defer cancel()
-
-	out, err := exec.CommandContext(binCtx, binPath, "--version").CombinedOutput()
-	if err == nil {
-		st.Version = firstNonEmptyLine(string(out))
-	} else if line := firstNonEmptyLine(string(out)); line != "" {
-		st.Version = line
-	}
+	st.Version = version
 	return st
 }
 
