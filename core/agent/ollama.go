@@ -195,11 +195,15 @@ func (p *OllamaProvider) listModels(ctx context.Context, callCfg resolvedCallCon
 		if id == "" {
 			continue
 		}
+		caps := InferModelCapabilities(ProtocolOllama, id, sdk.ModelCapabilities{})
+		if existing, ok := callCfg.providerCfg.FindModel(id); ok {
+			caps = existing.Capabilities
+		}
 		models = append(models, sdk.ModelMeta{
 			ID:           id,
 			ProviderID:   p.providerID,
 			Name:         id,
-			Capabilities: callCfg.providerCfg.Capabilities,
+			Capabilities: caps,
 		})
 	}
 	sortModelMetas(models)
@@ -233,6 +237,14 @@ func (p *OllamaProvider) ChatStream(ctx context.Context, req sdk.ChatRequest) (<
 	}
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "application/x-ndjson, application/json")
+
+	modelCaps := callCfg.providerCfg.ResolveModelCapabilities(model)
+	if req.MaxTokens <= 0 && modelCaps.MaxOutputTokens > 0 {
+		req.MaxTokens = modelCaps.MaxOutputTokens
+	}
+	if strings.TrimSpace(req.ThinkingEffort) == "" && strings.TrimSpace(modelCaps.ThinkingEffort) != "" {
+		req.ThinkingEffort = modelCaps.ThinkingEffort
+	}
 
 	payload := buildOllamaChatRequest(model, req)
 	bodyBytes, err := json.Marshal(payload)
@@ -561,6 +573,7 @@ type ollamaChatRequest struct {
 	Messages []ollamaMessage `json:"messages"`
 	Tools    []openAITool    `json:"tools,omitempty"`
 	Stream   bool            `json:"stream"`
+	Think    any             `json:"think,omitempty"`
 	Options  *ollamaOptions  `json:"options,omitempty"`
 }
 
@@ -649,11 +662,20 @@ func buildOllamaChatRequest(model string, req sdk.ChatRequest) ollamaChatRequest
 		}
 	}
 
+	var think any
+	switch NormalizeThinkingEffort(req.ThinkingEffort) {
+	case "off":
+		think = false
+	case "low", "medium", "high":
+		think = true
+	}
+
 	return ollamaChatRequest{
 		Model:    model,
 		Messages: msgs,
 		Tools:    tools,
 		Stream:   true,
+		Think:    think,
 		Options:  opts,
 	}
 }

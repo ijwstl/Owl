@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/owl-agent/owl/pkg/sdk"
 )
@@ -39,6 +40,14 @@ type AuthConfig struct {
 	IssuerURL string `json:"issuer_url"`
 }
 
+// ModelConfig configures per-model capabilities, context window, and thinking effort under a provider.
+type ModelConfig struct {
+	ID           string                `json:"id"`
+	Name         string                `json:"name,omitempty"`
+	Enabled      bool                  `json:"enabled"`
+	Capabilities sdk.ModelCapabilities `json:"capabilities"`
+}
+
 // ModelProviderConfig configures a single model provider (credentials live in SecretStore).
 type ModelProviderConfig struct {
 	ID           string                `json:"id"`
@@ -49,7 +58,41 @@ type ModelProviderConfig struct {
 	ExtraHeaders map[string]string     `json:"extra_headers,omitempty"`
 	DefaultModel string                `json:"default_model,omitempty"`
 	Capabilities sdk.ModelCapabilities `json:"capabilities"`
+	Models       []ModelConfig         `json:"models,omitempty"`
 	Enabled      bool                  `json:"enabled"`
+}
+
+// FindModel returns the configured per-model entry for modelID, if present.
+func (p ModelProviderConfig) FindModel(modelID string) (ModelConfig, bool) {
+	needle := strings.TrimSpace(modelID)
+	if needle == "" {
+		return ModelConfig{}, false
+	}
+	for _, m := range p.Models {
+		if strings.EqualFold(strings.TrimSpace(m.ID), needle) {
+			return m, true
+		}
+	}
+	return ModelConfig{}, false
+}
+
+// ResolveModelCapabilities returns the effective capabilities for modelID under this provider,
+// preferring per-model settings and falling back to provider-level defaults where unset.
+func (p ModelProviderConfig) ResolveModelCapabilities(modelID string) sdk.ModelCapabilities {
+	caps := p.Capabilities
+	if m, ok := p.FindModel(modelID); ok {
+		caps = m.Capabilities
+		if caps.MaxContext <= 0 && p.Capabilities.MaxContext > 0 {
+			caps.MaxContext = p.Capabilities.MaxContext
+		}
+		if caps.MaxOutputTokens <= 0 && p.Capabilities.MaxOutputTokens > 0 {
+			caps.MaxOutputTokens = p.Capabilities.MaxOutputTokens
+		}
+		if strings.TrimSpace(caps.ThinkingEffort) == "" {
+			caps.ThinkingEffort = p.Capabilities.ThinkingEffort
+		}
+	}
+	return caps
 }
 
 // ModelRoles binds configured provider/model pairs to Agent roles.
@@ -181,4 +224,65 @@ func (c *EffectiveConfig) Clone() *EffectiveConfig {
 	var out EffectiveConfig
 	_ = json.Unmarshal(raw, &out)
 	return &out
+}
+
+// ResolveModelCapabilities looks up effective capabilities for a (providerID, modelID) pair.
+func (c *EffectiveConfig) ResolveModelCapabilities(providerID, modelID string) sdk.ModelCapabilities {
+	if c == nil {
+		return sdk.ModelCapabilities{}
+	}
+	pid := strings.TrimSpace(providerID)
+	mid := strings.TrimSpace(modelID)
+	if pid != "" {
+		for _, p := range c.Models.Providers {
+			if p.ID == pid {
+				return p.ResolveModelCapabilities(mid)
+			}
+		}
+	}
+	if mid != "" {
+		for _, p := range c.Models.Providers {
+			if m, ok := p.FindModel(mid); ok {
+				return p.ResolveModelCapabilities(m.ID)
+			}
+		}
+	}
+	return sdk.ModelCapabilities{}
+}
+
+// ResolveModelMaxContext returns the effective context window (tokens) for a (providerID, modelID) pair,
+// strictly prioritizing per-model max_context over provider fallback and runtime default.
+func (c *EffectiveConfig) ResolveModelMaxContext(providerID, modelID string) int {
+	if c == nil {
+		return 0
+	}
+	pid := strings.TrimSpace(providerID)
+	mid := strings.TrimSpace(modelID)
+	if pid != "" {
+		for _, p := range c.Models.Providers {
+			if p.ID != pid {
+				continue
+			}
+			if mid != "" {
+				if m, ok := p.FindModel(mid); ok && m.Capabilities.MaxContext > 0 {
+					return m.Capabilities.MaxContext
+				}
+			}
+			if p.Capabilities.MaxContext > 0 {
+				return p.Capabilities.MaxContext
+			}
+			break
+		}
+	}
+	if mid != "" {
+		for _, p := range c.Models.Providers {
+			if m, ok := p.FindModel(mid); ok && m.Capabilities.MaxContext > 0 {
+				return m.Capabilities.MaxContext
+			}
+		}
+	}
+	if c.Runtime.DefaultMaxContextTokens > 0 {
+		return c.Runtime.DefaultMaxContextTokens
+	}
+	return 0
 }

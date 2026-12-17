@@ -161,12 +161,14 @@ type Credentials struct {
 	Headers map[string]string `json:"-"`
 }
 
-// ModelCapabilities declares optional capabilities supported by a model.
+// ModelCapabilities declares optional capabilities and generation defaults for a model.
 type ModelCapabilities struct {
-	ToolCalling bool `json:"tool_calling"`
-	Vision      bool `json:"vision"`
-	Reasoning   bool `json:"reasoning"`
-	MaxContext  int  `json:"max_context"`
+	ToolCalling     bool   `json:"tool_calling"`
+	Vision          bool   `json:"vision"`
+	Reasoning       bool   `json:"reasoning"`
+	MaxContext      int    `json:"max_context"`
+	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
+	ThinkingEffort  string `json:"thinking_effort,omitempty"` // "", "auto", "off", "low", "medium", "high"
 }
 
 // ModelMeta describes an available model from a provider.
@@ -196,15 +198,16 @@ type ToolSchema struct {
 
 // ChatRequest is passed to ModelProvider.ChatStream.
 type ChatRequest struct {
-	SessionID   string            `json:"session_id"`
-	RunID       string            `json:"run_id"`
-	ProviderID  string            `json:"provider_id"`
-	Model       string            `json:"model"`
-	Messages    []ChatMessage     `json:"messages"`
-	Tools       []ToolSchema      `json:"tools,omitempty"`
-	Temperature *float64          `json:"temperature,omitempty"`
-	MaxTokens   int               `json:"max_tokens,omitempty"`
-	ExtraHeader map[string]string `json:"extra_header,omitempty"`
+	SessionID      string            `json:"session_id"`
+	RunID          string            `json:"run_id"`
+	ProviderID     string            `json:"provider_id"`
+	Model          string            `json:"model"`
+	Messages       []ChatMessage     `json:"messages"`
+	Tools          []ToolSchema      `json:"tools,omitempty"`
+	Temperature    *float64          `json:"temperature,omitempty"`
+	MaxTokens      int               `json:"max_tokens,omitempty"`
+	ThinkingEffort string            `json:"thinking_effort,omitempty"`
+	ExtraHeader    map[string]string `json:"extra_header,omitempty"`
 }
 
 // ChatChunk represents an incremental streaming chunk from a model.

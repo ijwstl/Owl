@@ -179,9 +179,11 @@ func (p *GeminiProvider) listModels(ctx context.Context, callCfg resolvedCallCon
 		if name == "" {
 			name = id
 		}
-		caps := callCfg.providerCfg.Capabilities
-		if caps.MaxContext == 0 && item.InputTokenLimit > 0 {
-			caps.MaxContext = item.InputTokenLimit
+		caps := InferModelCapabilities(ProtocolGemini, id, sdk.ModelCapabilities{
+			MaxContext: item.InputTokenLimit,
+		})
+		if existing, ok := callCfg.providerCfg.FindModel(id); ok {
+			caps = existing.Capabilities
 		}
 		models = append(models, sdk.ModelMeta{
 			ID:           id,
@@ -222,6 +224,14 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req sdk.ChatRequest) (<
 	}
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "text/event-stream")
+
+	modelCaps := callCfg.providerCfg.ResolveModelCapabilities(model)
+	if req.MaxTokens <= 0 && modelCaps.MaxOutputTokens > 0 {
+		req.MaxTokens = modelCaps.MaxOutputTokens
+	}
+	if strings.TrimSpace(req.ThinkingEffort) == "" && strings.TrimSpace(modelCaps.ThinkingEffort) != "" {
+		req.ThinkingEffort = modelCaps.ThinkingEffort
+	}
 
 	payload := buildGeminiGenerateRequest(req)
 	bodyBytes, err := json.Marshal(payload)
@@ -620,9 +630,15 @@ type geminiFunctionDeclaration struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
+type geminiThinkingConfig struct {
+	ThinkingBudget  *int `json:"thinkingBudget,omitempty"`
+	IncludeThoughts bool `json:"includeThoughts,omitempty"`
+}
+
 type geminiGenerationConfig struct {
-	Temperature     *float64 `json:"temperature,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+	Temperature     *float64              `json:"temperature,omitempty"`
+	MaxOutputTokens int                   `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig  *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
 type geminiEmbedContentRequest struct {
@@ -745,10 +761,27 @@ func buildGeminiGenerateRequest(req sdk.ChatRequest) geminiGenerateRequest {
 		out.Tools = []geminiToolDeclaration{{FunctionDeclarations: decls}}
 	}
 
-	if req.Temperature != nil || req.MaxTokens > 0 {
+	var thinkingCfg *geminiThinkingConfig
+	switch NormalizeThinkingEffort(req.ThinkingEffort) {
+	case "off":
+		zero := 0
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &zero, IncludeThoughts: false}
+	case "low":
+		budget := 2048
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
+	case "medium":
+		budget := 8192
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
+	case "high":
+		budget := 24576
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
+	}
+
+	if req.Temperature != nil || req.MaxTokens > 0 || thinkingCfg != nil {
 		out.GenerationConfig = &geminiGenerationConfig{
 			Temperature:     req.Temperature,
 			MaxOutputTokens: req.MaxTokens,
+			ThinkingConfig:  thinkingCfg,
 		}
 	}
 

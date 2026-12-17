@@ -312,6 +312,14 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req sdk.ChatRequest) (<
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "text/event-stream")
 
+	modelCaps := callCfg.providerCfg.ResolveModelCapabilities(model)
+	if req.MaxTokens <= 0 && modelCaps.MaxOutputTokens > 0 {
+		req.MaxTokens = modelCaps.MaxOutputTokens
+	}
+	if strings.TrimSpace(req.ThinkingEffort) == "" && strings.TrimSpace(modelCaps.ThinkingEffort) != "" {
+		req.ThinkingEffort = modelCaps.ThinkingEffort
+	}
+
 	payload := buildOpenAIChatRequest(model, req)
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -654,8 +662,11 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]sdk.ModelMeta, error
 
 	var parsed struct {
 		Data []struct {
-			ID   string `json:"id"`
-			Name string `json:"name,omitempty"`
+			ID            string `json:"id"`
+			Name          string `json:"name,omitempty"`
+			ContextLength int    `json:"context_length,omitempty"`
+			MaxModelLen   int    `json:"max_model_len,omitempty"`
+			ContextWindow int    `json:"context_window,omitempty"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -668,11 +679,22 @@ func (p *OpenAIProvider) ListModels(ctx context.Context) ([]sdk.ModelMeta, error
 		if name == "" {
 			name = item.ID
 		}
+		remoteCtx := item.ContextLength
+		if remoteCtx <= 0 {
+			remoteCtx = item.MaxModelLen
+		}
+		if remoteCtx <= 0 {
+			remoteCtx = item.ContextWindow
+		}
+		caps := InferModelCapabilities(ProtocolOpenAICompatible, item.ID, sdk.ModelCapabilities{MaxContext: remoteCtx})
+		if existing, ok := callCfg.providerCfg.FindModel(item.ID); ok {
+			caps = existing.Capabilities
+		}
 		models = append(models, sdk.ModelMeta{
 			ID:           item.ID,
 			ProviderID:   p.providerID,
 			Name:         name,
-			Capabilities: callCfg.providerCfg.Capabilities,
+			Capabilities: caps,
 		})
 	}
 	return models, nil
@@ -904,13 +926,14 @@ func AggregateStream(ch <-chan sdk.ChatChunk, onDelta func(sdk.ChatChunk)) (*sdk
 // --- OpenAI wire protocol types & helpers ---
 
 type openAIChatRequest struct {
-	Model         string              `json:"model"`
-	Messages      []openAIMessage     `json:"messages"`
-	Tools         []openAITool        `json:"tools,omitempty"`
-	Temperature   *float64            `json:"temperature,omitempty"`
-	MaxTokens     int                 `json:"max_tokens,omitempty"`
-	Stream        bool                `json:"stream"`
-	StreamOptions *openAIStreamOption `json:"stream_options,omitempty"`
+	Model           string              `json:"model"`
+	Messages        []openAIMessage     `json:"messages"`
+	Tools           []openAITool        `json:"tools,omitempty"`
+	Temperature     *float64            `json:"temperature,omitempty"`
+	MaxTokens       int                 `json:"max_tokens,omitempty"`
+	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
+	Stream          bool                `json:"stream"`
+	StreamOptions   *openAIStreamOption `json:"stream_options,omitempty"`
 }
 
 type openAIStreamOption struct {
@@ -1065,8 +1088,11 @@ func FetchModelsDirect(
 
 	var parsed struct {
 		Data []struct {
-			ID   string `json:"id"`
-			Name string `json:"name,omitempty"`
+			ID            string `json:"id"`
+			Name          string `json:"name,omitempty"`
+			ContextLength int    `json:"context_length,omitempty"`
+			MaxModelLen   int    `json:"max_model_len,omitempty"`
+			ContextWindow int    `json:"context_window,omitempty"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -1083,10 +1109,18 @@ func FetchModelsDirect(
 		if name == "" {
 			name = id
 		}
+		remoteCtx := item.ContextLength
+		if remoteCtx <= 0 {
+			remoteCtx = item.MaxModelLen
+		}
+		if remoteCtx <= 0 {
+			remoteCtx = item.ContextWindow
+		}
 		models = append(models, sdk.ModelMeta{
-			ID:         id,
-			ProviderID: providerID,
-			Name:       name,
+			ID:           id,
+			ProviderID:   providerID,
+			Name:         name,
+			Capabilities: InferModelCapabilities(ProtocolOpenAICompatible, id, sdk.ModelCapabilities{MaxContext: remoteCtx}),
 		})
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
@@ -1160,14 +1194,21 @@ func buildOpenAIChatRequest(model string, req sdk.ChatRequest) openAIChatRequest
 		}
 	}
 
+	var reasoningEffort string
+	switch NormalizeThinkingEffort(req.ThinkingEffort) {
+	case "low", "medium", "high":
+		reasoningEffort = NormalizeThinkingEffort(req.ThinkingEffort)
+	}
+
 	return openAIChatRequest{
-		Model:         model,
-		Messages:      msgs,
-		Tools:         tools,
-		Temperature:   req.Temperature,
-		MaxTokens:     req.MaxTokens,
-		Stream:        true,
-		StreamOptions: &openAIStreamOption{IncludeUsage: true},
+		Model:           model,
+		Messages:        msgs,
+		Tools:           tools,
+		Temperature:     req.Temperature,
+		MaxTokens:       req.MaxTokens,
+		ReasoningEffort: reasoningEffort,
+		Stream:          true,
+		StreamOptions:   &openAIStreamOption{IncludeUsage: true},
 	}
 }
 

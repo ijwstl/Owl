@@ -195,14 +195,13 @@ func (p *AnthropicProvider) listModels(ctx context.Context, callCfg resolvedCall
 		if name == "" {
 			name = id
 		}
-		caps := callCfg.providerCfg.Capabilities
-		if caps == (sdk.ModelCapabilities{}) {
-			caps = sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   strings.Contains(strings.ToLower(id), "claude-3-7") || strings.Contains(strings.ToLower(id), "claude-sonnet-4") || strings.Contains(strings.ToLower(id), "claude-opus-4") || strings.Contains(strings.ToLower(id), "claude-haiku-4"),
-				MaxContext:  200000,
-			}
+		caps := InferModelCapabilities(ProtocolAnthropic, id, sdk.ModelCapabilities{
+			ToolCalling: true,
+			Vision:      true,
+			MaxContext:  200000,
+		})
+		if existing, ok := callCfg.providerCfg.FindModel(id); ok {
+			caps = existing.Capabilities
 		}
 		models = append(models, sdk.ModelMeta{
 			ID:           id,
@@ -331,6 +330,14 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req sdk.ChatRequest)
 	}
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "text/event-stream")
+
+	modelCaps := callCfg.providerCfg.ResolveModelCapabilities(model)
+	if req.MaxTokens <= 0 && modelCaps.MaxOutputTokens > 0 {
+		req.MaxTokens = modelCaps.MaxOutputTokens
+	}
+	if strings.TrimSpace(req.ThinkingEffort) == "" && strings.TrimSpace(modelCaps.ThinkingEffort) != "" {
+		req.ThinkingEffort = modelCaps.ThinkingEffort
+	}
 
 	payload := buildAnthropicRequest(model, req)
 	bodyBytes, err := json.Marshal(payload)
@@ -654,6 +661,11 @@ func mapAnthropicStopReason(stopReason string) string {
 
 // --- Anthropic Messages API wire types & request builder ---
 
+type anthropicThinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
+}
+
 type anthropicMessagesRequest struct {
 	Model       string             `json:"model"`
 	MaxTokens   int                `json:"max_tokens"`
@@ -661,6 +673,7 @@ type anthropicMessagesRequest struct {
 	Messages    []anthropicMessage `json:"messages"`
 	Tools       []anthropicTool    `json:"tools,omitempty"`
 	Temperature *float64           `json:"temperature,omitempty"`
+	Thinking    *anthropicThinking `json:"thinking,omitempty"`
 	Stream      bool               `json:"stream"`
 }
 
@@ -815,13 +828,34 @@ func buildAnthropicRequest(model string, req sdk.ChatRequest) anthropicMessagesR
 		maxTokens = defaultAnthropicMaxTokens
 	}
 
+	temp := req.Temperature
+	var thinking *anthropicThinking
+	switch NormalizeThinkingEffort(req.ThinkingEffort) {
+	case "off":
+		thinking = &anthropicThinking{Type: "disabled"}
+	case "low":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 2048}
+	case "medium":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 8192}
+	case "high":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 16384}
+	}
+	if thinking != nil && thinking.Type == "enabled" {
+		if maxTokens <= thinking.BudgetTokens {
+			maxTokens = thinking.BudgetTokens + 4096
+		}
+		// Anthropic rejects temperature overrides when extended thinking is enabled.
+		temp = nil
+	}
+
 	return anthropicMessagesRequest{
 		Model:       model,
 		MaxTokens:   maxTokens,
 		System:      strings.Join(systemParts, "\n\n"),
 		Messages:    messages,
 		Tools:       tools,
-		Temperature: req.Temperature,
+		Temperature: temp,
+		Thinking:    thinking,
 		Stream:      true,
 	}
 }
