@@ -7,8 +7,10 @@ import type {
   ComposedPrompt,
   CreateScheduledTaskInput,
   EffectiveConfig,
+  FilePreviewResult,
   ImportDiff,
   JobLogResponse,
+  JobPromoteAction,
   LogEntry,
   LogFilter,
   MarketInstallResult,
@@ -19,6 +21,7 @@ import type {
   MemoryCandidate,
   MemoryFileResponse,
   MemoryStorageMode,
+  ModelProbeResult,
   ModelProviderConfig,
   ModelProviderView,
   ModelRoles,
@@ -40,6 +43,7 @@ import type {
   SessionSearchHit,
   SessionStats,
   SkillRecord,
+  TerminalSessionMeta,
   ToolMetadata,
   UpdateScheduledTaskInput,
   UsageRange,
@@ -213,6 +217,12 @@ function unwrapList<T>(data: T[] | { items?: T[]; data?: T[] } | null | undefine
 
 // ---- Download helpers ----
 
+export interface SaveFileResult {
+  saved: boolean;
+  cancelled: boolean;
+  path?: string;
+}
+
 export function downloadTextFile(filename: string, content: string, mimeType = 'text/plain;charset=utf-8'): void {
   const blob = new Blob([content], { type: mimeType });
   downloadBlob(filename, blob);
@@ -227,6 +237,47 @@ export function downloadBlob(filename: string, blob: Blob): void {
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Opens the native OS Save File dialog via Owl's backend and writes content to the user-selected path.
+ * Falls back to browser download only when no native save dialog is available (HTTP 501).
+ */
+export async function saveTextFile(
+  filename: string,
+  content: string,
+  opts?: { title?: string; mimeType?: string }
+): Promise<SaveFileResult> {
+  const resp = await fetch(apiUrl('/api/v1/system/save-file'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: opts?.title ?? '',
+      filename,
+      content,
+    }),
+  });
+  if (resp.status === 501) {
+    downloadTextFile(filename, content, opts?.mimeType ?? 'text/plain;charset=utf-8');
+    return { saved: true, cancelled: false };
+  }
+  const text = await resp.text();
+  if (!resp.ok) {
+    let message = `${resp.status} ${resp.statusText}`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      if (text.trim()) message = text.trim();
+    }
+    throw new Error(message);
+  }
+  const data = JSON.parse(text) as { saved?: boolean; cancelled?: boolean; path?: string };
+  return {
+    saved: Boolean(data.saved),
+    cancelled: Boolean(data.cancelled),
+    path: data.path,
+  };
 }
 
 // ---- Typed Owl REST API Client ----
@@ -361,11 +412,39 @@ export const owlApi = {
     });
   },
 
-  openWorkspaceFolder(id: string): Promise<{ ok: boolean; path?: string }> {
+  openWorkspaceFolder(id: string, pathId?: string): Promise<{ ok: boolean; path?: string }> {
     return requestJson<{ ok: boolean; path?: string }>(
       `/api/v1/workspaces/${encodeURIComponent(id)}/open-folder`,
-      { method: 'POST' }
+      {
+        method: 'POST',
+        body: JSON.stringify(pathId ? { path_id: pathId } : {}),
+      }
     );
+  },
+
+  previewFile(params: {
+    path: string;
+    session_id?: string;
+    workspace_id?: string;
+  }): Promise<FilePreviewResult> {
+    return requestJson<FilePreviewResult>(
+      `/api/v1/workspaces/file-preview${qs({
+        path: params.path,
+        session_id: params.session_id,
+        workspace_id: params.workspace_id,
+      })}`
+    );
+  },
+
+  revealFile(input: {
+    path: string;
+    session_id?: string;
+    workspace_id?: string;
+  }): Promise<{ ok: boolean; path?: string }> {
+    return requestJson<{ ok: boolean; path?: string }>('/api/v1/workspaces/reveal-file', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 
   // Sessions
@@ -488,6 +567,16 @@ export const owlApi = {
     });
   },
 
+  forkSession(
+    id: string,
+    input?: { up_to_event_id?: string; title?: string }
+  ): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
+    });
+  },
+
   getPromptPreview(id: string): Promise<ComposedPrompt> {
     return requestJson<ComposedPrompt>(
       `/api/v1/sessions/${encodeURIComponent(id)}/prompt-preview`
@@ -535,8 +624,10 @@ export const owlApi = {
     return unwrapList(res);
   },
 
-  getJobLog(id: string): Promise<JobLogResponse> {
-    return requestJson<JobLogResponse>(`/api/v1/jobs/${encodeURIComponent(id)}/log`);
+  getJobLog(id: string, maxBytes = 65536): Promise<JobLogResponse> {
+    return requestJson<JobLogResponse>(
+      `/api/v1/jobs/${encodeURIComponent(id)}/log${qs({ max_bytes: maxBytes })}`
+    );
   },
 
   setJobNotifyMode(
@@ -556,6 +647,23 @@ export const owlApi = {
     return requestJson<void>(`/api/v1/jobs/${encodeURIComponent(id)}/kill`, {
       method: 'POST',
     });
+  },
+
+  decideJobPromotion(
+    id: string,
+    action: JobPromoteAction,
+    extendSec?: number
+  ): Promise<{ ok: boolean; job_id: string; action: JobPromoteAction }> {
+    return requestJson<{ ok: boolean; job_id: string; action: JobPromoteAction }>(
+      `/api/v1/jobs/${encodeURIComponent(id)}/promote-decision`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action,
+          ...(extendSec && extendSec > 0 ? { extend_sec: extendSec } : {}),
+        }),
+      }
+    );
   },
 
   // Memory
@@ -730,6 +838,56 @@ export const owlApi = {
       `/api/v1/models/providers/${encodeURIComponent(id)}/models`
     );
     return unwrapList(res);
+  },
+
+  probeModel(input: {
+    provider_id?: string;
+    protocol?: string;
+    base_url?: string;
+    api_key?: string;
+    proxy_url?: string;
+    extra_headers?: Record<string, string>;
+    model_id: string;
+  }): Promise<ModelProbeResult> {
+    return requestJson<ModelProbeResult>('/api/v1/models/probe', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async saveDiagnosticsZip(opts?: { title?: string; filename?: string }): Promise<SaveFileResult> {
+    const filename =
+      opts?.filename ?? `owl-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.zip`;
+    const resp = await fetch(apiUrl('/api/v1/diagnostics/save-zip'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: opts?.title ?? '',
+        filename,
+      }),
+    });
+    if (resp.status === 501) {
+      const blob = await this.exportDiagnosticsZip();
+      downloadBlob(filename, blob);
+      return { saved: true, cancelled: false };
+    }
+    const text = await resp.text();
+    if (!resp.ok) {
+      let message = `${resp.status} ${resp.statusText}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) message = parsed.error;
+      } catch {
+        if (text.trim()) message = text.trim();
+      }
+      throw new Error(message);
+    }
+    const data = JSON.parse(text) as { saved?: boolean; cancelled?: boolean; path?: string };
+    return {
+      saved: Boolean(data.saved),
+      cancelled: Boolean(data.cancelled),
+      path: data.path,
+    };
   },
 
   // Diagnostics, Config Portability & Audit
@@ -1092,6 +1250,63 @@ export const owlApi = {
   getUsageSummary(range: UsageRange = '7d'): Promise<UsageSummary> {
     return requestJson<UsageSummary>(`/api/v1/analytics/usage${qs({ range })}`);
   },
+
+  // Embedded Interactive Terminals
+  async listTerminals(includeOutput = false): Promise<TerminalSessionMeta[]> {
+    const res = await requestJson<TerminalSessionMeta[] | { items?: TerminalSessionMeta[] }>(
+      `/api/v1/terminals${qs({ include_output: includeOutput ? '1' : undefined })}`
+    );
+    return unwrapList(res);
+  },
+
+  createTerminal(input: {
+    workspace_id?: string;
+    title?: string;
+    cwd?: string;
+    cols?: number;
+    rows?: number;
+  }): Promise<TerminalSessionMeta> {
+    return requestJson<TerminalSessionMeta>('/api/v1/terminals', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getTerminal(id: string): Promise<TerminalSessionMeta> {
+    return requestJson<TerminalSessionMeta>(`/api/v1/terminals/${encodeURIComponent(id)}`);
+  },
+
+  writeTerminal(id: string, data: string): Promise<void> {
+    return requestJson<void>(`/api/v1/terminals/${encodeURIComponent(id)}/input`, {
+      method: 'POST',
+      body: JSON.stringify({ data }),
+    });
+  },
+
+  resizeTerminal(id: string, cols: number, rows: number): Promise<void> {
+    return requestJson<void>(`/api/v1/terminals/${encodeURIComponent(id)}/resize`, {
+      method: 'POST',
+      body: JSON.stringify({ cols, rows }),
+    });
+  },
+
+  interruptTerminal(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/terminals/${encodeURIComponent(id)}/interrupt`, {
+      method: 'POST',
+    });
+  },
+
+  clearTerminal(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/terminals/${encodeURIComponent(id)}/clear`, {
+      method: 'POST',
+    });
+  },
+
+  closeTerminal(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/terminals/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
 };
 
 // ---- Auto-reconnecting Real-time SSE Client ----
@@ -1103,8 +1318,11 @@ const SSE_NAMED_EVENTS = [
   'session.status_changed',
   'session.job_log_chunk',
   'session.job_updated',
+  'session.job_promote_prompt',
   'session.updated',
   'schedule.updated',
+  'terminal.output',
+  'terminal.status',
 ] as const;
 
 export interface EventStreamCallbacks {

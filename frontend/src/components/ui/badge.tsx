@@ -8,6 +8,7 @@ const badgeVariants = cva(
     variants: {
       variant: {
         default: 'border-hairline bg-elevated text-ink-secondary',
+        outline: 'border-hairline bg-transparent text-ink-secondary',
         secondary: 'border-transparent bg-active text-ink',
         success: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400',
         warning: 'border-amber-500/25 bg-amber-500/10 text-amber-400',

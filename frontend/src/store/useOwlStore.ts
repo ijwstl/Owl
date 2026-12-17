@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import i18n, { getInitialLanguage, setAppLanguage } from '../i18n';
-import { owlApi, OwlApiError } from '../api/client';
+import { owlApi, OwlApiError, saveTextFile } from '../api/client';
 import type {
   AppInfo,
   AppView,
@@ -9,9 +9,13 @@ import type {
   BusEvent,
   ComposedPrompt,
   EffectiveConfig,
+  FilePreviewTarget,
   JobLogChunkPayload,
+  JobPromoteAction,
+  JobPromotePromptPayload,
   MemoryCandidate,
   ModalRequest,
+  NotificationItem,
   PluginSlotDescriptor,
   RemoteModelMeta,
   RightPanelTab,
@@ -23,6 +27,8 @@ import type {
   SessionStatus,
   StatusChangedPayload,
   StreamDeltaPayload,
+  TerminalOutputPayload,
+  TerminalSessionMeta,
   ThemeMode,
   ToastItem,
   UIFontScale,
@@ -53,21 +59,19 @@ interface DeltaBatch {
 const pendingStreamDeltas = new Map<string, DeltaBatch>();
 const pendingJobLogChunks = new Map<string, string>();
 const inFlightCreateSessions = new Map<string, Promise<Session | null>>();
-let rafHandle: number | null = null;
+let rafHandle: ReturnType<typeof setTimeout> | null = null;
+const STREAM_FLUSH_INTERVAL_MS = 45;
 
 function scheduleFrameFlush(flushFn: () => void): void {
   if (rafHandle !== null) return;
-  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-    rafHandle = window.requestAnimationFrame(() => {
-      rafHandle = null;
+  rafHandle = setTimeout(() => {
+    rafHandle = null;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => flushFn());
+    } else {
       flushFn();
-    });
-  } else {
-    rafHandle = setTimeout(() => {
-      rafHandle = null;
-      flushFn();
-    }, 16) as unknown as number;
-  }
+    }
+  }, STREAM_FLUSH_INTERVAL_MS);
 }
 
 function getInitialTheme(): ThemeMode {
@@ -141,8 +145,12 @@ export interface OwlState {
   sessionStatsById: Record<string, SessionStats>;
   streamingBuffers: Record<string, StreamingBuffer>;
   pendingApprovals: ApprovalRecord[];
+  pendingJobPromotions: JobPromotePromptPayload[];
   jobsBySession: Record<string, BackgroundJob[]>;
   jobLogsById: Record<string, string>;
+  terminals: TerminalSessionMeta[];
+  terminalOutputById: Record<string, string>;
+  activeTerminalId: string | null;
   memoryCandidates: MemoryCandidate[];
   promptPreview: ComposedPrompt | null;
   promptPreviewLoading: boolean;
@@ -156,11 +164,18 @@ export interface OwlState {
   activePluginAppId: string | null;
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
+  selectedJobId: string | null;
   theme: ThemeMode;
   fontScale: UIFontScale;
   language: UILanguage;
   toasts: ToastItem[];
+  notifications: NotificationItem[];
+  notificationCenterOpen: boolean;
+  settingsTab: string;
   modal: ModalRequest | null;
+  globalSearchOpen: boolean;
+  pendingSearchJump: { sessionId: string; eventId?: string; query?: string } | null;
+  filePreviewTarget: FilePreviewTarget | null;
 
   // Actions: Bootstrap & Connection
   bootstrap: () => Promise<void>;
@@ -197,6 +212,7 @@ export interface OwlState {
   ) => Promise<void>;
   toggleSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
   upgradeSessionToTask: (sessionId: string, workspaceId: string) => Promise<void>;
+  forkSession: (sessionId: string, upToEventId?: string) => Promise<Session | null>;
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (sessionId: string, content: string) => Promise<void>;
   cancelSession: (sessionId: string) => Promise<void>;
@@ -210,15 +226,33 @@ export interface OwlState {
   loadJobLog: (jobId: string) => Promise<void>;
   setJobNotifyMode: (jobId: string, mode: 'wakeup_agent' | 'notify_only') => Promise<void>;
   killJob: (jobId: string, sessionId: string) => Promise<void>;
+  decideJobPromotion: (
+    jobId: string,
+    action: JobPromoteAction,
+    extendSec?: number
+  ) => Promise<void>;
+  refreshTerminals: () => Promise<void>;
+  createTerminal: (input: {
+    workspace_id?: string;
+    title?: string;
+    cwd?: string;
+  }) => Promise<TerminalSessionMeta | null>;
+  closeTerminal: (id: string) => Promise<void>;
+  clearTerminal: (id: string) => Promise<void>;
+  setActiveTerminalId: (id: string | null) => void;
 
   // Actions: Config live patch
   patchConfigLive: (patch: Record<string, unknown>, successMsg?: string) => Promise<boolean>;
 
   // Actions: Navigation, Theme, Scale, Language & Overlays
   setActiveAppView: (view: AppView) => void;
+  setSettingsTab: (tab: string) => void;
+  openSettingsTab: (tab: string) => void;
   setActivePluginAppId: (id: string | null) => void;
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
+  setSelectedJobId: (jobId: string | null) => void;
+  openJobDetails: (jobId: string, sessionId?: string) => void;
   openPromptInspector: () => void;
   toggleTheme: () => void;
   setTheme: (theme: ThemeMode) => void;
@@ -227,8 +261,18 @@ export interface OwlState {
   toggleLanguage: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => string;
   dismissToast: (id: string) => void;
+  setNotificationCenterOpen: (open: boolean) => void;
+  markAllNotificationsRead: () => void;
+  dismissNotification: (id: string) => void;
+  clearNotifications: () => void;
   openModal: (req: Omit<ModalRequest, 'id'>) => void;
   closeModal: () => void;
+  setGlobalSearchOpen: (open: boolean) => void;
+  setPendingSearchJump: (
+    target: { sessionId: string; eventId?: string; query?: string } | null
+  ) => void;
+  openFilePreview: (target: FilePreviewTarget) => void;
+  closeFilePreview: () => void;
 }
 
 export const useOwlStore = create<OwlState>((set, get) => ({
@@ -248,8 +292,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   sessionStatsById: {},
   streamingBuffers: {},
   pendingApprovals: [],
+  pendingJobPromotions: [],
   jobsBySession: {},
   jobLogsById: {},
+  terminals: [],
+  terminalOutputById: {},
+  activeTerminalId: null,
   memoryCandidates: [],
   promptPreview: null,
   promptPreviewLoading: false,
@@ -262,11 +310,18 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   activePluginAppId: null,
   rightPanelOpen: false,
   rightPanelTab: 'jobs',
+  selectedJobId: null,
   theme: getInitialTheme(),
   fontScale: getInitialFontScale(),
   language: getInitialLanguage(),
   toasts: [],
+  notifications: [],
+  notificationCenterOpen: false,
+  settingsTab: 'models',
   modal: null,
+  globalSearchOpen: false,
+  pendingSearchJump: null,
+  filePreviewTarget: null,
 
   bootstrap: async () => {
     set({ initializing: true, offlineError: null });
@@ -581,6 +636,13 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         const prev = pendingJobLogChunks.get(p.job_id) ?? '';
         pendingJobLogChunks.set(p.job_id, prev + p.chunk);
         scheduleFrameFlush(() => get().flushQueuedDeltas());
+        const targetSid = p.session_id || evt.session_id;
+        if (targetSid) {
+          const known = get().jobsBySession[targetSid] ?? [];
+          if (!known.some((j) => j.id === p.job_id)) {
+            void get().refreshJobs(targetSid);
+          }
+        }
         return;
       }
 
@@ -616,6 +678,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         });
         if (ev.event_type === 'assistant_message') {
           void get().refreshSessionStats(targetSid);
+        }
+        if (ev.event_type === 'tool_result') {
+          const tr = parseJsonSafe<{ job_id?: string }>(ev.payload);
+          if (tr?.job_id) {
+            void get().refreshJobs(targetSid);
+          }
         }
         if (ev.event_type === 'mode_upgraded') {
           void get().refreshSessions();
@@ -689,6 +757,19 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'session.job_promote_prompt': {
+        const prompt = parseJsonSafe<JobPromotePromptPayload>(evt.payload);
+        if (prompt && prompt.job_id) {
+          set((s) => {
+            const without = s.pendingJobPromotions.filter((p) => p.job_id !== prompt.job_id);
+            return {
+              pendingJobPromotions: prompt.active ? [prompt, ...without] : without,
+            };
+          });
+        }
+        return;
+      }
+
       case 'session.updated': {
         const updatedSess = parseJsonSafe<Session>(evt.payload);
         if (updatedSess && updatedSess.id) {
@@ -706,6 +787,43 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       case 'schedule.updated': {
         set((s) => ({ scheduleRevision: s.scheduleRevision + 1 }));
         void get().refreshSessions();
+        return;
+      }
+
+      case 'terminal.output': {
+        const p = parseJsonSafe<TerminalOutputPayload>(evt.payload);
+        if (p && p.terminal_id && p.chunk) {
+          set((s) => {
+            const prev = s.terminalOutputById[p.terminal_id] ?? '';
+            let next = prev + p.chunk;
+            if (next.length > 160_000) {
+              next = next.slice(-140_000);
+            }
+            return {
+              terminalOutputById: {
+                ...s.terminalOutputById,
+                [p.terminal_id]: next,
+              },
+            };
+          });
+        }
+        return;
+      }
+
+      case 'terminal.status': {
+        const meta = parseJsonSafe<TerminalSessionMeta>(evt.payload);
+        if (meta && meta.id) {
+          set((s) => {
+            const exists = s.terminals.some((t) => t.id === meta.id);
+            const nextList = exists
+              ? s.terminals.map((t) => (t.id === meta.id ? { ...t, ...meta } : t))
+              : [...s.terminals, meta];
+            return {
+              terminals: nextList,
+              activeTerminalId: s.activeTerminalId ?? meta.id,
+            };
+          });
+        }
         return;
       }
 
@@ -748,7 +866,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   selectSession: async (sessionId: string) => {
-    set({ activeSessionId: sessionId, activeAppView: 'workbench', activePluginAppId: null });
+    set({
+      activeSessionId: sessionId,
+      activeAppView: 'workbench',
+      activePluginAppId: null,
+      selectedJobId: null,
+    });
     try {
       const [events, approvals, jobs, stats] = await Promise.all([
         owlApi.getSessionEvents(sessionId),
@@ -981,6 +1104,33 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     }
   },
 
+  forkSession: async (sessionId, upToEventId) => {
+    try {
+      const source = get().sessions.find((s) => s.id === sessionId);
+      const baseTitle = source?.title || i18n.t('chat.untitled');
+      const forkTitle = `${baseTitle} (${i18n.t('chat.forkSuffix')})`;
+      const forked = await owlApi.forkSession(sessionId, {
+        up_to_event_id: upToEventId,
+        title: forkTitle,
+      });
+      await get().refreshSessions();
+      await get().selectSession(forked.id);
+      get().pushToast({
+        level: 'success',
+        title: i18n.t('chat.forkSuccess'),
+        description: forked.title,
+      });
+      return forked;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('chat.forkFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
   deleteSession: async (sessionId) => {
     try {
       await owlApi.deleteSession(sessionId);
@@ -1032,7 +1182,20 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           }));
           void get().refreshSessionStats(sessionId);
         }
-        if (res.reply_text) {
+        if (res.export_content) {
+          const fmt = (res.export_format || 'md').toLowerCase();
+          const ext = fmt === 'jsonl' ? 'jsonl' : 'md';
+          const saveRes = await saveTextFile(`owl-session-${sessionId.slice(0, 8)}.${ext}`, res.export_content, {
+            mimeType: ext === 'jsonl' ? 'application/x-ndjson;charset=utf-8' : 'text/markdown;charset=utf-8',
+          });
+          if (saveRes.saved && !saveRes.cancelled) {
+            get().pushToast({
+              level: 'success',
+              title: i18n.t('chat.exportSuccess', { format: ext.toUpperCase() }),
+              description: saveRes.path,
+            });
+          }
+        } else if (res.reply_text) {
           get().pushToast({
             level: 'info',
             title: i18n.t('toasts.commandResult'),
@@ -1185,6 +1348,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   setActiveAppView: (view) => set({ activeAppView: view, activePluginAppId: null }),
+  setSettingsTab: (tab) => set({ settingsTab: tab }),
+  openSettingsTab: (tab) => set({ activeAppView: 'settings', activePluginAppId: null, settingsTab: tab }),
   setActivePluginAppId: (id) =>
     set({ activePluginAppId: id, activeAppView: id ? 'plugins' : 'workbench' }),
   setRightPanelOpen: (open) => set({ rightPanelOpen: open }),
@@ -1193,6 +1358,24 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     if (tab === 'prompt') {
       const sid = get().activeSessionId;
       if (sid) void get().loadPromptPreview(sid);
+    } else if (tab === 'jobs') {
+      const sid = get().activeSessionId;
+      if (sid) void get().refreshJobs(sid);
+    }
+  },
+  setSelectedJobId: (jobId) => set({ selectedJobId: jobId }),
+  openJobDetails: (jobId, sessionId) => {
+    const sid = sessionId || get().activeSessionId;
+    set({
+      rightPanelOpen: true,
+      rightPanelTab: 'jobs',
+      selectedJobId: jobId,
+    });
+    if (sid) {
+      void get().refreshJobs(sid);
+    }
+    if (jobId) {
+      void get().loadJobLog(jobId);
     }
   },
   openPromptInspector: () => {
@@ -1235,7 +1418,14 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   pushToast: (toast) => {
     const id = randomId('toast');
-    set((s) => ({ toasts: [...s.toasts.slice(-4), { ...toast, id }] }));
+    const createdAt = Date.now();
+    set((s) => ({
+      toasts: [...s.toasts.slice(-4), { ...toast, id }],
+      notifications: [
+        { ...toast, id, createdAt, read: s.notificationCenterOpen },
+        ...s.notifications.slice(0, 99),
+      ],
+    }));
     setTimeout(() => {
       get().dismissToast(id);
     }, 4500);
@@ -1245,6 +1435,147 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   dismissToast: (id) =>
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
+  setNotificationCenterOpen: (open) =>
+    set((s) => ({
+      notificationCenterOpen: open,
+      notifications: open
+        ? s.notifications.map((n) => (n.read ? n : { ...n, read: true }))
+        : s.notifications,
+    })),
+
+  markAllNotificationsRead: () =>
+    set((s) => ({
+      notifications: s.notifications.map((n) => (n.read ? n : { ...n, read: true })),
+    })),
+
+  dismissNotification: (id) =>
+    set((s) => ({ notifications: s.notifications.filter((n) => n.id !== id) })),
+
+  clearNotifications: () => set({ notifications: [] }),
+
   openModal: (req) => set({ modal: { ...req, id: randomId('modal') } }),
   closeModal: () => set({ modal: null }),
+  setGlobalSearchOpen: (open: boolean) => set({ globalSearchOpen: open }),
+  setPendingSearchJump: (target) => set({ pendingSearchJump: target }),
+  openFilePreview: (target) => set({ filePreviewTarget: target }),
+  closeFilePreview: () => set({ filePreviewTarget: null }),
+
+  refreshTerminals: async () => {
+    try {
+      const list = await owlApi.listTerminals(true);
+      set((s) => {
+        const nextOutputs = { ...s.terminalOutputById };
+        for (const t of list) {
+          if (t.output !== undefined && !nextOutputs[t.id]) {
+            nextOutputs[t.id] = t.output;
+          }
+        }
+        const activeStillValid =
+          s.activeTerminalId && list.some((t) => t.id === s.activeTerminalId);
+        return {
+          terminals: list,
+          terminalOutputById: nextOutputs,
+          activeTerminalId: activeStillValid ? s.activeTerminalId : (list[0]?.id ?? null),
+        };
+      });
+    } catch {
+      // ignore if offline
+    }
+  },
+
+  createTerminal: async (input) => {
+    try {
+      const created = await owlApi.createTerminal(input);
+      set((s) => {
+        const exists = s.terminals.some((t) => t.id === created.id);
+        const nextList = exists
+          ? s.terminals.map((t) => (t.id === created.id ? created : t))
+          : [...s.terminals, created];
+        const nextOut = { ...s.terminalOutputById };
+        if (created.output && !nextOut[created.id]) {
+          nextOut[created.id] = created.output;
+        }
+        return {
+          terminals: nextList,
+          terminalOutputById: nextOut,
+          activeTerminalId: created.id,
+        };
+      });
+      return created;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('terminal.createFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
+  closeTerminal: async (id) => {
+    try {
+      await owlApi.closeTerminal(id);
+    } catch {
+      // already closed
+    }
+    set((s) => {
+      const nextList = s.terminals.filter((t) => t.id !== id);
+      const nextOut = { ...s.terminalOutputById };
+      delete nextOut[id];
+      const nextActive =
+        s.activeTerminalId === id ? (nextList[nextList.length - 1]?.id ?? null) : s.activeTerminalId;
+      return {
+        terminals: nextList,
+        terminalOutputById: nextOut,
+        activeTerminalId: nextActive,
+      };
+    });
+  },
+
+  clearTerminal: async (id) => {
+    try {
+      await owlApi.clearTerminal(id);
+    } catch {
+      // ignore
+    }
+    set((s) => ({
+      terminalOutputById: { ...s.terminalOutputById, [id]: '' },
+    }));
+  },
+
+  setActiveTerminalId: (id) => set({ activeTerminalId: id }),
+
+  decideJobPromotion: async (jobId, action, extendSec) => {
+    try {
+      await owlApi.decideJobPromotion(jobId, action, extendSec);
+      set((s) => ({
+        pendingJobPromotions: s.pendingJobPromotions.filter((p) => p.job_id !== jobId),
+      }));
+      if (action === 'promote_now') {
+        get().pushToast({
+          level: 'info',
+          title: i18n.t('jobPromote.promotedToast'),
+        });
+      } else if (action === 'extend') {
+        get().pushToast({
+          level: 'info',
+          title: i18n.t('jobPromote.extendedToast', { sec: extendSec ?? 30 }),
+        });
+      } else if (action === 'block_wait') {
+        get().pushToast({
+          level: 'info',
+          title: i18n.t('jobPromote.blockingToast'),
+        });
+      }
+    } catch (err) {
+      set((s) => ({
+        pendingJobPromotions: s.pendingJobPromotions.filter((p) => p.job_id !== jobId),
+      }));
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('jobPromote.actionFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
 }));

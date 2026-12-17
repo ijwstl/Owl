@@ -10,8 +10,10 @@ import { SessionSidebar } from './components/SessionSidebar';
 import { DetailsPanel } from './components/DetailsPanel';
 import { ResizeHandle } from './components/ResizeHandle';
 import { StatusBar } from './components/StatusBar';
-import { ToastHost } from './components/ToastHost';
+import { NotificationCenterHost } from './components/NotificationCenterHost';
 import { ModalHost } from './components/ModalHost';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { FilePreviewModal } from './components/FilePreviewModal';
 import { ChatWorkspace } from './views/ChatWorkspace';
 import { MemoryWorkbench } from './views/MemoryWorkbench';
 import { SkillsAndToolsView } from './views/SkillsAndToolsView';
@@ -51,6 +53,7 @@ export const App: React.FC = () => {
   const activePluginAppId = useOwlStore((s) => s.activePluginAppId);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
   const createSession = useOwlStore((s) => s.createSession);
+  const setGlobalSearchOpen = useOwlStore((s) => s.setGlobalSearchOpen);
   const rightPanelOpen = useOwlStore((s) => s.rightPanelOpen);
   const backendOnline = useOwlStore((s) => s.backendOnline);
   const offlineError = useOwlStore((s) => s.offlineError);
@@ -103,6 +106,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-font-scale', fontScale);
   }, [fontScale]);
+
+  // Global keyboard shortcut: Cmd/Ctrl + Shift + F opens cross-session Global Search
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setGlobalSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [setGlobalSearchOpen]);
 
   // Initial state hydration + real-time SSE EventBus subscription + native Wails tray navigation events
   useEffect(() => {
@@ -270,7 +285,9 @@ export const App: React.FC = () => {
       <StatusBar />
 
       {/* Host-managed top-level overlays (shared by Owl UI and window.AgentSDK.ui) */}
-      <ToastHost />
+      <GlobalSearchModal />
+      <FilePreviewModal />
+      <NotificationCenterHost />
       <ModalHost />
     </div>
   );

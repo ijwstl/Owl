@@ -27,7 +27,7 @@ interface AISubagentTraceProps {
   spawned: SubagentSpawnedPayload;
   completed?: SubagentCompletedPayload;
   timestamp: number;
-  onOpenJobs?: () => void;
+  onOpenJobs?: (jobId?: string) => void;
 }
 
 /**
@@ -36,7 +36,7 @@ interface AISubagentTraceProps {
  * full live & historical execution steps (reasoning, tools, approvals, replies)
  * directly inline using the exact same `AIReasoning` and `AITool` primitives.
  */
-export const AISubagentTrace: React.FC<AISubagentTraceProps> = ({
+export const AISubagentTrace: React.FC<AISubagentTraceProps> = React.memo(({
   spawned,
   completed,
   timestamp,
@@ -319,4 +319,6 @@ export const AISubagentTrace: React.FC<AISubagentTraceProps> = ({
       </CollapsibleContent>
     </Collapsible>
   );
-};
+});
+
+AISubagentTrace.displayName = 'AISubagentTrace';

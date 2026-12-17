@@ -8,7 +8,7 @@ import {
   TerminalSquare,
   Sliders,
 } from 'lucide-react';
-import { downloadBlob, owlApi } from '../../api/client';
+import { owlApi } from '../../api/client';
 import { useOwlStore } from '../../store/useOwlStore';
 import type { AuditEvent, LogEntry } from '../../types/owl';
 import { formatErrorMessage, formatTimestamp } from '../../utils/format';
@@ -86,10 +86,13 @@ export const DiagnosticsTab: React.FC = () => {
   const handleExportZip = async () => {
     setExportingZip(true);
     try {
-      const blob = await owlApi.exportDiagnosticsZip();
       const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      downloadBlob(`owl-diagnostics-${ts}.zip`, blob);
-      pushToast({ level: 'success', title: t('common.export') });
+      const res = await owlApi.saveDiagnosticsZip({
+        title: t('settings.diagnostics.exportZip'),
+        filename: `owl-diagnostics-${ts}.zip`,
+      });
+      if (res.cancelled || !res.saved) return;
+      pushToast({ level: 'success', title: t('common.export'), description: res.path });
     } catch (err) {
       pushToast({
         level: 'error',

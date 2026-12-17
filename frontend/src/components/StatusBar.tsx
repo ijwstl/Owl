@@ -11,6 +11,7 @@ import {
   Brain,
   Database,
   RefreshCw,
+  Bell,
 } from 'lucide-react';
 import { useOwlStore } from '../store/useOwlStore';
 import { SlotHost } from '../slots/SlotHost';
@@ -24,14 +25,21 @@ export const StatusBar: React.FC = () => {
   const sessions = useOwlStore((s) => s.sessions);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const sessionStatsById = useOwlStore((s) => s.sessionStatsById);
-  const streamingBuffers = useOwlStore((s) => s.streamingBuffers);
+  const activeStream = useOwlStore((s) =>
+    s.activeSessionId ? s.streamingBuffers[s.activeSessionId] : undefined
+  );
   const jobsBySession = useOwlStore((s) => s.jobsBySession);
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
+  const pendingJobPromotions = useOwlStore((s) => s.pendingJobPromotions);
   const memoryCandidates = useOwlStore((s) => s.memoryCandidates);
+  const notifications = useOwlStore((s) => s.notifications);
+  const notificationCenterOpen = useOwlStore((s) => s.notificationCenterOpen);
+  const setNotificationCenterOpen = useOwlStore((s) => s.setNotificationCenterOpen);
   const backendOnline = useOwlStore((s) => s.backendOnline);
   const sseConnected = useOwlStore((s) => s.sseConnected);
   const bootstrap = useOwlStore((s) => s.bootstrap);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
+  const openSettingsTab = useOwlStore((s) => s.openSettingsTab);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
 
   const runningSessions = sessions.filter((s) => s.status === 'running').length;
@@ -39,6 +47,8 @@ export const StatusBar: React.FC = () => {
     .flat()
     .filter((j) => j.status === 'running').length;
   const approvalCount = pendingApprovals.filter((a) => a.status === 'pending').length;
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const totalBellCount = approvalCount + pendingJobPromotions.length + unreadNotifCount;
   const inboxCount = memoryCandidates.filter((c) => c.status === 'pending').length;
 
   const activeSession = activeSessionId
@@ -61,7 +71,6 @@ export const StatusBar: React.FC = () => {
       : t('telemetry.retrievalBm25');
 
   const activeStats = activeSessionId ? sessionStatsById[activeSessionId] : undefined;
-  const activeStream = activeSessionId ? streamingBuffers[activeSessionId] : undefined;
 
   const defaultMaxCtx = config?.runtime?.default_max_context_tokens || 128000;
   const ctxUsed = activeStats?.context_used_tokens ?? 0;
@@ -95,7 +104,7 @@ export const StatusBar: React.FC = () => {
         ) : (
           <button
             type="button"
-            onClick={() => setActiveAppView('settings')}
+            onClick={() => openSettingsTab('models')}
             className="inline-flex items-center gap-1.5 text-ink hover:opacity-80 transition-opacity shrink-0"
             title={t('settings.tabModels')}
           >
@@ -189,8 +198,8 @@ export const StatusBar: React.FC = () => {
         {approvalCount > 0 && (
           <button
             type="button"
-            onClick={() => setActiveAppView('workbench')}
-            className="inline-flex items-center gap-1 text-rose-400 font-medium shrink-0"
+            onClick={() => setNotificationCenterOpen(true)}
+            className="inline-flex items-center gap-1 text-rose-400 font-medium shrink-0 hover:text-rose-300"
           >
             <ShieldAlert className="h-3.5 w-3.5" />
             <span>{t('telemetry.pendingApprovals', { count: approvalCount })}</span>
@@ -243,6 +252,32 @@ export const StatusBar: React.FC = () => {
             </span>
           </span>
         )}
+
+        {/* Bottom-Right Notification Center Bell */}
+        <button
+          type="button"
+          onClick={() => setNotificationCenterOpen(!notificationCenterOpen)}
+          title={t('notifications.title')}
+          aria-label={t('notifications.title')}
+          className={`relative inline-flex h-6 items-center gap-1 rounded-md px-1.5 transition-colors ${
+            notificationCenterOpen
+              ? 'bg-active text-ink'
+              : approvalCount > 0
+              ? 'text-amber-400 hover:bg-hover'
+              : 'text-ink-muted hover:bg-hover hover:text-ink'
+          }`}
+        >
+          <Bell className={`h-3.5 w-3.5 ${approvalCount > 0 ? 'animate-pulse' : ''}`} />
+          {totalBellCount > 0 && (
+            <span
+              className={`flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-semibold text-white ${
+                approvalCount > 0 ? 'bg-rose-500' : 'bg-zinc-600 dark:bg-zinc-500'
+              }`}
+            >
+              {totalBellCount > 99 ? '99+' : totalBellCount}
+            </span>
+          )}
+        </button>
       </div>
     </footer>
   );

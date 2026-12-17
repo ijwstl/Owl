@@ -13,18 +13,30 @@ import {
   Loader2,
   Search,
   Database,
+  ChevronDown,
+  ChevronRight,
+  SlidersHorizontal,
+  Eye,
+  Sparkles,
+  Wrench,
+  Star,
+  Radar,
 } from 'lucide-react';
 import { owlApi } from '../../api/client';
 import { useOwlStore } from '../../store/useOwlStore';
 import type {
+  ModelCapabilities,
+  ModelConfig,
+  ModelProbeResult,
   ModelProviderConfig,
   ModelProviderView,
   ModelRoles,
   ProviderTestResult,
   RemoteModelMeta,
   RetrievalStats,
+  ThinkingEffort,
 } from '../../types/owl';
-import { isPathLocked } from '../../utils/format';
+import { formatTokenCount, isPathLocked } from '../../utils/format';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Badge } from '../../components/ui/badge';
@@ -37,6 +49,69 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../components/ui/dialog';
+
+interface ProviderPreset {
+  key: string;
+  label: string;
+  protocol: 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama';
+  base_url: string;
+}
+
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  { key: 'openai', label: 'OpenAI', protocol: 'openai_compatible', base_url: 'https://api.openai.com/v1' },
+  { key: 'anthropic', label: 'Anthropic', protocol: 'anthropic', base_url: 'https://api.anthropic.com' },
+  { key: 'gemini', label: 'Google Gemini', protocol: 'gemini', base_url: 'https://generativelanguage.googleapis.com' },
+  { key: 'dashscope', label: 'DashScope (Qwen)', protocol: 'openai_compatible', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { key: 'deepseek', label: 'DeepSeek', protocol: 'openai_compatible', base_url: 'https://api.deepseek.com/v1' },
+  { key: 'openrouter', label: 'OpenRouter', protocol: 'openai_compatible', base_url: 'https://openrouter.ai/api/v1' },
+  { key: 'ollama', label: 'Ollama', protocol: 'ollama', base_url: 'http://127.0.0.1:11434' },
+];
+
+const CONTEXT_PRESETS = [
+  { label: '32K', value: 32000 },
+  { label: '128K', value: 128000 },
+  { label: '200K', value: 200000 },
+  { label: '400K', value: 400000 },
+  { label: '1M', value: 1000000 },
+  { label: '2M', value: 2000000 },
+];
+
+function stripProviderViewFields(p: ModelProviderView): ModelProviderConfig {
+  return {
+    id: p.id,
+    name: p.name,
+    protocol: p.protocol,
+    base_url: p.base_url,
+    proxy_url: p.proxy_url,
+    extra_headers: p.extra_headers,
+    default_model: p.default_model,
+    capabilities: p.capabilities,
+    models: p.models,
+    enabled: p.enabled,
+  };
+}
+
+function mergeProviderModelList(
+  configured: ModelConfig[] | undefined,
+  remote: RemoteModelMeta[] | undefined,
+  fallbackCaps: ModelCapabilities
+): { configured: ModelConfig[]; unconfiguredRemote: RemoteModelMeta[] } {
+  const cfgList = configured ?? [];
+  const cfgById = new Map<string, ModelConfig>();
+  for (const m of cfgList) {
+    cfgById.set(m.id.toLowerCase(), m);
+  }
+  const unconfiguredRemote: RemoteModelMeta[] = [];
+  for (const r of remote ?? []) {
+    if (!cfgById.has(r.id.toLowerCase())) {
+      unconfiguredRemote.push({
+        ...r,
+        capabilities: r.capabilities ?? fallbackCaps,
+      });
+    }
+  }
+  return { configured: cfgList, unconfiguredRemote };
+}
 
 interface ModelPickerFieldProps {
   value: string;
@@ -133,6 +208,11 @@ const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
                   }`}
                 >
                   <span className="truncate">{m.id}</span>
+                  {m.capabilities?.max_context ? (
+                    <span className="text-[10px] text-ink-muted shrink-0">
+                      {formatTokenCount(m.capabilities.max_context)}
+                    </span>
+                  ) : null}
                 </button>
               ))
             )}
@@ -155,9 +235,28 @@ export const ModelsSettingsTab: React.FC = () => {
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  // Per-provider discovered models cache (populated via GET /models)
+  // Expanded provider model drawers & per-provider search filter
+  const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
+  const [modelSearchByProvider, setModelSearchByProvider] = useState<Record<string, string>>({});
+  const [customModelInputByProvider, setCustomModelInputByProvider] = useState<
+    Record<string, string>
+  >({});
+
+  // Per-provider discovered remote models cache (populated via GET /models)
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, RemoteModelMeta[]>>({});
   const [fetchingProviderId, setFetchingProviderId] = useState<string | null>(null);
+  const [probingModelKey, setProbingModelKey] = useState<string | null>(null);
+  const [mutatingProviderId, setMutatingProviderId] = useState<string | null>(null);
+
+  // Per-model config editor modal state
+  const [editingModelTarget, setEditingModelTarget] = useState<{
+    provider: ModelProviderView;
+    model: ModelConfig;
+    isDefault: boolean;
+  } | null>(null);
+  const [modelProbeResult, setModelProbeResult] = useState<ModelProbeResult | null>(null);
+  const [probingInModal, setProbingInModal] = useState(false);
+  const [savingModelConfig, setSavingModelConfig] = useState(false);
 
   // Roles form
   const [roles, setRoles] = useState<ModelRoles>({
@@ -185,6 +284,7 @@ export const ModelsSettingsTab: React.FC = () => {
     proxy_url: '',
     default_model: '',
     capabilities: { tool_calling: true, vision: false, reasoning: false, max_context: 128000 },
+    models: [],
     enabled: true,
   });
   const [draftApiKey, setDraftApiKey] = useState('');
@@ -206,38 +306,46 @@ export const ModelsSettingsTab: React.FC = () => {
   const rolesLocked = isPathLocked(lockedPaths, 'models.roles');
   const defaultCtxFallback = config?.runtime?.default_max_context_tokens || 128000;
 
-  const fetchSavedProviderModels = useCallback(async (providerId: string, silent = true) => {
-    if (!providerId) return;
-    setFetchingProviderId(providerId);
-    try {
-      const list = await owlApi.listProviderModels(providerId);
-      setModelsByProvider((prev) => ({ ...prev, [providerId]: list }));
-      setProviderModelsCache(providerId, list);
-      if (!silent) {
-        pushToast({
-          level: 'success',
-          title: t('settings.models.fetchedModelsCount', { count: list.length }),
-        });
+  const fetchSavedProviderModels = useCallback(
+    async (providerId: string, silent = true) => {
+      if (!providerId) return;
+      setFetchingProviderId(providerId);
+      try {
+        const list = await owlApi.listProviderModels(providerId);
+        setModelsByProvider((prev) => ({ ...prev, [providerId]: list }));
+        setProviderModelsCache(providerId, list);
+        if (!silent) {
+          pushToast({
+            level: 'success',
+            title: t('settings.models.fetchedModelsCount', { count: list.length }),
+          });
+        }
+      } catch (err) {
+        if (!silent) {
+          pushToast({
+            level: 'error',
+            title: t('settings.models.fetchModelsFailed', {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          });
+        }
+      } finally {
+        setFetchingProviderId((cur) => (cur === providerId ? null : cur));
       }
-    } catch (err) {
-      if (!silent) {
-        pushToast({
-          level: 'error',
-          title: t('settings.models.fetchModelsFailed', {
-            error: err instanceof Error ? err.message : String(err),
-          }),
-        });
-      }
-    } finally {
-      setFetchingProviderId((cur) => (cur === providerId ? null : cur));
-    }
-  }, [pushToast, t]);
+    },
+    [pushToast, setProviderModelsCache, t]
+  );
 
   const loadProviders = useCallback(async () => {
     setLoading(true);
     try {
       const list = await owlApi.listModelProviders();
       setProviders(list);
+      // Auto-expand the first enabled provider on initial load for immediate discoverability
+      setExpandedProviders((prev) => {
+        if (Object.keys(prev).length > 0 || list.length === 0) return prev;
+        return { [list[0].id]: true };
+      });
     } catch (err) {
       pushToast({
         level: 'error',
@@ -276,26 +384,290 @@ export const ModelsSettingsTab: React.FC = () => {
     }
   }, [config]);
 
-  // Auto-fetch models for providers selected in Role Routing when not cached yet
+  // Auto-fetch models for expanded providers (when they have credentials or use local Ollama)
   useEffect(() => {
-    const selectedIds = new Set(
-      [roles.primary_provider_id, roles.light_provider_id, roles.embedding_provider_id].filter(
-        Boolean
-      ) as string[]
-    );
-    for (const pid of selectedIds) {
-      if (modelsByProvider[pid] === undefined && providers.some((p) => p.id === pid)) {
-        void fetchSavedProviderModels(pid, true);
+    for (const p of providers) {
+      const isExpanded = Boolean(expandedProviders[p.id]);
+      const isRoleBound =
+        roles.primary_provider_id === p.id ||
+        roles.light_provider_id === p.id ||
+        roles.embedding_provider_id === p.id;
+      if (
+        (isExpanded || isRoleBound) &&
+        modelsByProvider[p.id] === undefined &&
+        (p.has_api_key || p.protocol === 'ollama')
+      ) {
+        void fetchSavedProviderModels(p.id, true);
       }
     }
   }, [
+    expandedProviders,
+    providers,
+    modelsByProvider,
     roles.primary_provider_id,
     roles.light_provider_id,
     roles.embedding_provider_id,
-    providers,
-    modelsByProvider,
     fetchSavedProviderModels,
   ]);
+
+  const persistProviderUpdate = useCallback(
+    async (updated: ModelProviderConfig, toastTitle?: string) => {
+      setMutatingProviderId(updated.id);
+      try {
+        await owlApi.upsertModelProvider(updated);
+        await Promise.all([loadProviders(), refreshConfig()]);
+        if (toastTitle) {
+          pushToast({ level: 'success', title: toastTitle });
+        }
+      } catch (err) {
+        pushToast({
+          level: 'error',
+          title: t('toasts.configFailed'),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setMutatingProviderId((cur) => (cur === updated.id ? null : cur));
+      }
+    },
+    [loadProviders, pushToast, refreshConfig, t]
+  );
+
+  const handleToggleProviderEnabled = (p: ModelProviderView, enabled: boolean) => {
+    const base = stripProviderViewFields(p);
+    void persistProviderUpdate({ ...base, enabled });
+  };
+
+  const handleAddModelToProvider = (p: ModelProviderView, meta: RemoteModelMeta | string) => {
+    const id = (typeof meta === 'string' ? meta : meta.id).trim();
+    if (!id) return;
+    const base = stripProviderViewFields(p);
+    const existing = base.models ?? [];
+    if (existing.some((m) => m.id.toLowerCase() === id.toLowerCase())) {
+      return;
+    }
+    const caps: ModelCapabilities =
+      typeof meta !== 'string' && meta.capabilities
+        ? {
+            tool_calling: meta.capabilities.tool_calling ?? true,
+            vision: meta.capabilities.vision ?? false,
+            reasoning: meta.capabilities.reasoning ?? false,
+            max_context:
+              meta.capabilities.max_context || base.capabilities?.max_context || defaultCtxFallback,
+            max_output_tokens: meta.capabilities.max_output_tokens,
+            thinking_effort: meta.capabilities.thinking_effort ?? '',
+          }
+        : {
+            tool_calling: base.capabilities?.tool_calling ?? true,
+            vision: base.capabilities?.vision ?? false,
+            reasoning: base.capabilities?.reasoning ?? false,
+            max_context: base.capabilities?.max_context || defaultCtxFallback,
+            thinking_effort: '',
+          };
+    const nextModels: ModelConfig[] = [
+      ...existing,
+      {
+        id,
+        name: typeof meta !== 'string' ? meta.name || id : id,
+        enabled: true,
+        capabilities: caps,
+      },
+    ];
+    void persistProviderUpdate(
+      {
+        ...base,
+        default_model: base.default_model || id,
+        models: nextModels,
+      },
+      t('settings.models.modelAddedToast', { model: id })
+    );
+  };
+
+  const handleToggleModelEnabled = (p: ModelProviderView, modelId: string, enabled: boolean) => {
+    const base = stripProviderViewFields(p);
+    const nextModels = (base.models ?? []).map((m) =>
+      m.id === modelId ? { ...m, enabled } : m
+    );
+    void persistProviderUpdate({ ...base, models: nextModels });
+  };
+
+  const handleSetDefaultModel = (p: ModelProviderView, modelId: string) => {
+    const base = stripProviderViewFields(p);
+    void persistProviderUpdate(
+      { ...base, default_model: modelId },
+      t('settings.models.defaultModelUpdated', { model: modelId })
+    );
+  };
+
+  const handleRemoveModel = (p: ModelProviderView, modelId: string) => {
+    const base = stripProviderViewFields(p);
+    const nextModels = (base.models ?? []).filter((m) => m.id !== modelId);
+    const nextDefault =
+      base.default_model === modelId ? nextModels[0]?.id ?? '' : base.default_model;
+    void persistProviderUpdate({
+      ...base,
+      default_model: nextDefault,
+      models: nextModels,
+    });
+  };
+
+  const handleQuickProbeModel = async (p: ModelProviderView, model: ModelConfig) => {
+    const key = `${p.id}:${model.id}`;
+    setProbingModelKey(key);
+    try {
+      const res = await owlApi.probeModel({
+        provider_id: p.id,
+        model_id: model.id,
+      });
+      const base = stripProviderViewFields(p);
+      const nextCaps: ModelCapabilities = {
+        ...model.capabilities,
+        vision: res.vision,
+        reasoning: res.detected_by === 'ollama_show' ? res.reasoning : model.capabilities.reasoning || res.reasoning,
+        tool_calling:
+          res.detected_by === 'ollama_show' ? res.tool_calling : model.capabilities.tool_calling,
+        max_context:
+          res.detected_by === 'ollama_show' && res.max_context
+            ? res.max_context
+            : model.capabilities.max_context || res.max_context || defaultCtxFallback,
+      };
+      const existing = base.models ?? [];
+      const found = existing.some((m) => m.id.toLowerCase() === model.id.toLowerCase());
+      const nextModels = found
+        ? existing.map((m) =>
+            m.id.toLowerCase() === model.id.toLowerCase()
+              ? { ...m, capabilities: nextCaps }
+              : m
+          )
+        : [...existing, { ...model, capabilities: nextCaps }];
+
+      await persistProviderUpdate({ ...base, models: nextModels });
+      pushToast({
+        level: res.vision ? 'success' : 'info',
+        title: res.vision
+          ? t('settings.models.probeVisionSupported', { model: model.id, ms: res.latency_ms })
+          : t('settings.models.probeVisionUnsupported', { model: model.id }),
+        description: res.vision_error || undefined,
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('settings.models.probeFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProbingModelKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
+  const openEditModelDialog = (p: ModelProviderView, model: ModelConfig) => {
+    setModelProbeResult(null);
+    setEditingModelTarget({
+      provider: p,
+      isDefault: p.default_model === model.id,
+      model: {
+        ...model,
+        capabilities: {
+          tool_calling: model.capabilities?.tool_calling ?? true,
+          vision: model.capabilities?.vision ?? false,
+          reasoning: model.capabilities?.reasoning ?? false,
+          max_context:
+            model.capabilities?.max_context || p.capabilities?.max_context || defaultCtxFallback,
+          max_output_tokens: model.capabilities?.max_output_tokens || 0,
+          thinking_effort: model.capabilities?.thinking_effort ?? '',
+        },
+      },
+    });
+  };
+
+  const handleProbeInModal = async () => {
+    if (!editingModelTarget) return;
+    setProbingInModal(true);
+    setModelProbeResult(null);
+    try {
+      const res = await owlApi.probeModel({
+        provider_id: editingModelTarget.provider.id,
+        model_id: editingModelTarget.model.id,
+      });
+      setModelProbeResult(res);
+      setEditingModelTarget((prev) =>
+        prev
+          ? {
+              ...prev,
+              model: {
+                ...prev.model,
+                capabilities: {
+                  ...prev.model.capabilities,
+                  vision: res.vision,
+                  reasoning:
+                    res.detected_by === 'ollama_show'
+                      ? res.reasoning
+                      : prev.model.capabilities.reasoning || res.reasoning,
+                  tool_calling:
+                    res.detected_by === 'ollama_show'
+                      ? res.tool_calling
+                      : prev.model.capabilities.tool_calling,
+                  max_context:
+                    res.detected_by === 'ollama_show' && res.max_context
+                      ? res.max_context
+                      : prev.model.capabilities.max_context || res.max_context || defaultCtxFallback,
+                },
+              },
+            }
+          : prev
+      );
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('settings.models.probeFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProbingInModal(false);
+    }
+  };
+
+  const handleSaveModelConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingModelTarget) return;
+    setSavingModelConfig(true);
+    try {
+      const { provider, model, isDefault } = editingModelTarget;
+      const base = stripProviderViewFields(provider);
+      const cleanModel: ModelConfig = {
+        ...model,
+        id: model.id.trim(),
+        name: model.name?.trim() || model.id.trim(),
+        capabilities: {
+          ...model.capabilities,
+          max_context: Math.max(0, Number(model.capabilities.max_context) || 0),
+          max_output_tokens:
+            Number(model.capabilities.max_output_tokens) > 0
+              ? Number(model.capabilities.max_output_tokens)
+              : undefined,
+          thinking_effort: (model.capabilities.thinking_effort || '') as ThinkingEffort,
+        },
+      };
+      const existing = base.models ?? [];
+      const found = existing.some((m) => m.id.toLowerCase() === cleanModel.id.toLowerCase());
+      const nextModels = found
+        ? existing.map((m) =>
+            m.id.toLowerCase() === cleanModel.id.toLowerCase() ? cleanModel : m
+          )
+        : [...existing, cleanModel];
+
+      await persistProviderUpdate(
+        {
+          ...base,
+          default_model: isDefault ? cleanModel.id : base.default_model,
+          models: nextModels,
+        },
+        t('settings.models.modelConfigSaved', { model: cleanModel.id })
+      );
+      setEditingModelTarget(null);
+    } finally {
+      setSavingModelConfig(false);
+    }
+  };
 
   const fetchDraftModels = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -334,7 +706,17 @@ export const ModelsSettingsTab: React.FC = () => {
         setFetchingDraftModels(false);
       }
     },
-    [draft.base_url, draft.id, draft.protocol, draft.proxy_url, draft.default_model, draftApiKey, editingExisting, pushToast, t]
+    [
+      draft.base_url,
+      draft.id,
+      draft.protocol,
+      draft.proxy_url,
+      draft.default_model,
+      draftApiKey,
+      editingExisting,
+      pushToast,
+      t,
+    ]
   );
 
   // Auto-fetch /models shortly after entering API key (or immediately for local Ollama)
@@ -366,6 +748,7 @@ export const ModelsSettingsTab: React.FC = () => {
         reasoning: false,
         max_context: defaultCtxFallback,
       },
+      models: [],
       enabled: true,
     });
     setDraftApiKey('');
@@ -390,13 +773,14 @@ export const ModelsSettingsTab: React.FC = () => {
         reasoning: p.capabilities?.reasoning ?? false,
         max_context: p.capabilities?.max_context ?? defaultCtxFallback,
       },
+      models: p.models ?? [],
       enabled: p.enabled,
     });
     setDraftApiKey('');
     setDraftModels(modelsByProvider[p.id] ?? []);
     setDraftFetchError(null);
     setShowProviderModal(true);
-    if (!modelsByProvider[p.id] && p.has_api_key) {
+    if (!modelsByProvider[p.id] && (p.has_api_key || p.protocol === 'ollama')) {
       void owlApi
         .listProviderModels(p.id)
         .then((list) => {
@@ -413,13 +797,32 @@ export const ModelsSettingsTab: React.FC = () => {
     if (!id || !draft.base_url.trim()) return;
     setSavingProvider(true);
     try {
+      // Seed default_model into per-model models[] if it's not already configured
+      const nextModels = [...(draft.models ?? [])];
+      const defModelId = draft.default_model?.trim();
+      if (defModelId && !nextModels.some((m) => m.id.toLowerCase() === defModelId.toLowerCase())) {
+        const matchedRemote = draftModels.find(
+          (rm) => rm.id.toLowerCase() === defModelId.toLowerCase()
+        );
+        nextModels.push({
+          id: defModelId,
+          name: matchedRemote?.name || defModelId,
+          enabled: true,
+          capabilities: matchedRemote?.capabilities ?? {
+            ...draft.capabilities,
+            max_context: draft.capabilities.max_context || defaultCtxFallback,
+          },
+        });
+      }
+
       await owlApi.upsertModelProvider({
         ...draft,
         id,
         name: draft.name.trim() || id,
         base_url: draft.base_url.trim(),
         proxy_url: draft.proxy_url?.trim() || undefined,
-        default_model: draft.default_model?.trim() || undefined,
+        default_model: defModelId || undefined,
+        models: nextModels,
       });
       if (draftApiKey.trim()) {
         await owlApi.setProviderApiKey(id, draftApiKey.trim());
@@ -428,15 +831,15 @@ export const ModelsSettingsTab: React.FC = () => {
         setModelsByProvider((prev) => ({ ...prev, [id]: draftModels }));
         setProviderModelsCache(id, draftModels);
       }
-      // If user has no primary model configured yet, auto-bind this provider + default_model for instant usability!
-      if (!roles.primary_provider_id && draft.default_model?.trim()) {
+      if (!roles.primary_provider_id && defModelId) {
         await owlApi.updateModelRoles({
           ...roles,
           primary_provider_id: id,
-          primary_model: draft.default_model.trim(),
+          primary_model: defModelId,
         });
       }
       setShowProviderModal(false);
+      setExpandedProviders((prev) => ({ ...prev, [id]: true }));
       await Promise.all([loadProviders(), refreshConfig()]);
       pushToast({ level: 'success', title: t('settings.models.providerSaved') });
     } catch (err) {
@@ -474,7 +877,6 @@ export const ModelsSettingsTab: React.FC = () => {
       setKeyInput('');
       await loadProviders();
       pushToast({ level: 'success', title: t('common.saved') });
-      // Automatically fetch /models right after updating key!
       void fetchSavedProviderModels(pid, false);
     } catch (err) {
       pushToast({
@@ -506,10 +908,13 @@ export const ModelsSettingsTab: React.FC = () => {
       const res = await owlApi.testModelProvider(id);
       setTestResults((prev) => ({ ...prev, [id]: res }));
       if (res.ok && res.models?.length) {
-        setModelsByProvider((prev) => ({
-          ...prev,
-          [id]: res.models!.map((m) => ({ id: m.id, name: m.name })),
+        const metas = res.models.map((m) => ({
+          id: m.id,
+          name: m.name,
+          capabilities: m.capabilities,
         }));
+        setModelsByProvider((prev) => ({ ...prev, [id]: metas }));
+        setProviderModelsCache(id, metas);
       }
       pushToast({
         level: res.ok ? 'success' : 'error',
@@ -548,9 +953,39 @@ export const ModelsSettingsTab: React.FC = () => {
     }
   };
 
+  const getCombinedModelsForRole = (providerId?: string): RemoteModelMeta[] => {
+    if (!providerId) return [];
+    const prov = providers.find((p) => p.id === providerId);
+    const map = new Map<string, RemoteModelMeta>();
+    for (const m of prov?.models ?? []) {
+      if (m.enabled !== false) {
+        map.set(m.id, { id: m.id, name: m.name || m.id, capabilities: m.capabilities });
+      }
+    }
+    for (const r of modelsByProvider[providerId] ?? []) {
+      if (!map.has(r.id)) map.set(r.id, r);
+    }
+    return Array.from(map.values());
+  };
+
+  const thinkingLabel = (effort?: string) => {
+    switch ((effort || '').toLowerCase()) {
+      case 'off':
+        return t('settings.models.thinkingOff');
+      case 'low':
+        return t('settings.models.thinkingLow');
+      case 'medium':
+        return t('settings.models.thinkingMedium');
+      case 'high':
+        return t('settings.models.thinkingHigh');
+      default:
+        return t('settings.models.thinkingAuto');
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Providers Section */}
+      {/* Providers & Per-Model Management Section */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -587,152 +1022,454 @@ export const ModelsSettingsTab: React.FC = () => {
           <div className="space-y-3">
             {providers.map((p) => {
               const tr = testResults[p.id];
-              const cachedModels = modelsByProvider[p.id];
+              const remoteModels = modelsByProvider[p.id] ?? [];
               const isLocked = Boolean(p.locked || modelsLocked);
+              const isExpanded = Boolean(expandedProviders[p.id]);
+              const searchQ = (modelSearchByProvider[p.id] ?? '').trim().toLowerCase();
+              const customDraft = customModelInputByProvider[p.id] ?? '';
+
+              const { configured, unconfiguredRemote } = mergeProviderModelList(
+                p.models,
+                remoteModels,
+                p.capabilities ?? {
+                  tool_calling: true,
+                  vision: false,
+                  reasoning: false,
+                  max_context: defaultCtxFallback,
+                }
+              );
+
+              const filteredConfigured = searchQ
+                ? configured.filter(
+                    (m) =>
+                      m.id.toLowerCase().includes(searchQ) ||
+                      (m.name?.toLowerCase().includes(searchQ) ?? false)
+                  )
+                : configured;
+
+              const filteredRemote = searchQ
+                ? unconfiguredRemote.filter(
+                    (m) =>
+                      m.id.toLowerCase().includes(searchQ) ||
+                      (m.name?.toLowerCase().includes(searchQ) ?? false)
+                  )
+                : unconfiguredRemote;
 
               return (
                 <div
                   key={p.id}
-                  className="rounded-xl border border-hairline bg-elevated p-4 space-y-3"
+                  className="rounded-xl border border-hairline bg-elevated overflow-hidden"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-ink">{p.name || p.id}</span>
-                        <Badge variant="default" className="font-mono">
-                          {p.protocol}
-                        </Badge>
-                        {p.default_model && (
-                          <Badge variant="secondary" className="font-mono">
-                            {p.default_model}
-                          </Badge>
-                        )}
-                        {cachedModels && cachedModels.length > 0 && (
-                          <Badge variant="success">
-                            {t('settings.models.fetchedModelsCount', {
-                              count: cachedModels.length,
-                            })}
-                          </Badge>
-                        )}
-                        {isLocked && (
-                          <Badge variant="warning">
-                            <Lock className="h-3 w-3" />
-                            {t('common.locked')}
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="font-mono text-xs text-ink-muted break-all">
-                        {p.base_url}
-                        {p.capabilities?.max_context
-                          ? ` · ${p.capabilities.max_context.toLocaleString()} ctx`
-                          : ''}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={fetchingProviderId === p.id}
-                        onClick={() => void fetchSavedProviderModels(p.id, false)}
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${
-                            fetchingProviderId === p.id ? 'animate-spin' : ''
-                          }`}
-                        />
-                        {t('settings.models.fetchModelsBtn')}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={testingId === p.id}
-                        onClick={() => void handleTest(p.id)}
-                      >
-                        <Zap className="h-3.5 w-3.5 text-amber-400" />
-                        {testingId === p.id
-                          ? t('settings.models.testing')
-                          : t('settings.models.testConnection')}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={isLocked}
-                        onClick={() => openEditProviderDialog(p)}
-                      >
-                        {t('common.edit')}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={isLocked}
-                        onClick={() => void handleDeleteProvider(p.id)}
-                        className="text-ink-muted hover:text-rose-400"
-                        title={t('common.delete')}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Masked Keychain Row */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-panel/60 px-3.5 py-2 text-xs">
-                    <div className="flex items-center gap-2 font-mono">
-                      <KeyRound className="h-3.5 w-3.5 text-ink-muted" />
-                      {p.has_api_key || p.api_key_mask ? (
-                        <span className="text-emerald-400">
-                          {t('settings.models.apiKeySaved', {
-                            mask: p.api_key_mask || '••••••••',
-                          })}
-                        </span>
-                      ) : (
-                        <span className="text-ink-muted">{t('settings.models.apiKeyMissing')}</span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setKeyTargetId(p.id);
-                          setKeyInput('');
-                        }}
-                        className="text-ink hover:underline"
-                      >
-                        {t('settings.models.apiKey')}
-                      </button>
-                      {p.has_api_key && (
+                  {/* Provider Header */}
+                  <div className="p-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
                         <button
                           type="button"
-                          onClick={() => void handleClearApiKey(p.id)}
-                          className="text-rose-400 hover:underline"
+                          onClick={() =>
+                            setExpandedProviders((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
+                          }
+                          className="mt-0.5 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                          title={t('settings.models.toggleModelsList')}
                         >
-                          {t('settings.models.clearApiKey')}
+                          {isExpanded ? (
+                            <ChevronDown className="h-4 w-4" />
+                          ) : (
+                            <ChevronRight className="h-4 w-4" />
+                          )}
                         </button>
-                      )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-ink">{p.name || p.id}</span>
+                            <Badge variant="default" className="font-mono text-[11px]">
+                              {p.protocol}
+                            </Badge>
+                            {p.default_model && (
+                              <Badge variant="secondary" className="font-mono text-[11px]">
+                                <Star className="h-2.5 w-2.5 mr-1 text-amber-400" />
+                                {p.default_model}
+                              </Badge>
+                            )}
+                            <Badge variant="outline" className="font-mono text-[11px]">
+                              {t('settings.models.configuredCount', {
+                                configured: configured.length,
+                                remote: remoteModels.length,
+                              })}
+                            </Badge>
+                            {isLocked && (
+                              <Badge variant="warning">
+                                <Lock className="h-3 w-3" />
+                                {t('common.locked')}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="font-mono text-xs text-ink-muted break-all">
+                            {p.base_url}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <Switch
+                          disabled={isLocked || mutatingProviderId === p.id}
+                          checked={p.enabled}
+                          onCheckedChange={(checked) => handleToggleProviderEnabled(p, checked)}
+                        />
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={fetchingProviderId === p.id}
+                          onClick={() => {
+                            setExpandedProviders((prev) => ({ ...prev, [p.id]: true }));
+                            void fetchSavedProviderModels(p.id, false);
+                          }}
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              fetchingProviderId === p.id ? 'animate-spin' : ''
+                            }`}
+                          />
+                          {t('settings.models.fetchModelsBtn')}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={testingId === p.id}
+                          onClick={() => void handleTest(p.id)}
+                        >
+                          <Zap className="h-3.5 w-3.5 text-amber-400" />
+                          {testingId === p.id
+                            ? t('settings.models.testing')
+                            : t('settings.models.testConnection')}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={isLocked}
+                          onClick={() => openEditProviderDialog(p)}
+                        >
+                          {t('common.edit')}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          disabled={isLocked}
+                          onClick={() => void handleDeleteProvider(p.id)}
+                          className="text-ink-muted hover:text-rose-400"
+                          title={t('common.delete')}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
                     </div>
+
+                    {/* Masked Keychain Row */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-panel/60 px-3.5 py-2 text-xs">
+                      <div className="flex items-center gap-2 font-mono">
+                        <KeyRound className="h-3.5 w-3.5 text-ink-muted" />
+                        {p.has_api_key || p.api_key_mask ? (
+                          <span className="text-emerald-400">
+                            {t('settings.models.apiKeySaved', {
+                              mask: p.api_key_mask || '••••••••',
+                            })}
+                          </span>
+                        ) : (
+                          <span className="text-ink-muted">
+                            {p.protocol === 'ollama'
+                              ? t('settings.models.apiKeyOptionalOllama')
+                              : t('settings.models.apiKeyMissing')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setKeyTargetId(p.id);
+                            setKeyInput('');
+                          }}
+                          className="text-ink hover:underline"
+                        >
+                          {t('settings.models.apiKey')}
+                        </button>
+                        {p.has_api_key && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearApiKey(p.id)}
+                            className="text-rose-400 hover:underline"
+                          >
+                            {t('settings.models.clearApiKey')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {tr && (
+                      <div
+                        className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs ${
+                          tr.ok
+                            ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
+                            : 'bg-rose-500/10 text-rose-300 border border-rose-500/25'
+                        }`}
+                      >
+                        {tr.ok ? (
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        ) : (
+                          <XCircle className="h-4 w-4 shrink-0" />
+                        )}
+                        <span>
+                          {tr.ok
+                            ? t('settings.models.testPassed', {
+                                ms: tr.latency_ms ?? 0,
+                                count: tr.models?.length ?? 0,
+                              })
+                            : tr.error}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
-                  {tr && (
-                    <div
-                      className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs ${
-                        tr.ok
-                          ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
-                          : 'bg-rose-500/10 text-rose-300 border border-rose-500/25'
-                      }`}
-                    >
-                      {tr.ok ? (
-                        <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <XCircle className="h-4 w-4 shrink-0" />
+                  {/* Expandable Per-Model Studio Drawer (QwenPaw-inspired) */}
+                  {isExpanded && (
+                    <div className="border-t border-hairline bg-canvas/55 p-4 space-y-3.5">
+                      {/* Model Toolbar: Search + Add Custom Model */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative flex-1 min-w-[180px]">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                          <Input
+                            value={modelSearchByProvider[p.id] ?? ''}
+                            onChange={(e) =>
+                              setModelSearchByProvider((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={t('settings.models.searchModelsPlaceholder')}
+                            className="h-8 pl-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            disabled={isLocked}
+                            value={customDraft}
+                            onChange={(e) =>
+                              setCustomModelInputByProvider((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && customDraft.trim()) {
+                                e.preventDefault();
+                                handleAddModelToProvider(p, customDraft.trim());
+                                setCustomModelInputByProvider((prev) => ({
+                                  ...prev,
+                                  [p.id]: '',
+                                }));
+                              }
+                            }}
+                            placeholder={t('settings.models.addCustomModelPlaceholder')}
+                            className="h-8 w-44 text-xs font-mono"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={isLocked || !customDraft.trim()}
+                            onClick={() => {
+                              handleAddModelToProvider(p, customDraft.trim());
+                              setCustomModelInputByProvider((prev) => ({
+                                ...prev,
+                                [p.id]: '',
+                              }));
+                            }}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            {t('settings.models.addModelBtn')}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Configured Per-Model Cards */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-medium text-ink-muted">
+                          <span>
+                            {t('settings.models.configuredModelsHeading')} ({filteredConfigured.length})
+                          </span>
+                          <span>{t('settings.models.perModelHint')}</span>
+                        </div>
+
+                        {filteredConfigured.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-hairline px-3 py-4 text-center text-xs text-ink-muted">
+                            {t('settings.models.noConfiguredModels')}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {filteredConfigured.map((m) => {
+                              const caps = m.capabilities ?? p.capabilities;
+                              const isDefault = p.default_model === m.id;
+                              const isProbing = probingModelKey === `${p.id}:${m.id}`;
+                              const ctxTokens = caps?.max_context || p.capabilities?.max_context || defaultCtxFallback;
+
+                              return (
+                                <div
+                                  key={m.id}
+                                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                                    m.enabled === false
+                                      ? 'border-hairline/60 bg-panel/30 opacity-60'
+                                      : 'border-hairline bg-elevated hover:border-hairline-strong'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    <span className="font-mono font-medium text-ink truncate">
+                                      {m.id}
+                                    </span>
+                                    {isDefault && (
+                                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                                        {t('settings.models.defaultTag')}
+                                      </Badge>
+                                    )}
+                                    <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
+                                      {formatTokenCount(ctxTokens)} ctx
+                                    </Badge>
+                                    {caps?.vision && (
+                                      <Badge variant="success" className="text-[10px] px-1.5 py-0">
+                                        <Eye className="h-2.5 w-2.5 mr-0.5" />
+                                        {t('settings.models.capVisionShort')}
+                                      </Badge>
+                                    )}
+                                    {caps?.reasoning && (
+                                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                                        <Sparkles className="h-2.5 w-2.5 mr-0.5" />
+                                        {t('settings.models.capReasoningShort')}
+                                        {caps.thinking_effort ? ` · ${thinkingLabel(caps.thinking_effort)}` : ''}
+                                      </Badge>
+                                    )}
+                                    {caps?.tool_calling && (
+                                      <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                        <Wrench className="h-2.5 w-2.5 mr-0.5" />
+                                        {t('settings.models.capToolsShort')}
+                                      </Badge>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {!isDefault && (
+                                      <button
+                                        type="button"
+                                        disabled={isLocked}
+                                        onClick={() => handleSetDefaultModel(p, m.id)}
+                                        title={t('settings.models.setDefaultModel')}
+                                        className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-amber-400 transition-colors"
+                                      >
+                                        <Star className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={isLocked || isProbing}
+                                      onClick={() => void handleQuickProbeModel(p, m)}
+                                      title={t('settings.models.probeMultimodalTooltip')}
+                                      className="h-7 px-2 text-[11px]"
+                                    >
+                                      {isProbing ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : (
+                                        <Radar className="h-3 w-3" />
+                                      )}
+                                      <span className="hidden sm:inline">
+                                        {t('settings.models.probeBtn')}
+                                      </span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="secondary"
+                                      disabled={isLocked}
+                                      onClick={() => openEditModelDialog(p, m)}
+                                      className="h-7 px-2 text-[11px]"
+                                    >
+                                      <SlidersHorizontal className="h-3 w-3" />
+                                      <span>{t('settings.models.configureModelBtn')}</span>
+                                    </Button>
+                                    <Switch
+                                      disabled={isLocked}
+                                      checked={m.enabled !== false}
+                                      onCheckedChange={(checked) =>
+                                        handleToggleModelEnabled(p, m.id, checked)
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={isLocked}
+                                      onClick={() => handleRemoveModel(p, m.id)}
+                                      title={t('common.delete')}
+                                      className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-rose-400 transition-colors"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Auto-Discovered Remote Models Catalog (one-click add + configure) */}
+                      {(fetchingProviderId === p.id || filteredRemote.length > 0) && (
+                        <div className="space-y-2 pt-2 border-t border-hairline/70">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-ink-muted">
+                            <span>
+                              {t('settings.models.discoveredModelsHeading')} ({filteredRemote.length})
+                            </span>
+                            {fetchingProviderId === p.id && (
+                              <span className="inline-flex items-center gap-1">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                {t('settings.models.fetchingModels')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="max-h-48 overflow-y-auto grid gap-1.5 sm:grid-cols-2">
+                            {filteredRemote.slice(0, 60).map((rm) => (
+                              <div
+                                key={rm.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-hairline/80 bg-panel/45 px-2.5 py-1.5 text-xs"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-mono text-ink truncate" title={rm.id}>
+                                    {rm.id}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-[10px] text-ink-muted font-mono">
+                                    {rm.capabilities?.max_context ? (
+                                      <span>{formatTokenCount(rm.capabilities.max_context)}</span>
+                                    ) : null}
+                                    {rm.capabilities?.vision && (
+                                      <span>· {t('settings.models.capVisionShort')}</span>
+                                    )}
+                                    {rm.capabilities?.reasoning && (
+                                      <span>· {t('settings.models.capReasoningShort')}</span>
+                                    )}
+                                  </div>
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={isLocked}
+                                  onClick={() => handleAddModelToProvider(p, rm)}
+                                  className="h-6 px-2 text-[11px] shrink-0"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  {t('settings.models.addModelBtn')}
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
                       )}
-                      <span>
-                        {tr.ok
-                          ? t('settings.models.testPassed', {
-                              ms: tr.latency_ms ?? 0,
-                              count: tr.models?.length ?? 0,
-                            })
-                          : tr.error}
-                      </span>
                     </div>
                   )}
                 </div>
@@ -790,7 +1527,7 @@ export const ModelsSettingsTab: React.FC = () => {
                 disabled={rolesLocked}
                 value={roles.primary_model}
                 onChange={(v) => setRoles({ ...roles, primary_model: v })}
-                models={modelsByProvider[roles.primary_provider_id] ?? []}
+                models={getCombinedModelsForRole(roles.primary_provider_id)}
                 loading={fetchingProviderId === roles.primary_provider_id}
               />
             </div>
@@ -819,11 +1556,7 @@ export const ModelsSettingsTab: React.FC = () => {
                 disabled={rolesLocked}
                 value={roles.light_model ?? ''}
                 onChange={(v) => setRoles({ ...roles, light_model: v })}
-                models={
-                  roles.light_provider_id
-                    ? modelsByProvider[roles.light_provider_id] ?? []
-                    : []
-                }
+                models={getCombinedModelsForRole(roles.light_provider_id)}
                 loading={Boolean(
                   roles.light_provider_id && fetchingProviderId === roles.light_provider_id
                 )}
@@ -854,11 +1587,7 @@ export const ModelsSettingsTab: React.FC = () => {
                 disabled={rolesLocked}
                 value={roles.embedding_model ?? ''}
                 onChange={(v) => setRoles({ ...roles, embedding_model: v })}
-                models={
-                  roles.embedding_provider_id
-                    ? modelsByProvider[roles.embedding_provider_id] ?? []
-                    : []
-                }
+                models={getCombinedModelsForRole(roles.embedding_provider_id)}
                 loading={Boolean(
                   roles.embedding_provider_id &&
                     fetchingProviderId === roles.embedding_provider_id
@@ -936,7 +1665,312 @@ export const ModelsSettingsTab: React.FC = () => {
         </form>
       </section>
 
-      {/* Dialog: Add / Edit Provider with Auto /models Fetch */}
+      {/* Dialog: Per-Model Detailed Configuration (Context Window, Multimodal Probe, Thinking Effort) */}
+      <Dialog
+        open={Boolean(editingModelTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditingModelTarget(null);
+            setModelProbeResult(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          {editingModelTarget && (
+            <form onSubmit={handleSaveModelConfig} className="space-y-4">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 font-mono text-sm">
+                  <SlidersHorizontal className="h-4 w-4 text-ink-muted" />
+                  <span className="truncate">{editingModelTarget.model.id}</span>
+                </DialogTitle>
+              </DialogHeader>
+
+              <div className="space-y-4 pt-1">
+                {/* Context Window (NO 4096 divisibility restriction — accepts 1000000 etc.) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-ink">
+                      {t('settings.models.maxContextTokens')}
+                    </label>
+                    <div className="flex flex-wrap gap-1">
+                      {CONTEXT_PRESETS.map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() =>
+                            setEditingModelTarget((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    model: {
+                                      ...prev.model,
+                                      capabilities: {
+                                        ...prev.model.capabilities,
+                                        max_context: preset.value,
+                                      },
+                                    },
+                                  }
+                                : prev
+                            )
+                          }
+                          className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                            editingModelTarget.model.capabilities.max_context === preset.value
+                              ? 'border-hairline-strong bg-active text-ink font-medium'
+                              : 'border-hairline bg-panel text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <Input
+                    type="number"
+                    min={1000}
+                    max={10000000}
+                    step={1}
+                    value={editingModelTarget.model.capabilities.max_context}
+                    onChange={(e) => {
+                      const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                      setEditingModelTarget((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              model: {
+                                ...prev.model,
+                                capabilities: { ...prev.model.capabilities, max_context: val },
+                              },
+                            }
+                          : prev
+                      );
+                    }}
+                    className="font-mono"
+                  />
+                  <p className="text-[11px] text-ink-muted">
+                    {t('settings.models.perModelContextHint')}
+                  </p>
+                </div>
+
+                {/* Max Output Tokens + Thinking Effort */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-ink">
+                      {t('settings.models.maxOutputTokens')}
+                    </label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      step={1}
+                      value={editingModelTarget.model.capabilities.max_output_tokens ?? 0}
+                      onChange={(e) => {
+                        const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                        setEditingModelTarget((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                model: {
+                                  ...prev.model,
+                                  capabilities: {
+                                    ...prev.model.capabilities,
+                                    max_output_tokens: val,
+                                  },
+                                },
+                              }
+                            : prev
+                        );
+                      }}
+                      placeholder="0 (Auto)"
+                      className="font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-ink">
+                      {t('settings.models.thinkingEffortLabel')}
+                    </label>
+                    <SimpleSelect
+                      value={editingModelTarget.model.capabilities.thinking_effort || 'auto'}
+                      onValueChange={(v) =>
+                        setEditingModelTarget((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                model: {
+                                  ...prev.model,
+                                  capabilities: {
+                                    ...prev.model.capabilities,
+                                    thinking_effort: v === 'auto' ? '' : (v as ThinkingEffort),
+                                    reasoning:
+                                      v === 'low' || v === 'medium' || v === 'high'
+                                        ? true
+                                        : prev.model.capabilities.reasoning,
+                                  },
+                                },
+                              }
+                            : prev
+                        )
+                      }
+                      options={[
+                        { value: 'auto', label: t('settings.models.thinkingAuto') },
+                        { value: 'off', label: t('settings.models.thinkingOff') },
+                        { value: 'low', label: t('settings.models.thinkingLow') },
+                        { value: 'medium', label: t('settings.models.thinkingMedium') },
+                        { value: 'high', label: t('settings.models.thinkingHigh') },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                {/* Multimodal / Capability Switches + Active Vision Probe */}
+                <div className="rounded-xl border border-hairline bg-panel/50 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-ink">
+                      {t('settings.models.capabilitiesSection')}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={probingInModal}
+                      onClick={() => void handleProbeInModal()}
+                    >
+                      {probingInModal ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Radar className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {probingInModal
+                          ? t('settings.models.probing')
+                          : t('settings.models.probeMultimodalBtn')}
+                      </span>
+                    </Button>
+                  </div>
+
+                  {modelProbeResult && (
+                    <div
+                      className={`rounded-lg border px-3 py-2 text-xs space-y-0.5 ${
+                        modelProbeResult.vision
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      <div className="font-medium">
+                        {modelProbeResult.vision
+                          ? t('settings.models.probeVisionSupported', {
+                              model: modelProbeResult.model_id,
+                              ms: modelProbeResult.latency_ms,
+                            })
+                          : t('settings.models.probeVisionUnsupported', {
+                              model: modelProbeResult.model_id,
+                            })}
+                      </div>
+                      {modelProbeResult.vision_error && (
+                        <div className="font-mono text-[11px] opacity-80 break-all">
+                          {modelProbeResult.vision_error}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-ink-secondary">
+                    <label className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3 py-2 cursor-pointer">
+                      <span>{t('settings.models.capVision')}</span>
+                      <Switch
+                        checked={editingModelTarget.model.capabilities.vision}
+                        onCheckedChange={(checked) =>
+                          setEditingModelTarget((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  model: {
+                                    ...prev.model,
+                                    capabilities: { ...prev.model.capabilities, vision: checked },
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3 py-2 cursor-pointer">
+                      <span>{t('settings.models.capReasoning')}</span>
+                      <Switch
+                        checked={editingModelTarget.model.capabilities.reasoning}
+                        onCheckedChange={(checked) =>
+                          setEditingModelTarget((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  model: {
+                                    ...prev.model,
+                                    capabilities: {
+                                      ...prev.model.capabilities,
+                                      reasoning: checked,
+                                    },
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3 py-2 cursor-pointer">
+                      <span>{t('settings.models.capTools')}</span>
+                      <Switch
+                        checked={editingModelTarget.model.capabilities.tool_calling}
+                        onCheckedChange={(checked) =>
+                          setEditingModelTarget((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  model: {
+                                    ...prev.model,
+                                    capabilities: {
+                                      ...prev.model.capabilities,
+                                      tool_calling: checked,
+                                    },
+                                  },
+                                }
+                              : prev
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Set as default model toggle */}
+                <label className="flex items-center justify-between rounded-lg border border-hairline bg-panel/40 px-3.5 py-2.5 text-xs text-ink-secondary cursor-pointer">
+                  <span>{t('settings.models.setDefaultModel')}</span>
+                  <Switch
+                    checked={editingModelTarget.isDefault}
+                    onCheckedChange={(checked) =>
+                      setEditingModelTarget((prev) => (prev ? { ...prev, isDefault: checked } : prev))
+                    }
+                  />
+                </label>
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setEditingModelTarget(null)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button type="submit" disabled={savingModelConfig}>
+                  <Save className="h-3.5 w-3.5" />
+                  {savingModelConfig ? t('common.saving') : t('common.save')}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Add / Edit Provider with Quick Presets & Auto /models Fetch */}
       <Dialog open={showProviderModal} onOpenChange={setShowProviderModal}>
         <DialogContent className="max-w-lg">
           <form onSubmit={handleSaveProvider} className="space-y-4">
@@ -949,6 +1983,40 @@ export const ModelsSettingsTab: React.FC = () => {
             </DialogHeader>
 
             <div className="space-y-3.5 pt-1">
+              {/* Quick Presets (when adding a new provider) */}
+              {!editingExisting && (
+                <div className="space-y-1.5">
+                  <span className="block text-xs text-ink-muted">
+                    {t('settings.models.quickPresets')}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PROVIDER_PRESETS.map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => {
+                          setDraft((prev) => ({
+                            ...prev,
+                            name: preset.label,
+                            protocol: preset.protocol,
+                            base_url: preset.base_url,
+                          }));
+                          setDraftModels([]);
+                          setDraftFetchError(null);
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+                          draft.base_url === preset.base_url
+                            ? 'border-hairline-strong bg-active text-ink font-medium'
+                            : 'border-hairline bg-panel text-ink-secondary hover:bg-hover hover:text-ink'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="block text-xs text-ink-secondary">
@@ -1075,12 +2143,13 @@ export const ModelsSettingsTab: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="block text-xs text-ink-secondary">
-                    {t('settings.models.maxContextTokens')}
+                    {t('settings.models.fallbackContextTokens')}
                   </label>
                   <Input
                     type="number"
                     min={0}
-                    step={4096}
+                    max={10000000}
+                    step={1}
                     value={draft.capabilities.max_context}
                     onChange={(e) =>
                       setDraft({
@@ -1111,45 +2180,6 @@ export const ModelsSettingsTab: React.FC = () => {
                   fallback: defaultCtxFallback.toLocaleString(),
                 })}
               </p>
-
-              <div className="flex flex-wrap gap-5 pt-1 text-xs text-ink-secondary">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <Switch
-                    checked={draft.capabilities.tool_calling}
-                    onCheckedChange={(checked) =>
-                      setDraft({
-                        ...draft,
-                        capabilities: { ...draft.capabilities, tool_calling: checked },
-                      })
-                    }
-                  />
-                  <span>{t('settings.models.capTools')}</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <Switch
-                    checked={draft.capabilities.reasoning}
-                    onCheckedChange={(checked) =>
-                      setDraft({
-                        ...draft,
-                        capabilities: { ...draft.capabilities, reasoning: checked },
-                      })
-                    }
-                  />
-                  <span>{t('settings.models.capReasoning')}</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <Switch
-                    checked={draft.capabilities.vision}
-                    onCheckedChange={(checked) =>
-                      setDraft({
-                        ...draft,
-                        capabilities: { ...draft.capabilities, vision: checked },
-                      })
-                    }
-                  />
-                  <span>{t('settings.models.capVision')}</span>
-                </label>
-              </div>
             </div>
 
             <DialogFooter>

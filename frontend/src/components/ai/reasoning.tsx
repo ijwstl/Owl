@@ -15,7 +15,7 @@ interface AIReasoningProps {
  * Automatically opens while streaming reasoning tokens and smoothly collapses
  * once the reasoning block completes (while respecting manual user toggles).
  */
-export const AIReasoning: React.FC<AIReasoningProps> = ({
+export const AIReasoning: React.FC<AIReasoningProps> = React.memo(({
   text,
   isStreaming = false,
   defaultOpen = false,
@@ -80,4 +80,6 @@ export const AIReasoning: React.FC<AIReasoningProps> = ({
       </CollapsibleContent>
     </Collapsible>
   );
-};
+});
+
+AIReasoning.displayName = 'AIReasoning';

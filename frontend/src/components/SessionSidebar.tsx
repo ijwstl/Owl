@@ -8,6 +8,7 @@ import {
   Search,
   Pin,
   PinOff,
+  Pencil,
   Trash2,
   EyeOff,
   Settings2,
@@ -55,12 +56,14 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const selectSession = useOwlStore((s) => s.selectSession);
   const createSession = useOwlStore((s) => s.createSession);
+  const renameSession = useOwlStore((s) => s.renameSession);
   const toggleSessionPinned = useOwlStore((s) => s.toggleSessionPinned);
   const deleteSession = useOwlStore((s) => s.deleteSession);
   const refreshWorkspaces = useOwlStore((s) => s.refreshWorkspaces);
   const refreshSessions = useOwlStore((s) => s.refreshSessions);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
   const setRightPanelOpen = useOwlStore((s) => s.setRightPanelOpen);
+  const setPendingSearchJump = useOwlStore((s) => s.setPendingSearchJump);
   const pushToast = useOwlStore((s) => s.pushToast);
   const openModal = useOwlStore((s) => s.openModal);
 
@@ -68,6 +71,31 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const [searchHits, setSearchHits] = useState<SessionSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  // Rename Session Dialog state (from right-click context menu)
+  const [renameTarget, setRenameTarget] = useState<Session | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renaming, setRenaming] = useState(false);
+
+  const openRenameDialog = (sess: Session) => {
+    setRenameTarget(sess);
+    setRenameDraft(sess.title || '');
+  };
+
+  const handleConfirmRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameTarget) return;
+    const nextTitle = renameDraft.trim();
+    if (!nextTitle) return;
+    setRenaming(true);
+    try {
+      await renameSession(renameTarget.id, nextTitle);
+      setRenameTarget(null);
+      setRenameDraft('');
+    } finally {
+      setRenaming(false);
+    }
+  };
 
   // Create Project Dialog state
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
@@ -144,7 +172,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, sessions]);
+  }, [query]);
 
   const sortSessionsPinnedFirst = (a: Session, b: Session): number => {
     const aPin = a.pinned ? 1 : 0;
@@ -444,6 +472,10 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          <ContextMenuItem onClick={() => openRenameDialog(sess)}>
+            <Pencil className="h-4 w-4 text-ink-muted" />
+            <span>{t('sidebar.renameSession')}</span>
+          </ContextMenuItem>
           <ContextMenuItem onClick={() => void toggleSessionPinned(sess.id, !pinned)}>
             {pinned ? (
               <PinOff className="h-4 w-4 text-ink-muted" />
@@ -533,7 +565,14 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                   return (
                     <div
                       key={sess.id}
-                      onClick={() => void selectSession(sess.id)}
+                      onClick={() => {
+                        setPendingSearchJump({
+                          sessionId: sess.id,
+                          eventId: hit.event_id,
+                          query: query.trim(),
+                        });
+                        void selectSession(sess.id);
+                      }}
                       className={`rounded-lg px-2.5 py-2 cursor-pointer transition-colors space-y-1 ${
                         active
                           ? 'bg-active text-ink'
@@ -890,6 +929,51 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
               </Button>
               <Button type="submit" disabled={creatingProject}>
                 {creatingProject ? t('common.creating') : t('common.create')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename Session Dialog */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRenameTarget(null);
+            setRenameDraft('');
+          }
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <form onSubmit={handleConfirmRename} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>{t('sidebar.renameSessionTitle')}</DialogTitle>
+            </DialogHeader>
+            <Input
+              autoFocus
+              required
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              }}
+              placeholder={t('chat.renamePlaceholder')}
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setRenameTarget(null);
+                  setRenameDraft('');
+                }}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" disabled={renaming || !renameDraft.trim()}>
+                {renaming ? t('common.saving') : t('common.save')}
               </Button>
             </DialogFooter>
           </form>

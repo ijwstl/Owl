@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   Terminal,
   FileCode2,
   FolderCog,
+  FolderOpen,
   FolderPlus,
   Blocks,
   Sparkles,
@@ -18,12 +20,16 @@ import {
   BellOff,
   Copy,
   Check,
+  CheckCircle2,
+  XCircle,
+  Ban,
   Trash2,
   Lock,
   Unlock,
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Pencil,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -34,6 +40,7 @@ import { Badge } from './ui/badge';
 import { Switch } from './ui/switch';
 import { Input } from './ui/input';
 import { SimpleSelect } from './ui/select';
+import { TerminalPanel } from './TerminalPanel';
 
 const LAYER_BAR_CLASSES: Record<string, string> = {
   P0: 'bg-zinc-400',
@@ -51,14 +58,17 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const { t } = useTranslation();
   const rightPanelOpen = useOwlStore((s) => s.rightPanelOpen);
   const rightPanelTab = useOwlStore((s) => s.rightPanelTab);
+  const selectedJobId = useOwlStore((s) => s.selectedJobId);
   const setRightPanelOpen = useOwlStore((s) => s.setRightPanelOpen);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
+  const setSelectedJobId = useOwlStore((s) => s.setSelectedJobId);
 
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const sessions = useOwlStore((s) => s.sessions);
   const workspaces = useOwlStore((s) => s.workspaces);
   const jobsBySession = useOwlStore((s) => s.jobsBySession);
   const jobLogsById = useOwlStore((s) => s.jobLogsById);
+  const terminals = useOwlStore((s) => s.terminals);
   const promptPreview = useOwlStore((s) => s.promptPreview);
   const promptPreviewLoading = useOwlStore((s) => s.promptPreviewLoading);
 
@@ -75,7 +85,6 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
   const [reconnectingMcpId, setReconnectingMcpId] = useState<string | null>(null);
 
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [showRawPrompt, setShowRawPrompt] = useState(false);
@@ -89,8 +98,25 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const [manualPathInput, setManualPathInput] = useState('');
   const [newPathReadonly, setNewPathReadonly] = useState(false);
   const [wsBusy, setWsBusy] = useState(false);
+  const [editingWsMeta, setEditingWsMeta] = useState(false);
+  const [wsNameDraft, setWsNameDraft] = useState('');
+  const [wsDescDraft, setWsDescDraft] = useState('');
 
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  // Draggable vertical split ratio between background jobs list (top) and log output (bottom)
+  const [jobsSplitRatio, setJobsSplitRatio] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem('owl.jobsSplitRatio');
+      const parsed = raw ? parseFloat(raw) : NaN;
+      if (!Number.isNaN(parsed)) return Math.min(0.82, Math.max(0.18, parsed));
+    } catch {
+      // ignore
+    }
+    return 0.42;
+  });
+  const [draggingJobsSplit, setDraggingJobsSplit] = useState(false);
+  const jobsContainerRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLPreElement | null>(null);
+  const stickyLogBottomRef = useRef(true);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -104,6 +130,37 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
         : null,
     [workspaces, activeSession]
   );
+
+  useEffect(() => {
+    setEditingWsMeta(false);
+    setWsNameDraft(activeWorkspace?.name ?? '');
+    setWsDescDraft(activeWorkspace?.description ?? '');
+  }, [activeWorkspace?.id, activeWorkspace?.name, activeWorkspace?.description]);
+
+  const handleSaveWsMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeWorkspace) return;
+    const nextName = wsNameDraft.trim();
+    if (!nextName) return;
+    setWsBusy(true);
+    try {
+      await owlApi.updateWorkspace(activeWorkspace.id, {
+        name: nextName,
+        description: wsDescDraft.trim(),
+      });
+      await refreshWorkspaces();
+      setEditingWsMeta(false);
+      pushToast({ level: 'success', title: t('common.saved') });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('toasts.configFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setWsBusy(false);
+    }
+  };
 
   const sessionJobs = useMemo(
     () => (activeSessionId ? jobsBySession[activeSessionId] ?? [] : []),
@@ -120,23 +177,64 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
 
   useEffect(() => {
     if (sessionJobs.length === 0) {
-      setSelectedJobId(null);
       return;
     }
-    if (!selectedJobId || !sessionJobs.some((j) => j.id === selectedJobId)) {
+    if (!selectedJobId) {
       const first = sessionJobs[0];
       setSelectedJobId(first.id);
       void loadJobLog(first.id);
     }
-  }, [sessionJobs, selectedJobId, loadJobLog]);
+  }, [sessionJobs, selectedJobId, setSelectedJobId, loadJobLog]);
 
   const activeJobLog = selectedJobId ? jobLogsById[selectedJobId] ?? '' : '';
 
   useEffect(() => {
-    if (rightPanelOpen && rightPanelTab === 'jobs' && logEndRef.current) {
-      logEndRef.current.scrollIntoView({ behavior: 'auto' });
+    const el = logContainerRef.current;
+    if (rightPanelOpen && rightPanelTab === 'jobs' && el && stickyLogBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
     }
   }, [activeJobLog, rightPanelOpen, rightPanelTab]);
+
+  const handleJobsSplitPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const container = jobsContainerRef.current;
+    if (!container) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraggingJobsSplit(true);
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+  }, []);
+
+  const handleJobsSplitPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingJobsSplit || !jobsContainerRef.current) return;
+      const rect = jobsContainerRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const next = Math.min(0.82, Math.max(0.18, (e.clientY - rect.top) / rect.height));
+      setJobsSplitRatio(next);
+      try {
+        window.localStorage.setItem('owl.jobsSplitRatio', next.toFixed(3));
+      } catch {
+        // ignore
+      }
+    },
+    [draggingJobsSplit]
+  );
+
+  const handleJobsSplitPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingJobsSplit) return;
+      setDraggingJobsSplit(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    },
+    [draggingJobsSplit]
+  );
 
   const loadCapabilities = useCallback(async () => {
     if (!activeSessionId) {
@@ -183,8 +281,14 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
     {
       id: 'jobs',
       label: t('details.tabJobs'),
-      icon: <Terminal className="h-3.5 w-3.5" />,
+      icon: <Activity className="h-3.5 w-3.5" />,
       badge: sessionJobs.filter((j) => j.status === 'running').length || undefined,
+    },
+    {
+      id: 'terminal',
+      label: t('details.tabTerminal'),
+      icon: <Terminal className="h-3.5 w-3.5" />,
+      badge: terminals.filter((term) => term.status === 'running').length || undefined,
     },
     {
       id: 'prompt',
@@ -269,6 +373,19 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
       });
     } finally {
       setWsBusy(false);
+    }
+  };
+
+  const handleOpenPathFolder = async (pathId: string) => {
+    if (!activeWorkspace) return;
+    try {
+      await owlApi.openWorkspaceFolder(activeWorkspace.id, pathId);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('sidebar.openFolderFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -395,8 +512,11 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
               <p className="text-sm text-ink-secondary">{t('details.noJobs')}</p>
             </div>
           ) : (
-            <div className="flex flex-1 flex-col min-h-0">
-              <div className="max-h-60 overflow-y-auto border-b border-hairline p-2.5 space-y-2">
+            <div ref={jobsContainerRef} className="flex flex-1 flex-col min-h-0">
+              <div
+                style={{ flexBasis: `${Math.round(jobsSplitRatio * 100)}%` }}
+                className="min-h-[84px] shrink-0 overflow-y-auto p-2.5 space-y-2"
+              >
                 {sessionJobs.map((job) => {
                   const selected = job.id === selectedJobId;
                   const running = job.status === 'running';
@@ -408,6 +528,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                       key={job.id}
                       onClick={() => {
                         setSelectedJobId(job.id);
+                        stickyLogBottomRef.current = true;
                         void loadJobLog(job.id);
                       }}
                       className={`rounded-lg border p-3 text-xs cursor-pointer transition-colors ${
@@ -417,23 +538,54 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                       }`}
                     >
                       <div className="flex items-center gap-2">
-                        <span
-                          className={`h-2 w-2 rounded-full shrink-0 ${
-                            running
-                              ? 'bg-ink animate-pulse'
-                              : job.status === 'completed'
-                              ? 'bg-emerald-400'
-                              : job.status === 'failed'
-                              ? 'bg-rose-400'
-                              : 'bg-ink-muted'
-                          }`}
-                        />
+                        {running ? (
+                          <span
+                            className="owl-dot-running h-2 w-2 rounded-full bg-emerald-500 shrink-0"
+                            title={t('details.jobStatusRunning')}
+                          />
+                        ) : job.status === 'completed' ? (
+                          <CheckCircle2
+                            className="h-3.5 w-3.5 text-ink-muted shrink-0"
+                            aria-label={t('details.jobStatusCompleted')}
+                          />
+                        ) : job.status === 'failed' ? (
+                          <XCircle
+                            className="h-3.5 w-3.5 text-rose-400 shrink-0"
+                            aria-label={t('details.jobStatusFailed')}
+                          />
+                        ) : (
+                          <Ban
+                            className="h-3.5 w-3.5 text-ink-muted shrink-0"
+                            aria-label={job.status}
+                          />
+                        )}
                         <span className="font-mono uppercase text-ink-muted">{job.job_type}</span>
+                        <Badge
+                          variant={
+                            running
+                              ? 'success'
+                              : job.status === 'failed'
+                              ? 'destructive'
+                              : 'secondary'
+                          }
+                          className="text-[10px] px-1.5 py-0"
+                        >
+                          {running
+                            ? t('details.jobStatusRunning')
+                            : job.status === 'completed'
+                            ? t('details.jobStatusCompleted')
+                            : job.status === 'failed'
+                            ? t('details.jobStatusFailed')
+                            : t('details.jobStatusStopped')}
+                        </Badge>
                         <span className="font-mono text-ink-muted">
                           {formatDurationMs(elapsedMs)}
                         </span>
                         {job.exit_code !== null && job.exit_code !== undefined && (
-                          <Badge variant={job.exit_code === 0 ? 'success' : 'destructive'}>
+                          <Badge
+                            variant={job.exit_code === 0 ? 'outline' : 'destructive'}
+                            className="text-[10px] px-1.5 py-0 font-mono"
+                          >
                             exit {job.exit_code}
                           </Badge>
                         )}
@@ -447,15 +599,24 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                       <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-hairline/70">
                         <button
                           type="button"
+                          disabled={!running}
+                          title={
+                            running
+                              ? undefined
+                              : t('details.jobNotifyLockedHint')
+                          }
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (!running) return;
                             void setJobNotifyMode(
                               job.id,
                               wakeUp ? 'notify_only' : 'wakeup_agent'
                             );
                           }}
                           className={`inline-flex items-center gap-1 text-xs transition-colors ${
-                            wakeUp
+                            !running
+                              ? 'text-ink-muted/60 cursor-not-allowed opacity-65'
+                              : wakeUp
                               ? 'text-emerald-400 hover:text-emerald-300'
                               : 'text-ink-muted hover:text-ink-secondary'
                           }`}
@@ -491,7 +652,29 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                 })}
               </div>
 
-              <div className="flex flex-1 flex-col min-h-0 bg-rail">
+              {/* Draggable Horizontal Splitter between Jobs List and Log Output */}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label={t('details.resizeJobsSplit')}
+                onPointerDown={handleJobsSplitPointerDown}
+                onPointerMove={handleJobsSplitPointerMove}
+                onPointerUp={handleJobsSplitPointerUp}
+                onPointerCancel={handleJobsSplitPointerUp}
+                className={`group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center border-y border-hairline transition-colors select-none ${
+                  draggingJobsSplit ? 'bg-active' : 'bg-panel hover:bg-hover'
+                }`}
+              >
+                <span
+                  className={`h-0.5 w-10 rounded-full transition-colors ${
+                    draggingJobsSplit
+                      ? 'bg-ink'
+                      : 'bg-ink-muted/40 group-hover:bg-ink-muted'
+                  }`}
+                />
+              </div>
+
+              <div className="flex flex-1 flex-col min-h-[100px] bg-rail">
                 <div className="flex items-center justify-between border-b border-hairline px-3.5 py-1.5 text-xs text-ink-muted">
                   <span className="font-mono truncate">
                     {selectedJobId ? `#${selectedJobId.slice(0, 10)}` : ''}
@@ -506,13 +689,30 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                     </button>
                   )}
                 </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono text-xs leading-relaxed text-ink-secondary whitespace-pre-wrap break-all">
+                <pre
+                  ref={logContainerRef}
+                  onScroll={() => {
+                    const el = logContainerRef.current;
+                    if (!el) return;
+                    stickyLogBottomRef.current =
+                      el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                  }}
+                  className="owl-code-surface flex-1 overflow-auto bg-[#14161a] p-3.5 font-mono text-xs leading-relaxed text-[#e6e8ec] whitespace-pre-wrap break-all select-text cursor-text"
+                >
                   {activeJobLog || '…'}
-                  <div ref={logEndRef} />
                 </pre>
               </div>
             </div>
           )}
+        </div>
+
+        {/* TAB 1.5: Interactive Multi-Tab Terminal */}
+        <div
+          className={
+            rightPanelTab === 'terminal' ? 'flex h-full flex-col overflow-hidden' : 'hidden'
+          }
+        >
+          <TerminalPanel activeWorkspace={activeWorkspace} />
         </div>
 
         {/* TAB 2: Prompt Composition Inspector (No raw P0-P4 jargon) */}
@@ -682,10 +882,81 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
             </div>
           ) : (
             <>
-              <div className="rounded-lg border border-hairline bg-elevated p-3.5 space-y-1">
-                <h4 className="text-sm font-semibold text-ink">{activeWorkspace.name}</h4>
-                {activeWorkspace.description && (
-                  <p className="text-xs text-ink-secondary">{activeWorkspace.description}</p>
+              <div className="rounded-lg border border-hairline bg-elevated p-3.5 space-y-2">
+                {editingWsMeta ? (
+                  <form onSubmit={handleSaveWsMeta} className="space-y-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-ink-muted">
+                        {t('sidebar.projectNameLabel')}
+                      </label>
+                      <Input
+                        autoFocus
+                        required
+                        value={wsNameDraft}
+                        onChange={(e) => setWsNameDraft(e.target.value)}
+                        placeholder={t('sidebar.projectNamePlaceholder')}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-ink-muted">
+                        {t('sidebar.projectDescLabel')}
+                      </label>
+                      <Input
+                        value={wsDescDraft}
+                        onChange={(e) => setWsDescDraft(e.target.value)}
+                        placeholder={t('sidebar.projectDescPlaceholder')}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={wsBusy}
+                        onClick={() => {
+                          setEditingWsMeta(false);
+                          setWsNameDraft(activeWorkspace.name);
+                          setWsDescDraft(activeWorkspace.description ?? '');
+                        }}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={wsBusy || !wsNameDraft.trim()}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        {wsBusy ? t('common.saving') : t('common.save')}
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <h4 className="text-sm font-semibold text-ink truncate">
+                        {activeWorkspace.name}
+                      </h4>
+                      {activeWorkspace.description && (
+                        <p className="text-xs text-ink-secondary">{activeWorkspace.description}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWsNameDraft(activeWorkspace.name);
+                        setWsDescDraft(activeWorkspace.description ?? '');
+                        setEditingWsMeta(true);
+                      }}
+                      title={t('details.editWorkspaceMeta')}
+                      className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors shrink-0"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -717,7 +988,16 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                       </div>
                       <button
                         type="button"
+                        onClick={() => void handleOpenPathFolder(p.id)}
+                        title={t('sidebar.openFolder')}
+                        className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover transition-colors"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleTogglePathReadonly(p.id, !p.readonly)}
+                        title={p.readonly ? t('common.readwrite') : t('common.readonly')}
                         className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover"
                       >
                         {p.readonly ? (
@@ -729,6 +1009,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                       <button
                         type="button"
                         onClick={() => void handleRemovePath(p.id)}
+                        title={t('common.delete')}
                         className="p-1.5 text-ink-muted hover:text-rose-400 rounded hover:bg-hover"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

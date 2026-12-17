@@ -12,7 +12,7 @@ export type AppView =
   | 'analytics'
   | 'plugins'
   | 'settings';
-export type RightPanelTab = 'jobs' | 'prompt' | 'capabilities' | 'workspace';
+export type RightPanelTab = 'jobs' | 'terminal' | 'prompt' | 'capabilities' | 'workspace';
 
 // ---- App & Config ----
 
@@ -31,11 +31,35 @@ export interface AuthConfig {
   issuer_url: string;
 }
 
+export type ThinkingEffort = '' | 'auto' | 'off' | 'low' | 'medium' | 'high';
+
 export interface ModelCapabilities {
   tool_calling: boolean;
   vision: boolean;
   reasoning: boolean;
   max_context: number;
+  max_output_tokens?: number;
+  thinking_effort?: ThinkingEffort | string;
+}
+
+export interface ModelConfig {
+  id: string;
+  name?: string;
+  enabled: boolean;
+  capabilities: ModelCapabilities;
+}
+
+export interface ModelProbeResult {
+  provider_id?: string;
+  model_id: string;
+  vision: boolean;
+  tool_calling: boolean;
+  reasoning: boolean;
+  max_context?: number;
+  latency_ms: number;
+  detected_by: 'active_probe' | 'ollama_show' | 'heuristic' | string;
+  message?: string;
+  vision_error?: string;
 }
 
 export interface ModelProviderConfig {
@@ -47,6 +71,7 @@ export interface ModelProviderConfig {
   extra_headers?: Record<string, string>;
   default_model?: string;
   capabilities: ModelCapabilities;
+  models?: ModelConfig[];
   enabled: boolean;
 }
 
@@ -123,7 +148,7 @@ export interface EffectiveConfig {
 export interface ProviderTestResult {
   ok: boolean;
   latency_ms?: number;
-  models?: { id: string; name?: string }[];
+  models?: RemoteModelMeta[];
   error?: string;
 }
 
@@ -192,6 +217,7 @@ export interface SessionSearchHit {
   session: Session;
   match_type: 'title' | 'content' | string;
   snippet?: string;
+  event_id?: string;
   matched_at: number;
 }
 
@@ -407,6 +433,61 @@ export interface JobLogResponse {
   log_path?: string;
 }
 
+export interface FilePreviewResult {
+  path: string;
+  relative_path?: string;
+  name: string;
+  ext: string;
+  language: string;
+  content: string;
+  total_lines: number;
+  size_bytes: number;
+  truncated?: boolean;
+  is_binary?: boolean;
+  start_line?: number;
+  end_line?: number;
+}
+
+export interface FilePreviewTarget {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+  sessionId?: string;
+  workspaceId?: string;
+}
+
+export type JobPromoteAction = 'promote_now' | 'extend' | 'block_wait';
+
+export interface JobPromotePromptPayload {
+  job_id: string;
+  session_id: string;
+  run_id?: string;
+  command: string;
+  started_at: number;
+  promote_at: number;
+  extend_sec: number;
+  active: boolean;
+}
+
+export interface TerminalSessionMeta {
+  id: string;
+  workspace_id?: string;
+  title: string;
+  cwd: string;
+  shell: string;
+  is_pty?: boolean;
+  status: 'running' | 'exited' | string;
+  exit_code?: number | null;
+  started_at: number;
+  exited_at?: number | null;
+  output?: string;
+}
+
+export interface TerminalOutputPayload {
+  terminal_id: string;
+  chunk: string;
+}
+
 // ---- Tiered Memory & Prompt Composer ----
 
 export interface MemoryFileResponse {
@@ -540,8 +621,11 @@ export type BusEventType =
   | 'session.status_changed'
   | 'session.job_log_chunk'
   | 'session.job_updated'
+  | 'session.job_promote_prompt'
   | 'session.updated'
-  | 'schedule.updated';
+  | 'schedule.updated'
+  | 'terminal.output'
+  | 'terminal.status';
 
 export interface BusEvent {
   type: BusEventType | string;
@@ -581,6 +665,11 @@ export interface ToastItem {
   title: string;
   description?: string;
   source?: string;
+}
+
+export interface NotificationItem extends ToastItem {
+  createdAt: number;
+  read: boolean;
 }
 
 export interface ModalRequest {

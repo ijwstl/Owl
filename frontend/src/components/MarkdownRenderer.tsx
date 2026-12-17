@@ -1,13 +1,201 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy } from 'lucide-react';
+import { FileTypeIcon } from './FileTypeIcon';
+import { useOwlStore } from '../store/useOwlStore';
+
+const KNOWN_FILE_EXTS = new Set([
+  'go',
+  'ts',
+  'tsx',
+  'mts',
+  'cts',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'json',
+  'jsonc',
+  'md',
+  'mdx',
+  'markdown',
+  'sql',
+  'yaml',
+  'yml',
+  'toml',
+  'sh',
+  'bash',
+  'zsh',
+  'ps1',
+  'css',
+  'scss',
+  'less',
+  'html',
+  'htm',
+  'svg',
+  'xml',
+  'py',
+  'rs',
+  'java',
+  'c',
+  'h',
+  'cc',
+  'cpp',
+  'cxx',
+  'hpp',
+  'rb',
+  'php',
+  'ini',
+  'conf',
+  'env',
+  'txt',
+  'mod',
+  'sum',
+]);
+
+const EXACT_FILENAMES = new Set(['makefile', 'gnumakefile', 'dockerfile', 'go.mod', 'go.sum']);
+
+interface ParsedFileRef {
+  path: string;
+  display: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+function parseLineSuffix(raw: string): { clean: string; startLine?: number; endLine?: number } {
+  const hashMatch = /#L(\d+)(?:-L?(\d+))?$/i.exec(raw);
+  if (hashMatch) {
+    return {
+      clean: raw.slice(0, raw.length - hashMatch[0].length),
+      startLine: Number(hashMatch[1]),
+      endLine: hashMatch[2] ? Number(hashMatch[2]) : undefined,
+    };
+  }
+  const colonMatch = /:(\d+)(?:-(\d+))?$/.exec(raw);
+  if (colonMatch && raw.length - colonMatch[0].length > 1) {
+    return {
+      clean: raw.slice(0, raw.length - colonMatch[0].length),
+      startLine: Number(colonMatch[1]),
+      endLine: colonMatch[2] ? Number(colonMatch[2]) : undefined,
+    };
+  }
+  return { clean: raw };
+}
+
+function parseInlineFileRef(token: string): ParsedFileRef | null {
+  const trimmed = token.trim();
+  if (
+    trimmed.length < 3 ||
+    trimmed.length > 260 ||
+    /\s/.test(trimmed) ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('$') ||
+    /[()[\]{}=<>|;,*?"']/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const { clean, startLine, endLine } = parseLineSuffix(trimmed);
+  if (!clean || clean.endsWith('/') || clean.endsWith('\\')) return null;
+
+  const base = clean.split(/[\\/]/).pop() || clean;
+  const lowerBase = base.toLowerCase();
+  if (EXACT_FILENAMES.has(lowerBase)) {
+    return { path: clean, display: trimmed, startLine, endLine };
+  }
+
+  const dot = lowerBase.lastIndexOf('.');
+  if (dot <= 0 || dot === lowerBase.length - 1) return null;
+  const ext = lowerBase.slice(dot + 1);
+  if (!KNOWN_FILE_EXTS.has(ext)) return null;
+
+  // Avoid treating plain runtime/brand words like "node.js" or "vue.js" as workspace files unless they have a path separator
+  if (!clean.includes('/') && !clean.includes('\\')) {
+    if (lowerBase === 'node.js' || lowerBase === 'next.js' || lowerBase === 'vue.js' || lowerBase === 'react.js') {
+      return null;
+    }
+  }
+
+  return { path: clean, display: trimmed, startLine, endLine };
+}
+
+function parseFileLinkTarget(rawHref: string): ParsedFileRef | null {
+  if (!rawHref.startsWith('file://')) return null;
+  const { clean, startLine, endLine } = parseLineSuffix(rawHref);
+  return { path: clean, display: clean, startLine, endLine };
+}
+
+interface InlineFileChipProps {
+  fileRef: ParsedFileRef;
+  label: React.ReactNode;
+}
+
+const InlineFileChip: React.FC<InlineFileChipProps> = React.memo(({ fileRef, label }) => {
+  const openFilePreview = useOwlStore((s) => s.openFilePreview);
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openFilePreview({
+          path: fileRef.path,
+          startLine: fileRef.startLine,
+          endLine: fileRef.endLine,
+        });
+      }}
+      title={fileRef.path}
+      className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-transparent bg-sky-500/[0.08] px-1.5 py-0.5 align-baseline font-mono text-[0.86em] leading-snug text-sky-700 hover:border-sky-500/35 hover:bg-sky-500/[0.15] dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:border-sky-400/35 dark:hover:bg-sky-400/[0.18] transition-colors cursor-pointer"
+    >
+      <FileTypeIcon filename={fileRef.path} className="h-3.5 w-3.5" />
+      <span className="truncate">{label}</span>
+    </button>
+  );
+});
+
+InlineFileChip.displayName = 'InlineFileChip';
+
+function highlightTextFragment(text: string, query: string, keyPrefix: string): React.ReactNode {
+  const q = query.trim();
+  if (!q || !text) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  let idx = lowerText.indexOf(lowerQ);
+  if (idx === -1) return text;
+
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let hit = 0;
+  while (idx !== -1) {
+    if (idx > cursor) {
+      nodes.push(text.slice(cursor, idx));
+    }
+    nodes.push(
+      <mark
+        key={`${keyPrefix}-h-${hit++}`}
+        className="rounded-sm bg-amber-400/35 px-0.5 text-ink dark:bg-amber-400/30 dark:text-amber-100"
+      >
+        {text.slice(idx, idx + q.length)}
+      </mark>
+    );
+    cursor = idx + q.length;
+    idx = lowerText.indexOf(lowerQ, cursor);
+  }
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
+  }
+  return nodes;
+}
 
 interface CodeBlockProps {
   lang: string;
   code: string;
+  highlightQuery?: string;
 }
 
-const CodeBlock: React.FC<CodeBlockProps> = ({ lang, code }) => {
+const CodeBlock: React.FC<CodeBlockProps> = React.memo(({ lang, code, highlightQuery }) => {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
 
@@ -17,6 +205,11 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ lang, code }) => {
       setTimeout(() => setCopied(false), 1600);
     });
   };
+
+  const renderedCode = useMemo(() => {
+    if (!highlightQuery?.trim()) return code;
+    return highlightTextFragment(code, highlightQuery, 'code');
+  }, [code, highlightQuery]);
 
   return (
     <div className="owl-code-surface my-3 overflow-hidden rounded-xl border border-zinc-800/90 bg-[#14161a] text-[#e6e8ec] shadow-sm">
@@ -41,60 +234,95 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ lang, code }) => {
         </button>
       </div>
       <pre className="overflow-x-auto p-3.5 font-mono text-[0.84rem] leading-relaxed text-[#e6e8ec] select-text cursor-text">
-        <code>{code}</code>
+        <code>{renderedCode}</code>
       </pre>
     </div>
   );
-};
+});
 
-function renderInline(text: string): React.ReactNode[] {
-  // Parse inline tokens: `code`, **bold**, *italic*, [label](url)
+CodeBlock.displayName = 'CodeBlock';
+
+function renderInline(text: string, highlightQuery = '', enableFileChips = true): React.ReactNode[] {
+  // Parse inline tokens: `code`, **bold**, *italic*, [label](http(s)://... | file://...)
   const parts: React.ReactNode[] = [];
-  const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
+  const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\((?:https?|file):\/\/[^)]+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
+      const plain = text.slice(lastIndex, match.index);
+      parts.push(
+        highlightQuery ? (
+          <React.Fragment key={key++}>{highlightTextFragment(plain, highlightQuery, `p${key}`)}</React.Fragment>
+        ) : (
+          plain
+        )
+      );
     }
     const token = match[0];
     if (token.startsWith('`') && token.endsWith('`')) {
-      parts.push(
-        <code
-          key={key++}
-          className="rounded-md bg-elevated border border-hairline px-1.5 py-0.5 font-mono text-[0.85em] text-ink"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
+      const inner = token.slice(1, -1);
+      const fileRef = enableFileChips ? parseInlineFileRef(inner) : null;
+      if (fileRef) {
+        parts.push(
+          <InlineFileChip
+            key={key++}
+            fileRef={fileRef}
+            label={highlightQuery ? highlightTextFragment(inner, highlightQuery, `fc${key}`) : inner}
+          />
+        );
+      } else {
+        parts.push(
+          <code
+            key={key++}
+            className="rounded-md bg-elevated border border-hairline px-1.5 py-0.5 font-mono text-[0.85em] text-ink"
+          >
+            {highlightQuery ? highlightTextFragment(inner, highlightQuery, `c${key}`) : inner}
+          </code>
+        );
+      }
     } else if (token.startsWith('**') && token.endsWith('**')) {
+      const inner = token.slice(2, -2);
       parts.push(
         <strong key={key++} className="font-semibold text-ink">
-          {token.slice(2, -2)}
+          {highlightQuery ? highlightTextFragment(inner, highlightQuery, `b${key}`) : inner}
         </strong>
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
+      const inner = token.slice(1, -1);
       parts.push(
         <em key={key++} className="italic text-ink-secondary">
-          {token.slice(1, -1)}
+          {highlightQuery ? highlightTextFragment(inner, highlightQuery, `i${key}`) : inner}
         </em>
       );
     } else if (token.startsWith('[')) {
-      const m = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(token);
+      const m = /^\[([^\]]+)\]\(((?:https?|file):\/\/[^)]+)\)$/.exec(token);
       if (m) {
-        parts.push(
-          <a
-            key={key++}
-            href={m[2]}
-            target="_blank"
-            rel="noreferrer"
-            className="text-accent underline decoration-accent/40 hover:decoration-accent"
-          >
-            {m[1]}
-          </a>
-        );
+        const href = m[2];
+        const fileRef = enableFileChips ? parseFileLinkTarget(href) : null;
+        if (fileRef) {
+          parts.push(
+            <InlineFileChip
+              key={key++}
+              fileRef={fileRef}
+              label={highlightQuery ? highlightTextFragment(m[1], highlightQuery, `fl${key}`) : m[1]}
+            />
+          );
+        } else {
+          parts.push(
+            <a
+              key={key++}
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className="text-accent underline decoration-accent/40 hover:decoration-accent"
+            >
+              {highlightQuery ? highlightTextFragment(m[1], highlightQuery, `a${key}`) : m[1]}
+            </a>
+          );
+        }
       } else {
         parts.push(token);
       }
@@ -103,21 +331,21 @@ function renderInline(text: string): React.ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
+    const tail = text.slice(lastIndex);
+    parts.push(
+      highlightQuery ? (
+        <React.Fragment key={key++}>{highlightTextFragment(tail, highlightQuery, `t${key}`)}</React.Fragment>
+      ) : (
+        tail
+      )
+    );
   }
   return parts;
 }
 
-interface MarkdownRendererProps {
-  content: string;
-  streaming?: boolean;
-}
+const BLOCK_START_REGEX = /^(#{1,6}\s+|---+$|>|\s*[-*•]\s+|\s*\d+\.\s+)/;
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, streaming }) => {
-  if (!content) {
-    return streaming ? <span className="owl-stream-cursor" /> : null;
-  }
-
+function parseMarkdownToNodes(content: string, highlightQuery = ''): React.ReactNode[] {
   // Split by fenced code blocks first so code is preserved verbatim
   const segments: Array<{ type: 'text' | 'code'; lang?: string; body: string }> = [];
   const fenceRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)(?:```|$)/g;
@@ -135,171 +363,203 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, str
     segments.push({ type: 'text', body: content.slice(last) });
   }
 
-  return (
-    <div className="owl-prose space-y-3 text-[0.98rem] leading-[1.72] text-ink break-words cursor-text">
-      {segments.map((seg, idx) => {
-        if (seg.type === 'code') {
-          return <CodeBlock key={idx} lang={seg.lang ?? ''} code={seg.body} />;
+  return segments.map((seg, idx) => {
+    if (seg.type === 'code') {
+      return <CodeBlock key={idx} lang={seg.lang ?? ''} code={seg.body} highlightQuery={highlightQuery} />;
+    }
+
+    const lines = seg.body.split('\n');
+    const blocks: React.ReactNode[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+
+      // Headings (allow empty heading text during streaming e.g. "## " to never loop infinitely)
+      const hMatch = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        const cls =
+          level === 1
+            ? 'text-base font-semibold mt-3 mb-1'
+            : level === 2
+            ? 'text-sm font-semibold mt-2.5 mb-1'
+            : 'text-xs font-semibold uppercase tracking-wide text-ink-secondary mt-2';
+        blocks.push(
+          <div key={i} className={cls}>
+            {renderInline(hMatch[2], highlightQuery)}
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^---+$/.test(line.trim())) {
+        blocks.push(<hr key={i} className="my-2 border-hairline" />);
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (line.startsWith('>')) {
+        const startIdx = i;
+        const quoteLines: string[] = [];
+        while (i < lines.length && lines[i].startsWith('>')) {
+          quoteLines.push(lines[i].replace(/^>\s?/, ''));
+          i++;
         }
+        blocks.push(
+          <blockquote
+            key={startIdx}
+            className="border-l-2 border-accent/50 pl-3 py-0.5 text-ink-secondary italic"
+          >
+            {quoteLines.map((ql, qi) => (
+              <p key={qi}>{renderInline(ql, highlightQuery)}</p>
+            ))}
+          </blockquote>
+        );
+        continue;
+      }
 
-        const lines = seg.body.split('\n');
-        const blocks: React.ReactNode[] = [];
-        let i = 0;
+      // Unordered list
+      if (/^\s*[-*•]\s+/.test(line)) {
+        const startIdx = i;
+        const items: string[] = [];
+        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
+          i++;
+        }
+        blocks.push(
+          <ul key={startIdx} className="list-disc pl-5 space-y-1 text-ink">
+            {items.map((it, ii) => (
+              <li key={ii}>{renderInline(it, highlightQuery)}</li>
+            ))}
+          </ul>
+        );
+        continue;
+      }
 
-        while (i < lines.length) {
-          const line = lines[i];
+      // Ordered list
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const startIdx = i;
+        const items: string[] = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+          i++;
+        }
+        blocks.push(
+          <ol key={startIdx} className="list-decimal pl-5 space-y-1 text-ink">
+            {items.map((it, ii) => (
+              <li key={ii}>{renderInline(it, highlightQuery)}</li>
+            ))}
+          </ol>
+        );
+        continue;
+      }
 
-          if (!line.trim()) {
-            i++;
-            continue;
-          }
-
-          // Headings
-          const hMatch = /^(#{1,4})\s+(.+)$/.exec(line);
-          if (hMatch) {
-            const level = hMatch[1].length;
-            const cls =
-              level === 1
-                ? 'text-base font-semibold mt-3 mb-1'
-                : level === 2
-                ? 'text-sm font-semibold mt-2.5 mb-1'
-                : 'text-xs font-semibold uppercase tracking-wide text-ink-secondary mt-2';
-            blocks.push(
-              <div key={i} className={cls}>
-                {renderInline(hMatch[2])}
-              </div>
-            );
-            i++;
-            continue;
-          }
-
-          // Horizontal rule
-          if (/^---+$/.test(line.trim())) {
-            blocks.push(<hr key={i} className="my-2 border-hairline" />);
-            i++;
-            continue;
-          }
-
-          // Blockquote
-          if (line.startsWith('>')) {
-            const quoteLines: string[] = [];
-            while (i < lines.length && lines[i].startsWith('>')) {
-              quoteLines.push(lines[i].replace(/^>\s?/, ''));
-              i++;
-            }
-            blocks.push(
-              <blockquote
-                key={i}
-                className="border-l-2 border-accent/50 pl-3 py-0.5 text-ink-secondary italic"
-              >
-                {quoteLines.map((ql, qi) => (
-                  <p key={qi}>{renderInline(ql)}</p>
-                ))}
-              </blockquote>
-            );
-            continue;
-          }
-
-          // Unordered list
-          if (/^\s*[-*•]\s+/.test(line)) {
-            const items: string[] = [];
-            while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-              items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
-              i++;
-            }
-            blocks.push(
-              <ul key={i} className="list-disc pl-5 space-y-1 text-ink">
-                {items.map((it, ii) => (
-                  <li key={ii}>{renderInline(it)}</li>
-                ))}
-              </ul>
-            );
-            continue;
-          }
-
-          // Ordered list
-          if (/^\s*\d+\.\s+/.test(line)) {
-            const items: string[] = [];
-            while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-              items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
-              i++;
-            }
-            blocks.push(
-              <ol key={i} className="list-decimal pl-5 space-y-1 text-ink">
-                {items.map((it, ii) => (
-                  <li key={ii}>{renderInline(it)}</li>
-                ))}
-              </ol>
-            );
-            continue;
-          }
-
-          // Simple Markdown table
-          if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
-            const headerCells = line
+      // Simple Markdown table
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
+        const startIdx = i;
+        const headerCells = line
+          .split('|')
+          .map((c) => c.trim())
+          .filter(Boolean);
+        i += 2;
+        const rows: string[][] = [];
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          rows.push(
+            lines[i]
               .split('|')
               .map((c) => c.trim())
-              .filter(Boolean);
-            i += 2;
-            const rows: string[][] = [];
-            while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-              rows.push(
-                lines[i]
-                  .split('|')
-                  .map((c) => c.trim())
-                  .filter(Boolean)
-              );
-              i++;
-            }
-            blocks.push(
-              <div key={i} className="overflow-x-auto my-2 rounded-lg border border-hairline">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-panel border-b border-hairline">
-                      {headerCells.map((hc, hi) => (
-                        <th key={hi} className="px-2.5 py-1.5 font-medium text-ink-secondary">
-                          {renderInline(hc)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((r, ri) => (
-                      <tr key={ri} className="border-b border-hairline last:border-0">
-                        {r.map((cell, ci) => (
-                          <td key={ci} className="px-2.5 py-1.5 text-ink">
-                            {renderInline(cell)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-            continue;
-          }
-
-          // Paragraph
-          const paraLines: string[] = [];
-          while (
-            i < lines.length &&
-            lines[i].trim() !== '' &&
-            !/^(#{1,4}\s+|---+$|>|\s*[-*•]\s+|\s*\d+\.\s+)/.test(lines[i])
-          ) {
-            paraLines.push(lines[i]);
-            i++;
-          }
-          blocks.push(
-            <p key={i} className="whitespace-pre-wrap">
-              {renderInline(paraLines.join('\n'))}
-            </p>
+              .filter(Boolean)
           );
+          i++;
         }
+        blocks.push(
+          <div key={startIdx} className="overflow-x-auto my-2 rounded-lg border border-hairline">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-panel border-b border-hairline">
+                  {headerCells.map((hc, hi) => (
+                    <th key={hi} className="px-2.5 py-1.5 font-medium text-ink-secondary">
+                      {renderInline(hc, highlightQuery)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, ri) => (
+                  <tr key={ri} className="border-b border-hairline last:border-0">
+                    {r.map((cell, ci) => (
+                      <td key={ci} className="px-2.5 py-1.5 text-ink">
+                        {renderInline(cell, highlightQuery)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
 
-        return <React.Fragment key={idx}>{blocks}</React.Fragment>;
-      })}
-      {streaming && <span className="owl-stream-cursor" />}
-    </div>
-  );
-};
+      // Paragraph (with guaranteed forward progress guard so streaming partial tokens can never hang)
+      const startIdx = i;
+      const paraLines: string[] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== '' &&
+        !BLOCK_START_REGEX.test(lines[i])
+      ) {
+        paraLines.push(lines[i]);
+        i++;
+      }
+      if (paraLines.length === 0) {
+        paraLines.push(lines[i]);
+        i++;
+      }
+      blocks.push(
+        <p key={startIdx} className="whitespace-pre-wrap">
+          {renderInline(paraLines.join('\n'), highlightQuery)}
+        </p>
+      );
+    }
+
+    return <React.Fragment key={idx}>{blocks}</React.Fragment>;
+  });
+}
+
+interface MarkdownRendererProps {
+  content: string;
+  streaming?: boolean;
+  highlightQuery?: string;
+}
+
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
+  ({ content, streaming, highlightQuery = '' }) => {
+    const rendered = useMemo(() => {
+      if (!content) return null;
+      return parseMarkdownToNodes(content, highlightQuery);
+    }, [content, highlightQuery]);
+
+    if (!content) {
+      return streaming ? <span className="owl-stream-cursor" /> : null;
+    }
+
+    return (
+      <div className="owl-prose space-y-3 text-[0.98rem] leading-[1.72] text-ink break-words cursor-text">
+        {rendered}
+        {streaming && <span className="owl-stream-cursor" />}
+      </div>
+    );
+  }
+);
+
+MarkdownRenderer.displayName = 'MarkdownRenderer';

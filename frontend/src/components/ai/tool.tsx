@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Loader2,
   Terminal,
   Wrench,
@@ -10,13 +12,57 @@ import {
 } from 'lucide-react';
 import type { ToolCallPayload, ToolResultPayload } from '../../types/owl';
 import { formatTime, stringifyPretty } from '../../utils/format';
+import { useOwlStore } from '../../store/useOwlStore';
+import { FileTypeIcon } from '../FileTypeIcon';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
+
+const OUTPUT_PREVIEW_MAX_CHARS = 6000;
+const OUTPUT_PREVIEW_MAX_LINES = 120;
+const OUTPUT_PREVIEW_HEAD_LINES = 60;
+const OUTPUT_PREVIEW_TAIL_LINES = 40;
+const INPUT_PREVIEW_MAX_CHARS = 4000;
+
+function formatByteLen(text: string): string {
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function buildCompactPreview(
+  text: string,
+  maxChars: number,
+  maxLines: number
+): { text: string; truncated: boolean; totalLines: number } {
+  if (!text) return { text: '', truncated: false, totalLines: 0 };
+  const lines = text.split('\n');
+  const totalLines = lines.length;
+  if (text.length <= maxChars && totalLines <= maxLines) {
+    return { text, truncated: false, totalLines };
+  }
+  if (totalLines > maxLines) {
+    const head = lines.slice(0, OUTPUT_PREVIEW_HEAD_LINES).join('\n');
+    const tail = lines.slice(-OUTPUT_PREVIEW_TAIL_LINES).join('\n');
+    const omittedLines = totalLines - OUTPUT_PREVIEW_HEAD_LINES - OUTPUT_PREVIEW_TAIL_LINES;
+    const combined = `${head}\n\n⋯  [${omittedLines} lines omitted in preview]  ⋯\n\n${tail}`;
+    if (combined.length <= maxChars * 1.5) {
+      return { text: combined, truncated: true, totalLines };
+    }
+  }
+  const half = Math.floor(maxChars / 2);
+  const omittedChars = text.length - maxChars;
+  return {
+    text: `${text.slice(0, half)}\n\n⋯  [${omittedChars.toLocaleString()} chars omitted in preview]  ⋯\n\n${text.slice(-half)}`,
+    truncated: true,
+    totalLines,
+  };
+}
 
 interface AIToolProps {
   call: ToolCallPayload;
   result?: ToolResultPayload;
   timestamp?: number;
-  onOpenJobs?: () => void;
+  onOpenJobs?: (jobId?: string) => void;
   compact?: boolean;
 }
 
@@ -38,9 +84,9 @@ function summarizeArgs(toolName: string, args: unknown): string {
  * shadcn AI Elements `Tool` primitive:
  * Consolidates a tool invocation (`tool_call`) and its outcome (`tool_result`)
  * into a single collapsible accordion showing live state, brief argument summary,
- * structured JSON parameters, and output body.
+ * structured JSON parameters, and smart head+tail truncated output preview.
  */
-export const AITool: React.FC<AIToolProps> = ({
+export const AITool: React.FC<AIToolProps> = React.memo(({
   call,
   result,
   timestamp,
@@ -49,6 +95,9 @@ export const AITool: React.FC<AIToolProps> = ({
 }) => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [expandFullInput, setExpandFullInput] = useState(false);
+  const [expandFullOutput, setExpandFullOutput] = useState(false);
+  const [copiedOutput, setCopiedOutput] = useState(false);
 
   const state: 'running' | 'completed' | 'error' = !result
     ? 'running'
@@ -61,7 +110,33 @@ export const AITool: React.FC<AIToolProps> = ({
     [call.tool_name, call.arguments]
   );
 
+  // Lazy-format arguments & output previews ONLY when expanded so collapsed cards cost ~0ms
+  const formattedInput = useMemo(() => {
+    if (!open) return null;
+    const full = stringifyPretty(call.arguments);
+    const preview = buildCompactPreview(full, INPUT_PREVIEW_MAX_CHARS, 80);
+    return { full, ...preview };
+  }, [open, call.arguments]);
+
+  const formattedOutput = useMemo(() => {
+    if (!open || !result) return null;
+    const full = result.content || '';
+    const preview = buildCompactPreview(
+      full,
+      OUTPUT_PREVIEW_MAX_CHARS,
+      OUTPUT_PREVIEW_MAX_LINES
+    );
+    const sizeLabel = full ? formatByteLen(full) : '';
+    return { full, sizeLabel, ...preview };
+  }, [open, result]);
+
   const isShell = call.tool_name === 'shell_exec';
+  const isFileTool =
+    call.tool_name === 'fs_read' ||
+    call.tool_name === 'fs_write' ||
+    call.tool_name === 'fs_edit' ||
+    call.tool_name === 'fs_delete';
+  const openFilePreview = useOwlStore((s) => s.openFilePreview);
 
   return (
     <Collapsible
@@ -89,19 +164,41 @@ export const AITool: React.FC<AIToolProps> = ({
               <Wrench className="h-3.5 w-3.5 text-ink-muted shrink-0" />
             )}
             <span className="font-mono font-medium text-ink shrink-0">{call.tool_name}</span>
-            {argPreview && (
-              <span
-                className="font-mono text-ink-muted truncate max-w-[340px]"
-                title={argPreview}
-              >
-                {argPreview}
-              </span>
-            )}
+            {argPreview &&
+              (isFileTool ? (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openFilePreview({ path: argPreview });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openFilePreview({ path: argPreview });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-sky-500/[0.08] px-1.5 py-0.5 font-mono text-sky-700 hover:bg-sky-500/[0.16] dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:bg-sky-400/[0.20] truncate max-w-[340px] transition-colors"
+                  title={argPreview}
+                >
+                  <FileTypeIcon filename={argPreview} className="h-3 w-3" />
+                  <span className="truncate">{argPreview}</span>
+                </span>
+              ) : (
+                <span
+                  className="font-mono text-ink-muted truncate max-w-[340px]"
+                  title={argPreview}
+                >
+                  {argPreview}
+                </span>
+              ))}
             {result?.job_id && onOpenJobs && (
               <span
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenJobs();
+                  onOpenJobs(result.job_id);
                 }}
                 className="rounded-md border border-hairline-strong bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink hover:bg-hover shrink-0"
               >
@@ -144,31 +241,101 @@ export const AITool: React.FC<AIToolProps> = ({
       </CollapsibleTrigger>
 
       <CollapsibleContent>
-        <div className="owl-code-surface border-t border-zinc-800/90 divide-y divide-zinc-800/90 bg-[#14161a] text-[#e6e8ec]">
-          <div className="bg-[#181b21] p-3 space-y-1">
-            <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wide select-none">
-              {t('chat.toolInput')}
-            </div>
-            <pre className="font-mono text-xs text-zinc-200 overflow-x-auto max-h-52 whitespace-pre-wrap select-text cursor-text">
-              {stringifyPretty(call.arguments)}
-            </pre>
-          </div>
-          {result && (
-            <div className="bg-[#14161a] p-3 space-y-1">
-              <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wide select-none">
-                {t('chat.toolOutput')}
+        {open && (
+          <div className="owl-code-surface border-t border-zinc-800/90 divide-y divide-zinc-800/90 bg-[#14161a] text-[#e6e8ec]">
+            {formattedInput && (
+              <div className="bg-[#181b21] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 select-none">
+                  <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wide">
+                    {t('chat.toolInput')}
+                  </span>
+                  {formattedInput.truncated && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandFullInput((v) => !v)}
+                      className="text-[11px] text-sky-400 hover:text-sky-300 transition-colors"
+                    >
+                      {expandFullInput
+                        ? t('chat.toolCollapsePreview')
+                        : t('chat.toolExpandFull', {
+                            lines: formattedInput.totalLines,
+                          })}
+                    </button>
+                  )}
+                </div>
+                <pre className="font-mono text-xs text-zinc-200 overflow-x-auto max-h-52 whitespace-pre-wrap break-words select-text cursor-text">
+                  {expandFullInput ? formattedInput.full : formattedInput.text}
+                </pre>
               </div>
-              <pre
-                className={`font-mono text-xs overflow-x-auto max-h-72 whitespace-pre-wrap select-text cursor-text ${
-                  result.is_error ? 'text-rose-400' : 'text-zinc-200'
-                }`}
-              >
-                {result.content || '—'}
-              </pre>
-            </div>
-          )}
-        </div>
+            )}
+            {result && formattedOutput && (
+              <div className="bg-[#14161a] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 select-none">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wide">
+                      {t('chat.toolOutput')}
+                    </span>
+                    {formattedOutput.sizeLabel && (
+                      <span className="font-mono text-[10px] text-zinc-500">
+                        {formattedOutput.sizeLabel} · {formattedOutput.totalLines}{' '}
+                        {t('filePreview.lines')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    {formattedOutput.truncated && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandFullOutput((v) => !v)}
+                        className="text-[11px] text-sky-400 hover:text-sky-300 transition-colors"
+                      >
+                        {expandFullOutput
+                          ? t('chat.toolCollapsePreview')
+                          : t('chat.toolExpandFull', {
+                              lines: formattedOutput.totalLines,
+                            })}
+                      </button>
+                    )}
+                    {formattedOutput.full && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(formattedOutput.full).then(() => {
+                            setCopiedOutput(true);
+                            window.setTimeout(() => setCopiedOutput(false), 1600);
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors"
+                      >
+                        {copiedOutput ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" />
+                            <span className="text-emerald-400">{t('common.copied')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>{t('common.copy')}</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <pre
+                  className={`font-mono text-xs overflow-x-auto max-h-80 whitespace-pre-wrap break-words select-text cursor-text ${
+                    result.is_error ? 'text-rose-400' : 'text-zinc-200'
+                  }`}
+                >
+                  {(expandFullOutput ? formattedOutput.full : formattedOutput.text) || '—'}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
       </CollapsibleContent>
     </Collapsible>
   );
-};
+});
+
+AITool.displayName = 'AITool';

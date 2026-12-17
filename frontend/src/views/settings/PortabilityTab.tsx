@@ -10,7 +10,7 @@ import {
   AlertTriangle,
   Eye,
 } from 'lucide-react';
-import { downloadTextFile, owlApi } from '../../api/client';
+import { owlApi, saveTextFile } from '../../api/client';
 import { useOwlStore } from '../../store/useOwlStore';
 import type { ImportDiff } from '../../types/owl';
 import { formatErrorMessage } from '../../utils/format';
@@ -53,8 +53,16 @@ export const PortabilityTab: React.FC = () => {
       const filename = includeSecrets
         ? `owl-config-encrypted-${ts}.json`
         : `owl-config-redacted-${ts}.json`;
-      downloadTextFile(filename, content, 'application/json;charset=utf-8');
-      pushToast({ level: 'success', title: t('common.export') });
+      const res = await saveTextFile(filename, content, {
+        title: t('settings.portability.exportTitle'),
+        mimeType: 'application/json;charset=utf-8',
+      });
+      if (res.cancelled || !res.saved) return;
+      pushToast({
+        level: 'success',
+        title: t('common.export'),
+        description: res.path,
+      });
     } catch (err) {
       pushToast({
         level: 'error',

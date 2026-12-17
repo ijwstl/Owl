@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowDown,
@@ -15,6 +15,7 @@ import {
   FilePlus2,
   FileText,
   ChevronDown,
+  ChevronUp,
   Terminal,
   AlertTriangle,
   Info,
@@ -24,19 +25,24 @@ import {
   Gauge,
   Zap,
   Layers,
+  Search,
+  Copy,
+  Check,
+  GitFork,
   X,
 } from 'lucide-react';
-import { downloadTextFile, owlApi } from '../api/client';
+import { owlApi, saveTextFile } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { SlotHost } from '../slots/SlotHost';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { ModelSwitcherPopover } from '../components/ModelSwitcherPopover';
 import { ApprovalModePopover } from '../components/ApprovalModePopover';
+import { ChatNavRail, type ChatNavMarker } from '../components/ChatNavRail';
 import { AIReasoning } from '../components/ai/reasoning';
 import { AITool } from '../components/ai/tool';
 import { AISubagentTrace } from '../components/ai/subagent-trace';
-import { buildTimelineItems } from '../components/ai/turn-events';
+import { buildTimelineItems, type TimelineItem } from '../components/ai/turn-events';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { SimpleSelect } from '../components/ui/select';
@@ -83,28 +89,131 @@ const SLASH_COMMANDS = [
   { cmd: '/help', usage: '/help' },
 ];
 
+function highlightPlainText(text: string, query: string): React.ReactNode {
+  const q = query.trim();
+  if (!q || !text) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  let idx = lowerText.indexOf(lowerQ);
+  if (idx === -1) return text;
+  const out: React.ReactNode[] = [];
+  let cursor = 0;
+  let k = 0;
+  while (idx !== -1) {
+    if (idx > cursor) out.push(text.slice(cursor, idx));
+    out.push(
+      <mark
+        key={`u-${k++}`}
+        className="rounded-sm bg-amber-400/35 px-0.5 text-ink dark:bg-amber-400/30 dark:text-amber-100"
+      >
+        {text.slice(idx, idx + q.length)}
+      </mark>
+    );
+    cursor = idx + q.length;
+    idx = lowerText.indexOf(lowerQ, cursor);
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return out;
+}
+
+function extractTimelineSearchText(item: TimelineItem): string {
+  if (item.kind === 'assistant') {
+    return `${item.payload.reasoning ?? ''}\n${item.payload.content ?? ''}`;
+  }
+  if (item.kind === 'tool') {
+    return `${item.call.tool_name} ${item.result?.content ?? ''}`;
+  }
+  if (item.kind === 'subagent') {
+    return `${item.spawned.role} ${item.spawned.task} ${item.completed?.summary ?? ''} ${item.completed?.error ?? ''}`;
+  }
+  const ev = item.event;
+  if (ev.event_type === 'user_message') {
+    return parseJsonSafe<UserMessagePayload>(ev.payload)?.content ?? '';
+  }
+  if (ev.event_type === 'job_callback') {
+    const p = parseJsonSafe<JobCallbackPayload>(ev.payload);
+    return `${p?.description ?? ''} ${p?.result_summary ?? ''}`;
+  }
+  if (ev.event_type === 'system_notice') {
+    return parseJsonSafe<SystemNoticePayload>(ev.payload)?.message ?? '';
+  }
+  return '';
+}
+
+/**
+ * Isolated streaming reply component so high-frequency token updates NEVER re-render
+ * historical messages or the surrounding ChatWorkspace tree.
+ */
+const LiveStreamingReply: React.FC<{
+  sessionId: string;
+  onContentUpdate: () => void;
+}> = React.memo(({ sessionId, onContentUpdate }) => {
+  const { t } = useTranslation();
+  const streamBuf = useOwlStore((s) => s.streamingBuffers[sessionId]);
+
+  useEffect(() => {
+    if (streamBuf) {
+      onContentUpdate();
+    }
+  }, [streamBuf?.content.length, streamBuf?.reasoning.length, streamBuf, onContentUpdate]);
+
+  if (!streamBuf) return null;
+
+  return (
+    <div className="space-y-2">
+      {streamBuf.reasoning && (
+        <AIReasoning text={streamBuf.reasoning} isStreaming={!streamBuf.content} />
+      )}
+      <MarkdownRenderer content={streamBuf.content} streaming />
+      <div className="flex items-center gap-3 text-xs font-mono text-ink-muted select-none">
+        <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+          <Zap className="h-3.5 w-3.5 animate-pulse" />
+          <span>{t('telemetry.liveGenerating')}</span>
+        </span>
+        {streamBuf.tokensPerSec > 0 && (
+          <span>{t('telemetry.tokPerSec', { rate: streamBuf.tokensPerSec.toFixed(1) })}</span>
+        )}
+        {streamBuf.outputTokens > 0 && (
+          <span>{t('telemetry.outputTokens', { n: formatTokenCount(streamBuf.outputTokens) })}</span>
+        )}
+        {streamBuf.firstTokenMs > 0 && (
+          <span>{t('telemetry.ttft', { ms: formatLatencyMs(streamBuf.firstTokenMs) })}</span>
+        )}
+      </div>
+    </div>
+  );
+});
+
+LiveStreamingReply.displayName = 'LiveStreamingReply';
+
 export const ChatWorkspace: React.FC = () => {
   const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
+  const activeAppView = useOwlStore((s) => s.activeAppView);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const sessions = useOwlStore((s) => s.sessions);
   const workspaces = useOwlStore((s) => s.workspaces);
   const eventsBySession = useOwlStore((s) => s.eventsBySession);
   const sessionStatsById = useOwlStore((s) => s.sessionStatsById);
-  const streamingBuffers = useOwlStore((s) => s.streamingBuffers);
+  const streamRunId = useOwlStore((s) =>
+    s.activeSessionId ? s.streamingBuffers[s.activeSessionId]?.runId : undefined
+  );
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const rightPanelOpen = useOwlStore((s) => s.rightPanelOpen);
+  const pendingSearchJump = useOwlStore((s) => s.pendingSearchJump);
 
   const createSession = useOwlStore((s) => s.createSession);
   const renameSession = useOwlStore((s) => s.renameSession);
   const toggleSessionIncognito = useOwlStore((s) => s.toggleSessionIncognito);
   const upgradeSessionToTask = useOwlStore((s) => s.upgradeSessionToTask);
+  const forkSession = useOwlStore((s) => s.forkSession);
   const sendMessage = useOwlStore((s) => s.sendMessage);
   const cancelSession = useOwlStore((s) => s.cancelSession);
-  const resolveApproval = useOwlStore((s) => s.resolveApproval);
   const openPromptInspector = useOwlStore((s) => s.openPromptInspector);
   const setRightPanelOpen = useOwlStore((s) => s.setRightPanelOpen);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
+  const openJobDetails = useOwlStore((s) => s.openJobDetails);
+  const setPendingSearchJump = useOwlStore((s) => s.setPendingSearchJump);
   const pushToast = useOwlStore((s) => s.pushToast);
 
   const [input, setInput] = useState('');
@@ -116,9 +225,20 @@ export const ChatWorkspace: React.FC = () => {
   const [bindWsId, setBindWsId] = useState('');
   const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [activeNavMarkerId, setActiveNavMarkerId] = useState<string | null>(null);
+  const [focusedEventId, setFocusedEventId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
+
+  // In-conversation search state (Cmd/Ctrl + F)
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchMatchIdx, setChatSearchMatchIdx] = useState(0);
+  const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickyBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
@@ -153,12 +273,53 @@ export const ChatWorkspace: React.FC = () => {
   );
 
   const activeStats = activeSessionId ? sessionStatsById[activeSessionId] : undefined;
-  const streamBuf = activeSessionId ? streamingBuffers[activeSessionId] : undefined;
 
   const timelineItems = useMemo(
-    () => buildTimelineItems(events, streamBuf?.runId),
-    [events, streamBuf?.runId]
+    () => buildTimelineItems(events, streamRunId),
+    [events, streamRunId]
   );
+
+  // In-conversation keyword matches (returns matching TimelineItem IDs)
+  const effectiveSearchQuery = chatSearchOpen ? chatSearchQuery.trim() : '';
+  const matchedItemIds = useMemo(() => {
+    if (!effectiveSearchQuery) return [];
+    const lowerQ = effectiveSearchQuery.toLowerCase();
+    const ids: string[] = [];
+    for (const item of timelineItems) {
+      const txt = extractTimelineSearchText(item);
+      if (txt && txt.toLowerCase().includes(lowerQ)) {
+        ids.push(item.id);
+      }
+    }
+    return ids;
+  }, [timelineItems, effectiveSearchQuery]);
+
+  const matchedItemIdSet = useMemo(() => new Set(matchedItemIds), [matchedItemIds]);
+  const activeSearchMatchId =
+    matchedItemIds.length > 0
+      ? matchedItemIds[Math.min(chatSearchMatchIdx, matchedItemIds.length - 1)]
+      : null;
+
+  // Quick-jump navigation rail markers: strictly user inputs only
+  const navMarkers = useMemo<ChatNavMarker[]>(() => {
+    const out: ChatNavMarker[] = [];
+    let userIdx = 0;
+    for (const item of timelineItems) {
+      if (item.kind !== 'event' || item.event.event_type !== 'user_message') continue;
+      userIdx++;
+      const p = parseJsonSafe<UserMessagePayload>(item.event.payload);
+      const preview = (p?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 90);
+      out.push({
+        id: item.id,
+        index: userIdx,
+        preview,
+        timestamp: item.event.created_at,
+        isSearchMatch: matchedItemIdSet.has(item.id),
+        isActiveSearchMatch: item.id === activeSearchMatchId,
+      });
+    }
+    return out;
+  }, [timelineItems, matchedItemIdSet, activeSearchMatchId]);
 
   const sessionPendingApprovals = useMemo(
     () =>
@@ -192,34 +353,155 @@ export const ChatWorkspace: React.FC = () => {
     setSlashSelectedIdx(0);
   }, [slashMatches.length]);
 
-  const handleScroll = () => {
+  const scheduleStickToBottom = useCallback(() => {
+    if (!stickyBottomRef.current) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollRef.current;
+      if (el && stickyBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  }, []);
+
+  const jumpToEventId = useCallback((eventId: string, pulse = true) => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const escaped = eventId.replace(/"/g, '\\"');
+    const node = container.querySelector<HTMLElement>(`[data-event-id="${escaped}"]`);
+    if (!node) return;
+    stickyBottomRef.current = false;
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setActiveNavMarkerId(eventId);
+    if (pulse) {
+      setFocusedEventId(eventId);
+      window.setTimeout(() => {
+        setFocusedEventId((cur) => (cur === eventId ? null : cur));
+      }, 1600);
+    }
+  }, []);
+
+  const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    const distanceFromBottom = maxScroll - el.scrollTop;
     stickyBottomRef.current = distanceFromBottom < 90;
     setShowScrollBottom(distanceFromBottom > 180);
-  };
 
-  const scrollToBottom = () => {
+    // Highlight the user prompt closest to the top third of the scroll viewport
+    const userNodes = el.querySelectorAll<HTMLElement>('[data-user-event-id]');
+    if (userNodes.length > 0) {
+      const containerTop = el.getBoundingClientRect().top;
+      const anchorY = containerTop + el.clientHeight * 0.35;
+      let chosen: string | null = userNodes[0].dataset.userEventId ?? null;
+      for (const node of userNodes) {
+        if (node.getBoundingClientRect().top <= anchorY) {
+          chosen = node.dataset.userEventId ?? chosen;
+        } else {
+          break;
+        }
+      }
+      setActiveNavMarkerId((prev) => (prev === chosen ? prev : chosen));
+    }
+  }, []);
+
+  const scrollToTop = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickyBottomRef.current = false;
+    el.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     stickyBottomRef.current = true;
     setShowScrollBottom(false);
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  };
+  }, []);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el && stickyBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
+    scheduleStickToBottom();
+  }, [events.length, scheduleStickToBottom]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  // Keyboard shortcut: Cmd/Ctrl + F opens in-conversation search when viewing workbench
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeAppView !== 'workbench') return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setChatSearchOpen(true);
+        window.setTimeout(() => {
+          chatSearchInputRef.current?.focus();
+          chatSearchInputRef.current?.select();
+        }, 10);
+      } else if (e.key === 'Escape' && chatSearchOpen) {
+        setChatSearchOpen(false);
+        setChatSearchQuery('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeAppView, chatSearchOpen]);
+
+  // Reset search match index & jump to first hit when query changes
+  useEffect(() => {
+    setChatSearchMatchIdx(0);
+    if (matchedItemIds.length > 0) {
+      jumpToEventId(matchedItemIds[0], false);
     }
-  }, [events.length, streamBuf?.content, streamBuf?.reasoning, sessionPendingApprovals.length]);
+  }, [effectiveSearchQuery, matchedItemIds, jumpToEventId]);
+
+  // Execute pending cross-session jump triggered by GlobalSearchModal (Cmd/Ctrl+Shift+F)
+  useEffect(() => {
+    if (!pendingSearchJump || !activeSessionId || pendingSearchJump.sessionId !== activeSessionId) {
+      return;
+    }
+    if (events.length === 0 && pendingSearchJump.eventId) return;
+    const targetEventId = pendingSearchJump.eventId;
+    const jumpQuery = pendingSearchJump.query ?? '';
+    setPendingSearchJump(null);
+    if (jumpQuery) {
+      setChatSearchOpen(true);
+      setChatSearchQuery(jumpQuery);
+    }
+    if (targetEventId) {
+      window.setTimeout(() => jumpToEventId(targetEventId, true), 60);
+    }
+  }, [pendingSearchJump, activeSessionId, events.length, setPendingSearchJump, jumpToEventId]);
+
+  const navigateSearchMatch = useCallback(
+    (delta: 1 | -1) => {
+      if (matchedItemIds.length === 0) return;
+      setChatSearchMatchIdx((prev) => {
+        const next = (prev + delta + matchedItemIds.length) % matchedItemIds.length;
+        jumpToEventId(matchedItemIds[next], true);
+        return next;
+      });
+    },
+    [matchedItemIds, jumpToEventId]
+  );
 
   useEffect(() => {
     stickyBottomRef.current = true;
     setShowScrollBottom(false);
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    setActiveNavMarkerId(null);
+    if (!pendingSearchJump || pendingSearchJump.sessionId !== activeSessionId) {
+      setChatSearchOpen(false);
+      setChatSearchQuery('');
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }
     setEditingTitle(false);
     setAttachedPaths([]);
   }, [activeSessionId]);
@@ -307,16 +589,22 @@ export const ChatWorkspace: React.FC = () => {
       const safeName = (activeSession.title || 'owl-session')
         .replace(/[^\w\u4e00-\u9fa5-]+/g, '_')
         .slice(0, 40);
-      downloadTextFile(
+      const res = await saveTextFile(
         `${safeName}_${activeSession.id.slice(0, 8)}.${format}`,
         content,
-        format === 'jsonl'
-          ? 'application/x-ndjson;charset=utf-8'
-          : 'text/markdown;charset=utf-8'
+        {
+          title: t('chat.exportTitle'),
+          mimeType:
+            format === 'jsonl'
+              ? 'application/x-ndjson;charset=utf-8'
+              : 'text/markdown;charset=utf-8',
+        }
       );
+      if (res.cancelled || !res.saved) return;
       pushToast({
         level: 'success',
         title: t('chat.exportSuccess', { format: format.toUpperCase() }),
+        description: res.path,
       });
     } catch (err) {
       pushToast({
@@ -482,6 +770,18 @@ export const ChatWorkspace: React.FC = () => {
 
         {/* Right Header Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              setChatSearchOpen((prev) => !prev);
+              window.setTimeout(() => chatSearchInputRef.current?.focus(), 10);
+            }}
+            title={t('chat.findInChatTooltip')}
+          >
+            <Search className="h-4 w-4" />
+          </Button>
+
           <button
             type="button"
             onClick={() =>
@@ -497,6 +797,15 @@ export const ChatWorkspace: React.FC = () => {
             <EyeOff className="h-3.5 w-3.5" />
             <span className="hidden md:inline">{t('chat.incognito')}</span>
           </button>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setRightPanelTab('terminal')}
+            title={t('details.tabTerminal')}
+          >
+            <Terminal className="h-4 w-4" />
+          </Button>
 
           <Button
             variant="ghost"
@@ -564,15 +873,76 @@ export const ChatWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* Scrollable Reading Column with shadcn AI ConversationScrollButton */}
+      {/* Scrollable Reading Column with Quick-Jump Scrollbar Rail & Floating Cmd+F Search */}
       <div className="relative flex-1 min-h-0 flex flex-col">
+        {/* In-Conversation Search Bar (Cmd/Ctrl + F) */}
+        {chatSearchOpen && (
+          <div className="absolute right-10 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-hairline-strong bg-elevated/95 px-2.5 py-1.5 shadow-xl backdrop-blur select-none">
+            <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <input
+              ref={chatSearchInputRef}
+              type="text"
+              value={chatSearchQuery}
+              onChange={(e) => setChatSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  navigateSearchMatch(e.shiftKey ? -1 : 1);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setChatSearchOpen(false);
+                  setChatSearchQuery('');
+                }
+              }}
+              placeholder={t('chat.findInChatPlaceholder')}
+              className="w-44 sm:w-56 bg-transparent text-xs text-ink placeholder:text-ink-muted focus:outline-none"
+            />
+            <span className="font-mono text-[11px] text-ink-muted tabular-nums min-w-[3.2rem] text-center">
+              {effectiveSearchQuery
+                ? matchedItemIds.length > 0
+                  ? `${Math.min(chatSearchMatchIdx + 1, matchedItemIds.length)}/${matchedItemIds.length}`
+                  : '0/0'
+                : ''}
+            </span>
+            <button
+              type="button"
+              disabled={matchedItemIds.length === 0}
+              onClick={() => navigateSearchMatch(-1)}
+              title={t('chat.searchPrev')}
+              className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-30"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={matchedItemIds.length === 0}
+              onClick={() => navigateSearchMatch(1)}
+              title={t('chat.searchNext')}
+              className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-30"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setChatSearchOpen(false);
+                setChatSearchQuery('');
+              }}
+              title={t('common.close')}
+              className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto px-5 py-7"
+          className="flex-1 overflow-y-auto px-5 pr-10 py-7"
         >
           <div className="mx-auto max-w-[820px] space-y-5 owl-chat-column">
-            {timelineItems.length === 0 && !streamBuf && sessionPendingApprovals.length === 0 && (
+            {timelineItems.length === 0 && !streamRunId && sessionPendingApprovals.length === 0 && (
               <div className="py-20 text-center space-y-2.5 select-none">
                 <p className="text-base font-medium text-ink">
                   {activeWorkspace ? activeWorkspace.name : t('chat.modeChat')}
@@ -584,6 +954,12 @@ export const ChatWorkspace: React.FC = () => {
             )}
 
             {timelineItems.map((item) => {
+              const isHighlightedCard =
+                item.id === activeSearchMatchId || item.id === focusedEventId;
+              const highlightRing = isHighlightedCard
+                ? 'rounded-xl ring-1 ring-amber-400/70 bg-amber-500/[0.04] transition-all'
+                : '';
+
               if (item.kind === 'assistant') {
                 const { payload: p, turnTelemetry } = item;
                 const cachePct =
@@ -592,55 +968,115 @@ export const ChatWorkspace: React.FC = () => {
                     : null;
 
                 return (
-                  <div key={item.id} className="space-y-2">
+                  <div
+                    key={item.id}
+                    data-event-id={item.id}
+                    className={`space-y-2 ${highlightRing ? `${highlightRing} p-2 -mx-2` : ''}`}
+                  >
                     <div>
                       {p.reasoning && <AIReasoning text={p.reasoning} />}
-                      {p.content && <MarkdownRenderer content={p.content} />}
+                      {p.content && (
+                        <MarkdownRenderer
+                          content={p.content}
+                          highlightQuery={effectiveSearchQuery}
+                        />
+                      )}
                     </div>
 
-                    {/* Single Aggregated Consumption Footer rendered strictly ONCE at the end of a turn */}
+                    {/* Action Bar (Copy + Fork) + Aggregated Consumption Footer — shown strictly ONCE at the end of a turn */}
                     {turnTelemetry && (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-ink-muted font-mono select-none">
-                        {turnTelemetry.model && <span>{turnTelemetry.model}</span>}
-                        {turnTelemetry.stepCount > 1 && (
-                          <span className="opacity-80">
-                            {t('chat.turnSteps', { count: turnTelemetry.stepCount })}
-                          </span>
-                        )}
-                        {turnTelemetry.promptTokens > 0 && (
-                          <span>
-                            {t('telemetry.inputTokens', {
-                              n: formatTokenCount(turnTelemetry.promptTokens),
-                            })}
-                          </span>
-                        )}
-                        {turnTelemetry.outputTokens > 0 && (
-                          <span>
-                            {t('telemetry.outputTokens', {
-                              n: formatTokenCount(turnTelemetry.outputTokens),
-                            })}
-                          </span>
-                        )}
-                        {cachePct && (
-                          <span className="text-emerald-500 dark:text-emerald-400/90">
-                            {t('telemetry.cacheHitShort', { pct: cachePct.replace('%', '') })}
-                          </span>
-                        )}
-                        {turnTelemetry.tokensPerSec && turnTelemetry.tokensPerSec > 0 ? (
-                          <span>
-                            {t('telemetry.tokPerSec', {
-                              rate: turnTelemetry.tokensPerSec.toFixed(1),
-                            })}
-                          </span>
-                        ) : null}
-                        {turnTelemetry.firstTokenMs && turnTelemetry.firstTokenMs > 0 ? (
-                          <span>
-                            {t('telemetry.ttft', {
-                              ms: formatLatencyMs(turnTelemetry.firstTokenMs),
-                            })}
-                          </span>
-                        ) : null}
-                        <span className="ml-auto">{formatTime(turnTelemetry.createdAt)}</span>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-xs text-ink-muted select-none">
+                        <div className="inline-flex items-center gap-1">
+                          {(turnTelemetry.copyText || p.content) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const textToCopy = turnTelemetry.copyText || p.content || '';
+                                void navigator.clipboard?.writeText(textToCopy).then(() => {
+                                  setCopiedMsgId(item.id);
+                                  window.setTimeout(() => {
+                                    setCopiedMsgId((cur) => (cur === item.id ? null : cur));
+                                  }, 1600);
+                                });
+                              }}
+                              title={t('common.copy')}
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                            >
+                              {copiedMsgId === item.id ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                  <span className="text-emerald-400">{t('common.copied')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" />
+                                  <span>{t('common.copy')}</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={forkingMsgId === item.id}
+                            onClick={async () => {
+                              setForkingMsgId(item.id);
+                              try {
+                                await forkSession(activeSession.id, item.event.id);
+                              } finally {
+                                setForkingMsgId((cur) => (cur === item.id ? null : cur));
+                              }
+                            }}
+                            title={t('chat.forkFromHereTooltip')}
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40 transition-colors"
+                          >
+                            <GitFork className="h-3.5 w-3.5" />
+                            <span>{t('chat.forkBtn')}</span>
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono flex-1 min-w-0">
+                          <span className="text-hairline-strong">·</span>
+                          {turnTelemetry.model && <span>{turnTelemetry.model}</span>}
+                          {turnTelemetry.stepCount > 1 && (
+                            <span className="opacity-80">
+                              {t('chat.turnSteps', { count: turnTelemetry.stepCount })}
+                            </span>
+                          )}
+                          {turnTelemetry.promptTokens > 0 && (
+                            <span>
+                              {t('telemetry.inputTokens', {
+                                n: formatTokenCount(turnTelemetry.promptTokens),
+                              })}
+                            </span>
+                          )}
+                          {turnTelemetry.outputTokens > 0 && (
+                            <span>
+                              {t('telemetry.outputTokens', {
+                                n: formatTokenCount(turnTelemetry.outputTokens),
+                              })}
+                            </span>
+                          )}
+                          {cachePct && (
+                            <span className="text-emerald-500 dark:text-emerald-400/90">
+                              {t('telemetry.cacheHitShort', { pct: cachePct.replace('%', '') })}
+                            </span>
+                          )}
+                          {turnTelemetry.tokensPerSec && turnTelemetry.tokensPerSec > 0 ? (
+                            <span>
+                              {t('telemetry.tokPerSec', {
+                                rate: turnTelemetry.tokensPerSec.toFixed(1),
+                              })}
+                            </span>
+                          ) : null}
+                          {turnTelemetry.firstTokenMs && turnTelemetry.firstTokenMs > 0 ? (
+                            <span>
+                              {t('telemetry.ttft', {
+                                ms: formatLatencyMs(turnTelemetry.firstTokenMs),
+                              })}
+                            </span>
+                          ) : null}
+                          <span className="ml-auto">{formatTime(turnTelemetry.createdAt)}</span>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -649,25 +1085,35 @@ export const ChatWorkspace: React.FC = () => {
 
               if (item.kind === 'tool') {
                 return (
-                  <AITool
-                    key={item.id}
-                    call={item.call}
-                    result={item.result}
-                    timestamp={item.resultEvent?.created_at ?? item.callEvent.created_at}
-                    onOpenJobs={() => setRightPanelTab('jobs')}
-                  />
+                  <div key={item.id} data-event-id={item.id} className={highlightRing}>
+                    <AITool
+                      call={item.call}
+                      result={item.result}
+                      timestamp={item.resultEvent?.created_at ?? item.callEvent.created_at}
+                      onOpenJobs={(jobId) =>
+                        jobId
+                          ? openJobDetails(jobId, activeSession.id)
+                          : setRightPanelTab('jobs')
+                      }
+                    />
+                  </div>
                 );
               }
 
               if (item.kind === 'subagent') {
                 return (
-                  <AISubagentTrace
-                    key={item.id}
-                    spawned={item.spawned}
-                    completed={item.completed}
-                    timestamp={item.spawnEvent.created_at}
-                    onOpenJobs={() => setRightPanelTab('jobs')}
-                  />
+                  <div key={item.id} data-event-id={item.id} className={highlightRing}>
+                    <AISubagentTrace
+                      spawned={item.spawned}
+                      completed={item.completed}
+                      timestamp={item.spawnEvent.created_at}
+                      onOpenJobs={(jobId) =>
+                        jobId
+                          ? openJobDetails(jobId, activeSession.id)
+                          : setRightPanelTab('jobs')
+                      }
+                    />
+                  </div>
                 );
               }
 
@@ -676,9 +1122,20 @@ export const ChatWorkspace: React.FC = () => {
                 case 'user_message': {
                   const p = parseJsonSafe<UserMessagePayload>(ev.payload);
                   return (
-                    <div key={ev.id} className="flex justify-end">
-                      <div className="max-w-[85%] rounded-2xl border border-hairline bg-elevated px-4 py-3 text-[0.98rem] leading-relaxed text-ink whitespace-pre-wrap select-text cursor-text">
-                        {p?.content ?? ''}
+                    <div
+                      key={ev.id}
+                      data-event-id={ev.id}
+                      data-user-event-id={ev.id}
+                      className="flex justify-end"
+                    >
+                      <div
+                        className={`max-w-[85%] rounded-2xl border border-hairline bg-elevated px-4 py-3 text-[0.98rem] leading-relaxed text-ink whitespace-pre-wrap select-text cursor-text ${
+                          isHighlightedCard ? 'ring-1 ring-amber-400/80' : ''
+                        }`}
+                      >
+                        {effectiveSearchQuery
+                          ? highlightPlainText(p?.content ?? '', effectiveSearchQuery)
+                          : p?.content ?? ''}
                       </div>
                     </div>
                   );
@@ -687,8 +1144,15 @@ export const ChatWorkspace: React.FC = () => {
                 case 'approval_requested': {
                   const p = parseJsonSafe<ApprovalEventPayload>(ev.payload);
                   if (!p) return null;
-                  if (sessionPendingApprovals.some((a) => a.id === p.approval_id)) return null;
+                  // Pending approvals are displayed exclusively in the bottom-right popup stack & notification center.
                   const resolved = resolvedApprovalMap.get(p.approval_id);
+                  const effectiveStatus = resolved?.status ?? p.status;
+                  if (
+                    effectiveStatus === 'pending' ||
+                    sessionPendingApprovals.some((a) => a.id === p.approval_id)
+                  ) {
+                    return null;
+                  }
                   const merged: ApprovalRecord = {
                     id: p.approval_id,
                     session_id: p.session_id,
@@ -704,7 +1168,7 @@ export const ChatWorkspace: React.FC = () => {
                     risk_level: p.risk_level,
                     summary: p.summary,
                     args: {},
-                    status: resolved?.status ?? p.status,
+                    status: effectiveStatus,
                     allow_session: resolved?.allow_session ?? p.allow_session,
                     operator_channel: resolved?.operator_channel ?? p.operator_channel,
                     operator_id: resolved?.operator_id ?? p.operator_id,
@@ -738,7 +1202,11 @@ export const ChatWorkspace: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setRightPanelTab('jobs')}
+                          onClick={() =>
+                            p.job_id
+                              ? openJobDetails(p.job_id, activeSession.id)
+                              : setRightPanelTab('jobs')
+                          }
                           className="text-ink-secondary hover:text-ink underline underline-offset-2"
                         >
                           {t('details.viewLog')}
@@ -802,47 +1270,22 @@ export const ChatWorkspace: React.FC = () => {
               }
             })}
 
-            {/* Live Streaming Assistant Reply + Live Speed Telemetry */}
-            {streamBuf && (
-              <div className="space-y-2">
-                {streamBuf.reasoning && (
-                  <AIReasoning text={streamBuf.reasoning} isStreaming={!streamBuf.content} />
-                )}
-                <MarkdownRenderer content={streamBuf.content} streaming />
-                <div className="flex items-center gap-3 text-xs font-mono text-ink-muted select-none">
-                  <span className="inline-flex items-center gap-1.5 text-ink-secondary">
-                    <Zap className="h-3.5 w-3.5 animate-pulse" />
-                    <span>{t('telemetry.liveGenerating')}</span>
-                  </span>
-                  {streamBuf.tokensPerSec > 0 && (
-                    <span>
-                      {t('telemetry.tokPerSec', { rate: streamBuf.tokensPerSec.toFixed(1) })}
-                    </span>
-                  )}
-                  {streamBuf.outputTokens > 0 && (
-                    <span>
-                      {t('telemetry.outputTokens', { n: formatTokenCount(streamBuf.outputTokens) })}
-                    </span>
-                  )}
-                  {streamBuf.firstTokenMs > 0 && (
-                    <span>
-                      {t('telemetry.ttft', { ms: formatLatencyMs(streamBuf.firstTokenMs) })}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Interactive Pending Approvals Tray */}
-            {sessionPendingApprovals.length > 0 && (
-              <div className="space-y-3 pt-2">
-                {sessionPendingApprovals.map((ap) => (
-                  <ApprovalCard key={ap.id} approval={ap} onResolve={resolveApproval} />
-                ))}
-              </div>
-            )}
+            {/* Isolated Live Streaming Assistant Reply + Live Speed Telemetry */}
+            <LiveStreamingReply
+              sessionId={activeSession.id}
+              onContentUpdate={scheduleStickToBottom}
+            />
           </div>
         </div>
+
+        {/* Centered User-Input Quick-Jump Navigation Rail */}
+        <ChatNavRail
+          markers={navMarkers}
+          activeMarkerId={activeNavMarkerId}
+          onJumpToMarker={(id) => jumpToEventId(id, true)}
+          onScrollToTop={scrollToTop}
+          onScrollToBottom={scrollToBottom}
+        />
 
         {/* Floating Scroll-to-Bottom Button (shadcn AI ConversationScrollButton) */}
         {showScrollBottom && (

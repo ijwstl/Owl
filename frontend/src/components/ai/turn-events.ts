@@ -17,6 +17,7 @@ export interface TurnTelemetrySummary {
   firstTokenMs?: number;
   stepCount: number;
   createdAt: number;
+  copyText?: string;
 }
 
 export type TimelineItem =
@@ -123,6 +124,7 @@ export function buildTimelineItems(
   interface RunStatsAcc {
     lastAssistantEventId: string;
     hasLaterNonAssistantWork: boolean;
+    lastNonEmptyContent?: string;
     model?: string;
     promptTokens: number;
     cachedPromptTokens: number;
@@ -143,6 +145,7 @@ export function buildTimelineItems(
       const next: RunStatsAcc = {
         lastAssistantEventId: ev.id,
         hasLaterNonAssistantWork: false,
+        lastNonEmptyContent: p.content?.trim() ? p.content : prev?.lastNonEmptyContent,
         model: p.model || prev?.model,
         // Context/input size reflects the final LLM call of the turn; output tokens sum across all steps
         promptTokens: p.prompt_tokens || prev?.promptTokens || 0,
@@ -202,6 +205,7 @@ export function buildTimelineItems(
                   firstTokenMs: acc.firstTokenMs,
                   stepCount: acc.stepCount,
                   createdAt: acc.createdAt,
+                  copyText: p.content?.trim() ? p.content : acc.lastNonEmptyContent,
                 }
               : undefined,
         });

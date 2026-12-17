@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Cpu,
@@ -22,7 +22,8 @@ export const SettingsView: React.FC = () => {
   const { t } = useTranslation();
   const appInfo = useOwlStore((s) => s.appInfo);
   const config = useOwlStore((s) => s.config);
-  const [activeTab, setActiveTab] = useState<string>('models');
+  const activeTab = useOwlStore((s) => s.settingsTab);
+  const setActiveTab = useOwlStore((s) => s.setSettingsTab);
 
   const pluginSettingPages = useSlotEntries('settings.pages');
   const lockedCount = config?.locked_paths?.length ?? 0;

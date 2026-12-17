@@ -4,12 +4,16 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  Eye,
   Loader2,
   RefreshCw,
   Search,
   Settings2,
+  Sparkles,
 } from 'lucide-react';
 import { useOwlStore } from '../store/useOwlStore';
+import type { ModelCapabilities } from '../types/owl';
+import { formatTokenCount } from '../utils/format';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Input } from './ui/input';
 
@@ -54,7 +58,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   const fetchingProviderModels = useOwlStore((s) => s.fetchingProviderModels);
   const fetchProviderModels = useOwlStore((s) => s.fetchProviderModels);
   const setSessionModel = useOwlStore((s) => s.setSessionModel);
-  const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
+  const openSettingsTab = useOwlStore((s) => s.openSettingsTab);
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -99,23 +103,40 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
     return enabledProviders
       .map((p) => {
         const seen = new Set<string>();
+        const capsByModel = new Map<string, ModelCapabilities>();
         const models: string[] = [];
-        const add = (m?: string) => {
+        const add = (m?: string, caps?: ModelCapabilities) => {
           const clean = (m || '').trim();
-          if (clean && !seen.has(clean)) {
+          if (!clean) return;
+          if (caps && !capsByModel.has(clean)) {
+            capsByModel.set(clean, caps);
+          }
+          if (!seen.has(clean)) {
             seen.add(clean);
             models.push(clean);
           }
         };
 
-        // Ensure configured default / role / active models always appear first or in list
+        // Prioritize explicitly configured per-model entries (respecting enabled flag)
+        const configuredList = p.models ?? [];
+        const disabledIds = new Set<string>();
+        for (const mc of configuredList) {
+          if (mc.enabled === false) {
+            disabledIds.add(mc.id.trim());
+            continue;
+          }
+          add(mc.id, mc.capabilities);
+        }
+
+        // Ensure configured default / role / active models always appear
         add(p.default_model);
         if (roles?.primary_provider_id === p.id) add(roles.primary_model);
         if (roles?.light_provider_id === p.id) add(roles.light_model);
         if (active.providerId === p.id) add(active.modelId);
 
         for (const remote of providerModelsById[p.id] ?? []) {
-          add(remote.id);
+          if (disabledIds.has(remote.id.trim())) continue;
+          add(remote.id, remote.capabilities);
         }
 
         const providerLabel = p.name || p.id;
@@ -129,6 +150,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
           provider: p,
           label: providerLabel,
           models: filteredModels,
+          capsByModel,
           loading: Boolean(fetchingProviderModels[p.id]),
         };
       })
@@ -222,6 +244,8 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                     const isSelected =
                       active.modelId === modelId &&
                       (!active.providerId || active.providerId === group.provider.id);
+                    const caps = group.capsByModel.get(modelId);
+                    const ctx = caps?.max_context || group.provider.capabilities?.max_context || 0;
                     return (
                       <button
                         key={`${group.provider.id}:${modelId}`}
@@ -233,8 +257,13 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                             : 'text-ink-secondary hover:bg-hover hover:text-ink'
                         }`}
                       >
-                        <span className="truncate">{modelId}</span>
-                        {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                        <span className="truncate flex-1">{modelId}</span>
+                        <span className="flex items-center gap-1 shrink-0 text-[10px] text-ink-muted">
+                          {caps?.vision && <Eye className="h-3 w-3" />}
+                          {caps?.reasoning && <Sparkles className="h-3 w-3" />}
+                          {ctx > 0 && <span>{formatTokenCount(ctx)}</span>}
+                          {isSelected && <Check className="h-3.5 w-3.5 text-ink ml-0.5" />}
+                        </span>
                       </button>
                     );
                   })
@@ -250,7 +279,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
             type="button"
             onClick={() => {
               setOpen(false);
-              setActiveAppView('settings');
+              openSettingsTab('models');
             }}
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
           >

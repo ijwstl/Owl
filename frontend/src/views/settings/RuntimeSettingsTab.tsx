@@ -237,7 +237,7 @@ export const RuntimeSettingsTab: React.FC = () => {
             'default_max_context_tokens',
             t('settings.runtime.defaultMaxContext'),
             t('settings.runtime.defaultMaxContextHint'),
-            { min: 4096, max: 2000000, step: 4096 }
+            { min: 1000, max: 10000000, step: 1 }
           )}
           {renderNumberField(
             'context_compact_ratio',
@@ -282,10 +282,15 @@ export const RuntimeSettingsTab: React.FC = () => {
       <section className="rounded-xl border border-hairline bg-elevated p-5 space-y-4">
         <h3 className="text-sm font-semibold text-ink">{t('settings.runtime.shellTitle')}</h3>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {renderNumberField('shell_sync_wait_sec', t('settings.runtime.shellSyncWait'), undefined, {
-            min: 1,
-            max: 300,
-          })}
+          {renderNumberField(
+            'shell_sync_wait_sec',
+            t('settings.runtime.shellSyncWait'),
+            t('settings.runtime.shellSyncWaitHint'),
+            {
+              min: 3,
+              max: 600,
+            }
+          )}
           {renderNumberField(
             'shell_max_timeout_sec',
             t('settings.runtime.shellMaxTimeout'),
