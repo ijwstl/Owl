@@ -84,6 +84,7 @@ func buildAPIEngine(_ *Kernel, svc *Services) *gin.Engine {
 	registerScheduleRoutes(v1, svc)
 	registerAnalyticsRoutes(v1, svc)
 	registerTerminalRoutes(v1, svc)
+	registerPluginRoutes(v1, svc)
 
 	engine.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
@@ -132,6 +133,13 @@ func servePluginAsset(k *Kernel, w http.ResponseWriter, r *http.Request) {
 	if !isSafePluginID(pluginID) {
 		writeJSONError(w, http.StatusForbidden, "invalid plugin id")
 		return
+	}
+
+	if k != nil && k.Plugins != nil {
+		if rec, err := k.Plugins.Get(pluginID); err == nil && !rec.Enabled {
+			writeJSONError(w, http.StatusForbidden, "plugin is disabled")
+			return
+		}
 	}
 
 	if relPath == "" || strings.HasSuffix(relPath, "/") {

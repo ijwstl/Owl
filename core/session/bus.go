@@ -40,6 +40,15 @@ const (
 
 	// BusEventTerminalStatus carries terminal tab lifecycle changes (running / exited).
 	BusEventTerminalStatus = "terminal.status"
+
+	// BusEventPluginUpdated is published whenever a runtime plugin changes status/config/enabled state.
+	BusEventPluginUpdated = "plugin.updated"
+
+	// BusEventPluginToast is published when an external plugin calls host.ui.toast.
+	BusEventPluginToast = "plugin.toast"
+
+	// BusEventSlotsUpdated is published whenever active plugin UI slot registrations change.
+	BusEventSlotsUpdated = "slots.updated"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

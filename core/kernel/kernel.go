@@ -23,6 +23,7 @@ import (
 	"github.com/owl-agent/owl/core/logging"
 	"github.com/owl-agent/owl/core/mcp"
 	"github.com/owl-agent/owl/core/memory"
+	"github.com/owl-agent/owl/core/plugin"
 	"github.com/owl-agent/owl/core/retrieval"
 	"github.com/owl-agent/owl/core/schedule"
 	"github.com/owl-agent/owl/core/session"
@@ -79,6 +80,7 @@ type Kernel struct {
 	Subagents      *subagent.Orchestrator
 	Gateway        *channel.Gateway
 	Terminals      *terminal.Manager
+	Plugins        *plugin.Manager
 	DataDir        string
 	PluginsDir     string
 	AppVersion     string
@@ -503,7 +505,45 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		}
 	}()
 
-	// 13. Non-blocking startup connection of enabled Global + Workspace MCP servers & scheduled tasks runner.
+	// 13. Non-blocking startup connection of enabled Global + Workspace MCP servers, scheduled tasks, & Unified Plugins.
+	pluginMgr := plugin.NewManager(plugin.Deps{
+		AppCtx:      kernelCtx,
+		DB:          db,
+		PluginsDir:  pluginsDir,
+		DataDir:     dataDir,
+		ToolReg:     toolReg,
+		HookPipe:    hookPipe,
+		AuditSink:   auditSink,
+		LogMgr:      logMgr,
+		HostContext: &kernelPluginHostCtx{k: k},
+	})
+	pluginMgr.SetEventHandlers(
+		func(rec plugin.PluginRecord) {
+			bus.Publish(session.BusEvent{
+				Type:    session.BusEventPluginUpdated,
+				Payload: rec,
+			})
+		},
+		func(slots []plugin.ActiveSlot) {
+			bus.Publish(session.BusEvent{
+				Type:    session.BusEventSlotsUpdated,
+				Payload: slots,
+			})
+		},
+		func(ev plugin.ToastEvent) {
+			bus.Publish(session.BusEvent{
+				Type:    session.BusEventPluginToast,
+				Payload: ev,
+			})
+		},
+	)
+	k.Plugins = pluginMgr
+	if loadErr := pluginMgr.LoadAll(kernelCtx); loadErr != nil {
+		logMgr.ForContext(ctx, "kernel").Warn("plugin manager startup load warning",
+			slog.String("error", loadErr.Error()),
+		)
+	}
+
 	mcpMgr.StartAll(kernelCtx)
 	scheduleMgr.Start(kernelCtx)
 
@@ -558,6 +598,9 @@ func (k *Kernel) Close() error {
 		}
 		if k.Terminals != nil {
 			recordErr(k.Terminals.Close())
+		}
+		if k.Plugins != nil {
+			recordErr(k.Plugins.Close())
 		}
 
 		// 2. Kill all running background jobs cleanly before cancelling kernelCtx so shell
@@ -809,4 +852,50 @@ func peekBrandAppName(raw []byte) string {
 		return strings.TrimSpace(bc.AppName)
 	}
 	return "Owl"
+}
+
+type kernelPluginHostCtx struct {
+	k *Kernel
+}
+
+func (h *kernelPluginHostCtx) ListSessionsSummary(ctx context.Context) ([]map[string]any, error) {
+	if h.k == nil || h.k.Sessions == nil {
+		return []map[string]any{}, nil
+	}
+	list, err := h.k.Sessions.ListSessions(ctx, session.ListSessionsFilter{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, s := range list {
+		out = append(out, map[string]any{
+			"id":           s.ID,
+			"title":        s.Title,
+			"mode":         s.Mode,
+			"status":       s.Status,
+			"workspace_id": s.WorkspaceID,
+			"updated_at":   s.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (h *kernelPluginHostCtx) ListWorkspacesSummary(ctx context.Context) ([]map[string]any, error) {
+	if h.k == nil || h.k.Workspaces == nil {
+		return []map[string]any{}, nil
+	}
+	list, err := h.k.Workspaces.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, w := range list {
+		out = append(out, map[string]any{
+			"id":          w.ID,
+			"name":        w.Name,
+			"description": w.Description,
+			"path_count":  len(w.Paths),
+		})
+	}
+	return out, nil
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/owl-agent/owl/core/config"
 	"github.com/owl-agent/owl/core/logging"
 	"github.com/owl-agent/owl/core/memory"
+	"github.com/owl-agent/owl/core/plugin"
 	"github.com/owl-agent/owl/core/session"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/core/terminal"
@@ -1539,4 +1540,106 @@ func (s *PluginService) ListBuiltinPlugins() []BuiltinPluginInfo {
 		out = append(out, catalog["builtin/channel-desktop"])
 	}
 	return out
+}
+
+func (s *PluginService) ListInstalled() []plugin.PluginRecord {
+	if s.k.Plugins == nil {
+		return []plugin.PluginRecord{}
+	}
+	return s.k.Plugins.List()
+}
+
+func (s *PluginService) GetInstalled(id string) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.Get(id)
+}
+
+func (s *PluginService) ActiveSlots() []plugin.ActiveSlot {
+	if s.k.Plugins == nil {
+		return []plugin.ActiveSlot{}
+	}
+	return s.k.Plugins.ActiveSlots()
+}
+
+func (s *PluginService) ListDemoCatalog() []plugin.DemoCatalogItem {
+	return plugin.ListDemoCatalog()
+}
+
+func (s *PluginService) InstallFromDirectory(ctx context.Context, srcDir string) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.InstallFromDirectory(defaultCtx(ctx), srcDir)
+}
+
+func (s *PluginService) InstallFromZip(ctx context.Context, zipBytes []byte) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.InstallFromZip(defaultCtx(ctx), zipBytes)
+}
+
+func (s *PluginService) InstallDemo(ctx context.Context, demoID string) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.InstallDemo(defaultCtx(ctx), demoID)
+}
+
+func (s *PluginService) Enable(ctx context.Context, id string) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.Enable(defaultCtx(ctx), id)
+}
+
+func (s *PluginService) Disable(ctx context.Context, id string) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.Disable(defaultCtx(ctx), id)
+}
+
+func (s *PluginService) Restart(ctx context.Context, id string) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.Restart(defaultCtx(ctx), id)
+}
+
+func (s *PluginService) Uninstall(ctx context.Context, id string) error {
+	if s.k.Plugins == nil {
+		return errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.Uninstall(defaultCtx(ctx), id)
+}
+
+func (s *PluginService) UpdateConfig(ctx context.Context, id string, cfg map[string]any) (*plugin.PluginRecord, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.UpdateConfig(defaultCtx(ctx), id, cfg)
+}
+
+func (s *PluginService) InvokeCommand(ctx context.Context, id, command string, payload map[string]any) (any, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.InvokeCommand(defaultCtx(ctx), id, command, payload)
+}
+
+func (s *PluginService) HandleAgentSDKCall(ctx context.Context, id, method string, params map[string]any) (any, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.HandleAgentSDKCall(defaultCtx(ctx), id, method, params)
+}
+
+func (s *PluginService) ListKV(ctx context.Context, id string) ([]plugin.KVEntry, error) {
+	if s.k.Plugins == nil {
+		return nil, errors.New("plugin manager not initialized")
+	}
+	return s.k.Plugins.KV().List(defaultCtx(ctx), id)
 }

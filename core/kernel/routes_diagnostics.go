@@ -182,14 +182,4 @@ func registerDiagnosticsAndPluginRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, logs)
 		})
 	}
-
-	plugins := v1.Group("/plugins")
-	{
-		plugins.GET("/slots", func(c *gin.Context) {
-			c.JSON(http.StatusOK, svc.Plugins.ListSlotSpecs())
-		})
-		plugins.GET("/builtins", func(c *gin.Context) {
-			c.JSON(http.StatusOK, svc.Plugins.ListBuiltinPlugins())
-		})
-	}
 }
