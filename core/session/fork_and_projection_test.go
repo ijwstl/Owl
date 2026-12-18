@@ -123,3 +123,82 @@ func TestForkSession_ClonesActiveBranchUpToEvent(t *testing.T) {
 		t.Fatalf("expected HeadEventID=%s, got %s", forkedEvents[1].ID, forked.HeadEventID)
 	}
 }
+
+func TestRewindToBeforeEvent_RestoresStateAndAcceptsNewMessages(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	sess, err := env.store.CreateSession(ctx, session.CreateSessionInput{
+		Mode:  sdk.SessionModeChat,
+		Title: "Rewind Test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	u1, err := env.store.AppendEvent(ctx, sess.ID, "r1", session.DefaultChannelDesktop, sdk.EventUserMessage, session.UserMessagePayload{Content: "first question"})
+	if err != nil {
+		t.Fatalf("append u1: %v", err)
+	}
+	a1, err := env.store.AppendEvent(ctx, sess.ID, "r1", session.DefaultChannelDesktop, sdk.EventAssistantMessage, session.AssistantMessagePayload{Content: "first answer"})
+	if err != nil {
+		t.Fatalf("append a1: %v", err)
+	}
+	u2, err := env.store.AppendEvent(ctx, sess.ID, "r2", session.DefaultChannelDesktop, sdk.EventUserMessage, session.UserMessagePayload{Content: "typo second question"})
+	if err != nil {
+		t.Fatalf("append u2: %v", err)
+	}
+	if _, err := env.store.AppendEvent(ctx, sess.ID, "r2", session.DefaultChannelDesktop, sdk.EventAssistantMessage, session.AssistantMessagePayload{Content: "second answer"}); err != nil {
+		t.Fatalf("append a2: %v", err)
+	}
+
+	// Attempting to recall an assistant_message must fail.
+	if _, err := env.store.RewindToBeforeEvent(ctx, sess.ID, a1.ID); err == nil {
+		t.Fatalf("expected error when recalling non-user_message event")
+	}
+
+	// Rewind to before u2 -> deletes u2 + a2, restores u2 content, resets head_event_id to a1.
+	res, err := env.store.RewindToBeforeEvent(ctx, sess.ID, u2.ID)
+	if err != nil {
+		t.Fatalf("RewindToBeforeEvent(u2): %v", err)
+	}
+	if res.RestoredContent != "typo second question" {
+		t.Fatalf("RestoredContent = %q, want %q", res.RestoredContent, "typo second question")
+	}
+	if res.DeletedCount != 2 {
+		t.Fatalf("DeletedCount = %d, want 2", res.DeletedCount)
+	}
+	if res.Session.HeadEventID != a1.ID {
+		t.Fatalf("HeadEventID = %q, want %q", res.Session.HeadEventID, a1.ID)
+	}
+
+	remaining, err := env.store.ListActiveBranchEvents(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("ListActiveBranchEvents: %v", err)
+	}
+	if len(remaining) != 2 || remaining[0].ID != u1.ID || remaining[1].ID != a1.ID {
+		t.Fatalf("unexpected remaining events after rewind: %+v", remaining)
+	}
+
+	// Appending a replacement message after rewind must succeed with continuous parent_event_id & seq.
+	u2Fixed, err := env.store.AppendEvent(ctx, sess.ID, "r3", session.DefaultChannelDesktop, sdk.EventUserMessage, session.UserMessagePayload{Content: "fixed second question"})
+	if err != nil {
+		t.Fatalf("append replacement u2: %v", err)
+	}
+	if u2Fixed.ParentEventID != a1.ID || u2Fixed.Seq != 3 {
+		t.Fatalf("unexpected replacement event link: seq=%d parent=%s", u2Fixed.Seq, u2Fixed.ParentEventID)
+	}
+
+	// Rewinding to the very first user message empties the session cleanly.
+	resAll, err := env.store.RewindToBeforeEvent(ctx, sess.ID, u1.ID)
+	if err != nil {
+		t.Fatalf("RewindToBeforeEvent(u1): %v", err)
+	}
+	if resAll.RestoredContent != "first question" || resAll.Session.HeadEventID != "" {
+		t.Fatalf("unexpected full rewind result: %+v", resAll)
+	}
+	emptyEvs, err := env.store.ListActiveBranchEvents(ctx, sess.ID)
+	if err != nil || len(emptyEvs) != 0 {
+		t.Fatalf("expected 0 events after full rewind, got len=%d err=%v", len(emptyEvs), err)
+	}
+}

@@ -15,6 +15,7 @@ import {
   FilePlus2,
   FileText,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Terminal,
   AlertTriangle,
@@ -29,6 +30,7 @@ import {
   Copy,
   Check,
   GitFork,
+  Undo2,
   X,
 } from 'lucide-react';
 import { owlApi, saveTextFile } from '../api/client';
@@ -42,9 +44,14 @@ import { ChatNavRail, type ChatNavMarker } from '../components/ChatNavRail';
 import { AIReasoning } from '../components/ai/reasoning';
 import { AITool } from '../components/ai/tool';
 import { AISubagentTrace } from '../components/ai/subagent-trace';
-import { buildTimelineItems, type TimelineItem } from '../components/ai/turn-events';
+import {
+  buildTimelineItems,
+  groupTimelineForRender,
+  type TimelineItem,
+} from '../components/ai/turn-events';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { SimpleSelect } from '../components/ui/select';
 import {
   Dialog,
@@ -207,6 +214,7 @@ export const ChatWorkspace: React.FC = () => {
   const toggleSessionIncognito = useOwlStore((s) => s.toggleSessionIncognito);
   const upgradeSessionToTask = useOwlStore((s) => s.upgradeSessionToTask);
   const forkSession = useOwlStore((s) => s.forkSession);
+  const rewindSession = useOwlStore((s) => s.rewindSession);
   const sendMessage = useOwlStore((s) => s.sendMessage);
   const cancelSession = useOwlStore((s) => s.cancelSession);
   const openPromptInspector = useOwlStore((s) => s.openPromptInspector);
@@ -229,6 +237,9 @@ export const ChatWorkspace: React.FC = () => {
   const [focusedEventId, setFocusedEventId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
+  const [expandedProcessIds, setExpandedProcessIds] = useState<Record<string, boolean>>({});
+  const [recallPopoverEventId, setRecallPopoverEventId] = useState<string | null>(null);
+  const [recallingEventId, setRecallingEventId] = useState<string | null>(null);
 
   // In-conversation search state (Cmd/Ctrl + F)
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
@@ -331,6 +342,17 @@ export const ChatWorkspace: React.FC = () => {
     [pendingApprovals, activeSessionId]
   );
 
+  const isSessionActiveForGrouping =
+    activeSession?.status === 'running' ||
+    activeSession?.status === 'waiting_approval' ||
+    sessionPendingApprovals.length > 0 ||
+    Boolean(streamRunId);
+
+  const renderBlocks = useMemo(
+    () => groupTimelineForRender(timelineItems, { isSessionActive: isSessionActiveForGrouping }),
+    [timelineItems, isSessionActiveForGrouping]
+  );
+
   const resolvedApprovalMap = useMemo(() => {
     const map = new Map<string, ApprovalEventPayload>();
     for (const ev of events) {
@@ -365,22 +387,44 @@ export const ChatWorkspace: React.FC = () => {
     });
   }, []);
 
-  const jumpToEventId = useCallback((eventId: string, pulse = true) => {
-    const container = scrollRef.current;
-    if (!container) return;
-    const escaped = eventId.replace(/"/g, '\\"');
-    const node = container.querySelector<HTMLElement>(`[data-event-id="${escaped}"]`);
-    if (!node) return;
-    stickyBottomRef.current = false;
-    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setActiveNavMarkerId(eventId);
-    if (pulse) {
-      setFocusedEventId(eventId);
-      window.setTimeout(() => {
-        setFocusedEventId((cur) => (cur === eventId ? null : cur));
-      }, 1600);
-    }
-  }, []);
+  const jumpToEventId = useCallback(
+    (eventId: string, pulse = true) => {
+      // Auto-expand any collapsed turn_process containing the target event before scrolling
+      const containingBlock = renderBlocks.find(
+        (b) => b.kind === 'turn_process' && b.items.some((it) => it.id === eventId)
+      );
+      if (containingBlock && containingBlock.kind === 'turn_process') {
+        setExpandedProcessIds((prev) =>
+          prev[containingBlock.id] ? prev : { ...prev, [containingBlock.id]: true }
+        );
+      }
+
+      const scrollNow = () => {
+        const container = scrollRef.current;
+        if (!container) return false;
+        const escaped = eventId.replace(/"/g, '\\"');
+        const node = container.querySelector<HTMLElement>(`[data-event-id="${escaped}"]`);
+        if (!node) return false;
+        stickyBottomRef.current = false;
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setActiveNavMarkerId(eventId);
+        if (pulse) {
+          setFocusedEventId(eventId);
+          window.setTimeout(() => {
+            setFocusedEventId((cur) => (cur === eventId ? null : cur));
+          }, 1600);
+        }
+        return true;
+      };
+
+      if (!scrollNow()) {
+        window.requestAnimationFrame(() => {
+          scrollNow();
+        });
+      }
+    },
+    [renderBlocks]
+  );
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -504,7 +548,32 @@ export const ChatWorkspace: React.FC = () => {
     }
     setEditingTitle(false);
     setAttachedPaths([]);
+    setExpandedProcessIds({});
+    setRecallPopoverEventId(null);
   }, [activeSessionId]);
+
+  const handleConfirmRecall = async (eventId: string) => {
+    if (!activeSession || recallingEventId) return;
+    setRecallingEventId(eventId);
+    try {
+      const restored = await rewindSession(activeSession.id, eventId);
+      setRecallPopoverEventId(null);
+      if (restored !== null) {
+        setInput(restored);
+        window.requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (el) {
+            el.style.height = 'auto';
+            el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+            el.focus();
+            el.setSelectionRange(restored.length, restored.length);
+          }
+        });
+      }
+    } finally {
+      setRecallingEventId(null);
+    }
+  };
 
   const appendAttachments = (paths: string[], isDir: boolean) => {
     if (!paths.length) return;
@@ -953,14 +1022,15 @@ export const ChatWorkspace: React.FC = () => {
               </div>
             )}
 
-            {timelineItems.map((item) => {
-              const isHighlightedCard =
-                item.id === activeSearchMatchId || item.id === focusedEventId;
-              const highlightRing = isHighlightedCard
-                ? 'rounded-xl ring-1 ring-amber-400/70 bg-amber-500/[0.04] transition-all'
-                : '';
+            {(() => {
+              const renderTimelineItem = (item: TimelineItem) => {
+                const isHighlightedCard =
+                  item.id === activeSearchMatchId || item.id === focusedEventId;
+                const highlightRing = isHighlightedCard
+                  ? 'rounded-xl ring-1 ring-amber-400/70 bg-amber-500/[0.04] transition-all'
+                  : '';
 
-              if (item.kind === 'assistant') {
+                if (item.kind === 'assistant') {
                 const { payload: p, turnTelemetry } = item;
                 const cachePct =
                   turnTelemetry && turnTelemetry.promptTokens > 0 && turnTelemetry.cachedPromptTokens > 0
@@ -1121,13 +1191,69 @@ export const ChatWorkspace: React.FC = () => {
               switch (ev.event_type) {
                 case 'user_message': {
                   const p = parseJsonSafe<UserMessagePayload>(ev.payload);
+                  const popoverOpen = recallPopoverEventId === ev.id;
+                  const isRecalling = recallingEventId === ev.id;
                   return (
                     <div
                       key={ev.id}
                       data-event-id={ev.id}
                       data-user-event-id={ev.id}
-                      className="flex justify-end"
+                      className="group flex items-center justify-end gap-1.5"
                     >
+                      <Popover
+                        open={popoverOpen}
+                        onOpenChange={(open) => setRecallPopoverEventId(open ? ev.id : null)}
+                      >
+                        <PopoverTrigger asChild>
+                          <button
+                            type="button"
+                            title={t('chat.recallBtn')}
+                            aria-label={t('chat.recallBtn')}
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-all select-none ${
+                              popoverOpen
+                                ? 'opacity-100 border-hairline-strong bg-hover text-ink'
+                                : 'opacity-0 group-hover:opacity-100 focus:opacity-100 border-transparent text-ink-muted hover:border-hairline hover:bg-hover hover:text-ink'
+                            }`}
+                          >
+                            <Undo2 className="h-3.5 w-3.5" />
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          align="end"
+                          side="top"
+                          className="w-64 p-3 space-y-2.5 select-none"
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                            <Undo2 className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                            <span>{t('chat.recallConfirmTitle')}</span>
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-ink-secondary">
+                            {t('chat.recallConfirmDesc')}
+                          </p>
+                          <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setRecallPopoverEventId(null)}
+                              className="h-7 px-2.5 text-xs"
+                            >
+                              {t('common.cancel')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              disabled={isRecalling}
+                              onClick={() => void handleConfirmRecall(ev.id)}
+                              className="h-7 px-2.5 text-xs"
+                            >
+                              {isRecalling ? t('common.loading') : t('chat.recallConfirmAction')}
+                            </Button>
+                          </div>
+                        </PopoverContent>
+                      </Popover>
+
                       <div
                         className={`max-w-[85%] rounded-2xl border border-hairline bg-elevated px-4 py-3 text-[0.98rem] leading-relaxed text-ink whitespace-pre-wrap select-text cursor-text ${
                           isHighlightedCard ? 'ring-1 ring-amber-400/80' : ''
@@ -1268,7 +1394,78 @@ export const ChatWorkspace: React.FC = () => {
                 default:
                   return null;
               }
-            })}
+              };
+
+              return renderBlocks.map((block) => {
+                if (block.kind === 'single') {
+                  return renderTimelineItem(block.item);
+                }
+
+                const hasSearchOrFocusInside = block.items.some(
+                  (it) =>
+                    matchedItemIdSet.has(it.id) ||
+                    it.id === focusedEventId ||
+                    it.id === activeSearchMatchId
+                );
+                const isExpanded =
+                  block.isActive ||
+                  hasSearchOrFocusInside ||
+                  Boolean(expandedProcessIds[block.id]);
+
+                const parts: string[] = [];
+                if (block.summary.toolCount > 0) {
+                  parts.push(t('chat.turnProcessTools', { count: block.summary.toolCount }));
+                }
+                if (block.summary.subagentCount > 0) {
+                  parts.push(
+                    t('chat.turnProcessSubagents', { count: block.summary.subagentCount })
+                  );
+                }
+                if (block.summary.intermediateCount > 0) {
+                  parts.push(
+                    t('chat.turnProcessSteps', { count: block.summary.intermediateCount })
+                  );
+                }
+
+                return (
+                  <div key={block.id} className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedProcessIds((prev) => ({
+                          ...prev,
+                          [block.id]: !isExpanded,
+                        }))
+                      }
+                      className="group inline-flex max-w-full items-center gap-2 rounded-xl border border-hairline bg-panel/55 px-3 py-1.5 text-xs text-ink-secondary hover:border-hairline-strong hover:bg-hover/80 hover:text-ink transition-colors select-none"
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                      )}
+                      <Layers className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                      <span className="font-medium text-ink">{t('chat.turnProcessLabel')}</span>
+                      {parts.length > 0 && (
+                        <span className="text-ink-muted truncate">· {parts.join(' · ')}</span>
+                      )}
+                      {block.summary.hasError && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-rose-400 shrink-0"
+                          title={t('common.error')}
+                        />
+                      )}
+                    </button>
+
+                    {isExpanded && (
+                      <div className="ml-2 border-l border-hairline pl-3.5 space-y-3">
+                        {block.items.map((subItem) => renderTimelineItem(subItem))}
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()}
 
             {/* Isolated Live Streaming Assistant Reply + Live Speed Telemetry */}
             <LiveStreamingReply

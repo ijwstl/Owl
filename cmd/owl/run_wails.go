@@ -114,6 +114,11 @@ func runDesktop(
 		}
 	})
 
+	// Native double-click titlebar zoom/maximize (non-fullscreen).
+	k.SetWindowMaximizeHook(func() {
+		mainWin.ToggleMaximise()
+	})
+
 	// Register Wails v3 native OS directory picker (Finder on macOS / GTK FileChooser on Linux).
 	k.SetDirectoryPicker(func(_ context.Context, title string, multiple bool) ([]string, error) {
 		if title == "" {

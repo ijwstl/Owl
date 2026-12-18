@@ -14,6 +14,7 @@ import {
   Bell,
 } from 'lucide-react';
 import { useOwlStore } from '../store/useOwlStore';
+import { owlApi } from '../api/client';
 import { SlotHost } from '../slots/SlotHost';
 import { ModelSwitcherPopover, resolveSessionProviderAndModel } from './ModelSwitcherPopover';
 import { formatLatencyMs, formatPercent, formatTokenCount } from '../utils/format';
@@ -92,7 +93,14 @@ export const StatusBar: React.FC = () => {
   const isStreaming = Boolean(activeStream);
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-rail px-3.5 text-xs text-ink-secondary select-none">
+    <footer
+      onDoubleClick={(e) => {
+        if (e.target === e.currentTarget) {
+          void owlApi.toggleWindowMaximize();
+        }
+      }}
+      className="flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-rail px-3.5 text-xs text-ink-secondary select-none"
+    >
       {/* Left: Model + Real-time Telemetry + Activity Counters */}
       <div className="flex items-center gap-3 min-w-0 overflow-x-auto">
         {activeSession ? (

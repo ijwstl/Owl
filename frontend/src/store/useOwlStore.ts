@@ -4,6 +4,7 @@ import { owlApi, OwlApiError, saveTextFile } from '../api/client';
 import { slotRegistry } from '../slots/registry';
 import type {
   ActivePluginSlot,
+  ActivePluginTheme,
   AppInfo,
   AppView,
   ApprovalRecord,
@@ -41,6 +42,11 @@ import type {
   Workspace,
 } from '../types/owl';
 import { parseJsonSafe, randomId } from '../utils/format';
+import {
+  applyThemeToDocument,
+  BUILTIN_DARK_THEME_ID,
+  BUILTIN_LIGHT_THEME_ID,
+} from '../utils/themeEngine';
 
 export interface StreamingBuffer {
   runId: string;
@@ -89,6 +95,24 @@ function getInitialTheme(): ThemeMode {
   return 'dark';
 }
 
+function getInitialThemeId(): string {
+  try {
+    const saved = localStorage.getItem('owl:themeId');
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // ignore storage errors
+  }
+  return getInitialTheme() === 'light' ? BUILTIN_LIGHT_THEME_ID : BUILTIN_DARK_THEME_ID;
+}
+
+function getInitialCustomThemeCSS(): string {
+  try {
+    return localStorage.getItem('owl:customThemeCSS') ?? '';
+  } catch {
+    return '';
+  }
+}
+
 function getInitialFontScale(): UIFontScale {
   try {
     const saved = localStorage.getItem('owl:fontScale');
@@ -99,16 +123,22 @@ function getInitialFontScale(): UIFontScale {
   return 'standard';
 }
 
-function applyThemeToDom(theme: ThemeMode): void {
-  if (typeof document !== 'undefined') {
-    document.documentElement.setAttribute('data-theme', theme);
-  }
+function persistThemePreference(themeId: string, base: ThemeMode): void {
   try {
-    localStorage.setItem('owl:theme', theme);
+    localStorage.setItem('owl:themeId', themeId);
+    localStorage.setItem('owl:theme', base);
   } catch {
     // ignore
   }
-  void owlApi.setWindowTheme(theme);
+  void owlApi.setWindowTheme(base);
+}
+
+function persistCustomThemeCSS(css: string): void {
+  try {
+    localStorage.setItem('owl:customThemeCSS', css);
+  } catch {
+    // ignore
+  }
 }
 
 function applyFontScaleToDom(scale: UIFontScale): void {
@@ -163,6 +193,7 @@ export interface OwlState {
   plugins: PluginRecord[];
   pluginDemos: PluginDemoItem[];
   activePluginSlots: ActivePluginSlot[];
+  pluginThemes: ActivePluginTheme[];
   providerModelsById: Record<string, RemoteModelMeta[]>;
   fetchingProviderModels: Record<string, boolean>;
   scheduleRevision: number;
@@ -174,6 +205,8 @@ export interface OwlState {
   rightPanelTab: RightPanelTab;
   selectedJobId: string | null;
   theme: ThemeMode;
+  activeThemeId: string;
+  customThemeCSS: string;
   fontScale: UIFontScale;
   language: UILanguage;
   toasts: ToastItem[];
@@ -222,6 +255,7 @@ export interface OwlState {
   toggleSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
   upgradeSessionToTask: (sessionId: string, workspaceId: string) => Promise<void>;
   forkSession: (sessionId: string, upToEventId?: string) => Promise<Session | null>;
+  rewindSession: (sessionId: string, eventId: string) => Promise<string | null>;
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (sessionId: string, content: string) => Promise<void>;
   cancelSession: (sessionId: string) => Promise<void>;
@@ -265,6 +299,8 @@ export interface OwlState {
   openPromptInspector: () => void;
   toggleTheme: () => void;
   setTheme: (theme: ThemeMode) => void;
+  selectTheme: (themeId: string, persist?: boolean) => void;
+  setCustomThemeCSS: (css: string, persist?: boolean) => void;
   setFontScale: (scale: UIFontScale, persist?: boolean) => void;
   setLanguage: (lang: UILanguage, persist?: boolean) => void;
   toggleLanguage: () => void;
@@ -314,6 +350,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   plugins: [],
   pluginDemos: [],
   activePluginSlots: [],
+  pluginThemes: [],
   providerModelsById: {},
   fetchingProviderModels: {},
   scheduleRevision: 0,
@@ -324,6 +361,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   rightPanelTab: 'jobs',
   selectedJobId: null,
   theme: getInitialTheme(),
+  activeThemeId: getInitialThemeId(),
+  customThemeCSS: getInitialCustomThemeCSS(),
   fontScale: getInitialFontScale(),
   language: getInitialLanguage(),
   toasts: [],
@@ -349,6 +388,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         plugins,
         pluginDemos,
         activePluginSlots,
+        pluginThemes,
       ] = await Promise.all([
         owlApi.getAppInfo(),
         owlApi.getConfig(),
@@ -360,6 +400,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         owlApi.listPlugins().catch(() => [] as PluginRecord[]),
         owlApi.listPluginDemos().catch(() => [] as PluginDemoItem[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
+        owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
       ]);
       slotRegistry.syncRemotePluginSlots(activePluginSlots);
 
@@ -370,17 +411,28 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           ? currentActive
           : sessions[0]?.id) ?? null;
 
-      // Sync persisted runtime UI preferences (language & font scale)
+      // Sync persisted runtime UI preferences (language, font scale, theme & custom CSS)
       const nextLang = config?.runtime?.ui_language
         ? normalizeLanguage(config.runtime.ui_language)
         : get().language;
       const nextScale = config?.runtime?.ui_font_scale
         ? normalizeFontScale(config.runtime.ui_font_scale)
         : get().fontScale;
+      const nextThemeId = config?.runtime?.ui_theme_id?.trim()
+        ? config.runtime.ui_theme_id.trim()
+        : get().activeThemeId;
+      const nextCustomCSS = config?.runtime?.custom_theme_css ?? '';
 
       setAppLanguage(nextLang);
       applyFontScaleToDom(nextScale);
-      void owlApi.setWindowTheme(get().theme);
+      const appliedTheme = applyThemeToDocument({
+        themeId: nextThemeId,
+        fallbackBase: get().theme,
+        pluginThemes,
+        customCSS: nextCustomCSS,
+      });
+      persistThemePreference(appliedTheme.effectiveThemeId, appliedTheme.effectiveBase);
+      persistCustomThemeCSS(nextCustomCSS);
 
       set({
         initializing: false,
@@ -396,9 +448,13 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         plugins,
         pluginDemos,
         activePluginSlots,
+        pluginThemes,
         activeSessionId: nextActive,
         language: nextLang,
         fontScale: nextScale,
+        theme: appliedTheme.effectiveBase,
+        activeThemeId: appliedTheme.effectiveThemeId,
+        customThemeCSS: nextCustomCSS,
       });
 
       if (appInfo?.app_name && typeof document !== 'undefined') {
@@ -524,11 +580,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   refreshPlugins: async () => {
     try {
-      const [plugins, pluginDemos, activePluginSlots, pluginSlots] = await Promise.all([
+      const [plugins, pluginDemos, activePluginSlots, pluginSlots, pluginThemes] = await Promise.all([
         owlApi.listPlugins(),
         owlApi.listPluginDemos().catch(() => [] as PluginDemoItem[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
+        owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
       ]);
       slotRegistry.syncRemotePluginSlots(activePluginSlots);
       set((s) => {
@@ -540,6 +597,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           pluginDemos,
           activePluginSlots,
           pluginSlots,
+          pluginThemes,
           activePluginAppId: stillMounted ? s.activePluginAppId : null,
         };
       });
@@ -896,6 +954,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
               : [...s.plugins, rec];
             return { plugins: next };
           });
+          void owlApi
+            .listPluginThemes()
+            .then((pluginThemes) => set({ pluginThemes }))
+            .catch(() => {});
         } else {
           void get().refreshPlugins();
         }
@@ -915,6 +977,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
               activePluginAppId: stillMounted ? s.activePluginAppId : null,
             };
           });
+          void owlApi
+            .listPluginThemes()
+            .then((pluginThemes) => set({ pluginThemes }))
+            .catch(() => {});
         } else {
           void get().refreshPlugins();
         }
@@ -1242,6 +1308,53 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     }
   },
 
+  rewindSession: async (sessionId, eventId) => {
+    try {
+      const res = await owlApi.rewindSession(sessionId, eventId);
+      pendingStreamDeltas.delete(sessionId);
+      const [events, approvals, jobs, stats] = await Promise.all([
+        owlApi.getSessionEvents(sessionId),
+        owlApi.listApprovals(sessionId),
+        owlApi.listJobs(sessionId),
+        owlApi.getSessionStats(sessionId).catch(() => null),
+      ]);
+      set((s) => {
+        const nextStreams = { ...s.streamingBuffers };
+        delete nextStreams[sessionId];
+        const otherPending = s.pendingApprovals.filter((a) => a.session_id !== sessionId);
+        return {
+          sessions: s.sessions.map((item) =>
+            item.id === sessionId ? { ...item, ...res.session, status: 'idle' } : item
+          ),
+          sessionStatusById: { ...s.sessionStatusById, [sessionId]: 'idle' },
+          eventsBySession: { ...s.eventsBySession, [sessionId]: events },
+          streamingBuffers: nextStreams,
+          pendingApprovals: [
+            ...otherPending,
+            ...approvals.filter((a) => a.status === 'pending'),
+          ],
+          pendingJobPromotions: s.pendingJobPromotions.filter((p) => p.session_id !== sessionId),
+          jobsBySession: { ...s.jobsBySession, [sessionId]: jobs },
+          sessionStatsById: stats
+            ? { ...s.sessionStatsById, [sessionId]: stats }
+            : s.sessionStatsById,
+        };
+      });
+      get().pushToast({
+        level: 'info',
+        title: i18n.t('chat.recallSuccess'),
+      });
+      return res.restored_content ?? '';
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('chat.recallFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
   deleteSession: async (sessionId) => {
     try {
       await owlApi.deleteSession(sessionId);
@@ -1497,13 +1610,44 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   toggleTheme: () => {
     const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
-    applyThemeToDom(next);
-    set({ theme: next });
+    get().selectTheme(next === 'light' ? BUILTIN_LIGHT_THEME_ID : BUILTIN_DARK_THEME_ID, true);
   },
 
   setTheme: (theme) => {
-    applyThemeToDom(theme);
-    set({ theme });
+    get().selectTheme(theme === 'light' ? BUILTIN_LIGHT_THEME_ID : BUILTIN_DARK_THEME_ID, true);
+  },
+
+  selectTheme: (themeId, persist = true) => {
+    const state = get();
+    const applied = applyThemeToDocument({
+      themeId,
+      fallbackBase: state.theme,
+      pluginThemes: state.pluginThemes,
+      customCSS: state.customThemeCSS,
+    });
+    persistThemePreference(applied.effectiveThemeId, applied.effectiveBase);
+    set({ activeThemeId: applied.effectiveThemeId, theme: applied.effectiveBase });
+    if (persist) {
+      void get().patchConfigLive({ runtime: { ui_theme_id: applied.effectiveThemeId } });
+    }
+  },
+
+  setCustomThemeCSS: (css, persist = false) => {
+    const state = get();
+    applyThemeToDocument({
+      themeId: state.activeThemeId,
+      fallbackBase: state.theme,
+      pluginThemes: state.pluginThemes,
+      customCSS: css,
+    });
+    persistCustomThemeCSS(css);
+    set({ customThemeCSS: css });
+    if (persist) {
+      void get().patchConfigLive(
+        { runtime: { custom_theme_css: css } },
+        i18n.t('settings.runtime.themeCssSaved')
+      );
+    }
   },
 
   setFontScale: (scale, persist = true) => {

@@ -573,6 +573,77 @@ func (s *Scheduler) CancelSession(ctx context.Context, sessionID string) error {
 	return firstErr
 }
 
+// RewindSession cancels any active execution / pending approvals / background jobs in sessionID,
+// resets the runner's seen sequence cursor, and transactionally deletes userEventID and every
+// event after it, returning the recalled message text and updated session state.
+func (s *Scheduler) RewindSession(ctx context.Context, sessionID, userEventID string) (*RewindResult, error) {
+	if s.store == nil {
+		return nil, errors.New("session: store is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	userEventID = strings.TrimSpace(userEventID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
+	}
+	if userEventID == "" {
+		return nil, fmt.Errorf("%w: empty event id", sdk.ErrNotFound)
+	}
+
+	// Pre-validate that the target event exists and is a user_message before cancelling active runs.
+	events, err := s.store.ListActiveBranchEvents(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var found *sdk.SessionEvent
+	for i := range events {
+		if events[i].ID == userEventID {
+			found = &events[i]
+			break
+		}
+	}
+	if found == nil {
+		return nil, fmt.Errorf("%w: event %s not found in session %s", sdk.ErrNotFound, userEventID, sessionID)
+	}
+	if found.EventType != sdk.EventUserMessage {
+		return nil, fmt.Errorf("session: only user_message events can be recalled (got %s)", found.EventType)
+	}
+
+	// Stop active turns, approvals, and background jobs so no goroutine appends after the rewind.
+	_ = s.CancelSession(ctx, sessionID)
+
+	if r := s.getRunner(sessionID); r != nil {
+		r.resetLLMSeenSeq()
+	}
+
+	res, err := s.store.RewindToBeforeEvent(ctx, sessionID, userEventID)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.bus != nil {
+		if res.Session != nil {
+			s.bus.Publish(BusEvent{
+				Type:      BusEventSessionUpdated,
+				SessionID: sessionID,
+				Payload:   res.Session,
+			})
+		}
+		s.bus.Publish(BusEvent{
+			Type:      BusEventStatusChanged,
+			SessionID: sessionID,
+			Payload: StatusChangedPayload{
+				SessionID: sessionID,
+				Status:    sdk.SessionStatusIdle,
+			},
+		})
+	}
+
+	return res, nil
+}
+
 func (s *Scheduler) collectSessionSubtree(ctx context.Context, rootID string) ([]string, error) {
 	order := []string{rootID}
 	visited := map[string]struct{}{rootID: {}}

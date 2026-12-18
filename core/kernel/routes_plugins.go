@@ -23,6 +23,10 @@ func registerPluginRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, svc.Plugins.ActiveSlots())
 		})
 
+		plugins.GET("/themes", func(c *gin.Context) {
+			c.JSON(http.StatusOK, svc.Plugins.ActiveThemes())
+		})
+
 		plugins.GET("/builtins", func(c *gin.Context) {
 			c.JSON(http.StatusOK, svc.Plugins.ListBuiltinPlugins())
 		})

@@ -44,16 +44,41 @@ const ANSI_FG_CLASSES: Record<number, string> = {
 
 function sanitizeTerminalText(raw: string): string {
   if (!raw) return '';
-  // 1. Strip OSC sequences (\x1b]...\x07 or \x1b]...\x1b\\) and charset designators
+  // 1. Strip OSC (\x1b]...\x07 or \x1b]...\x1b\\), DCS/APC/PM/SOS (\x1b[PX^_]...\x1b\\),
+  //    all CSI sequences EXCEPT pure SGR color codes (\x1b[0-9;]*m),
+  //    3-byte charset/intermediate ESC sequences (\x1b(B, \x1b)0, \x1b#8),
+  //    and 2-byte ESC sequences (\x1b=, \x1b>, \x1bM, \x1b7, \x1b8, etc. emitted by zsh/zle).
   let s = raw
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/\x1b\([A-Z0-9]/g, '')
-    // Strip CSI sequences EXCEPT SGR ('m')
-    .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, '')
+    .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
+    .replace(/\x1b\[([0-9:;<=>?]*[ -/]*[@-~])/g, (full, body: string) =>
+      /^[0-9;]*m$/.test(body) ? full : ''
+    )
+    .replace(/\x1b[ -/][0-~]/g, '')
+    .replace(/\x1b[@-Z\\-_=>~}|]/g, '')
+    // Remove any remaining lone ESC characters not starting a preserved SGR sequence
+    .replace(/\x1b(?!\[[0-9;]*m)/g, '')
     // Normalize CRLF -> LF
     .replace(/\r\n/g, '\n');
 
-  // 2. Apply carriage-return line overwrites (\r without \n) cleanly
+  // 2. Apply backspace (\x08) cleanly and strip remaining non-printable C0/DEL control bytes (e.g. BEL \x07)
+  if (s.includes('\x08')) {
+    const chars: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '\x08') {
+        if (chars.length > 0 && chars[chars.length - 1] !== '\n') {
+          chars.pop();
+        }
+      } else {
+        chars.push(s[i]);
+      }
+    }
+    s = chars.join('');
+  }
+  // Keep \n (0x0A), \r (0x0D), \t (0x09), and \x1b (0x1B, already restricted to SGR above)
+  s = s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g, '');
+
+  // 3. Apply carriage-return line overwrites (\r without \n) cleanly
   if (s.includes('\r')) {
     s = s
       .split('\n')

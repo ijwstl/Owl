@@ -151,8 +151,10 @@ type RuntimeConfig struct {
 	CustomSystemPrompt string `json:"custom_system_prompt,omitempty"`
 
 	// UI preferences (hot-reloadable)
-	UILanguage  string `json:"ui_language"`   // "zh-CN" | "en-US"
-	UIFontScale string `json:"ui_font_scale"` // "standard" | "large" | "xlarge"
+	UILanguage     string `json:"ui_language"`                // "zh-CN" | "en-US"
+	UIFontScale    string `json:"ui_font_scale"`              // "standard" | "large" | "xlarge"
+	UIThemeID      string `json:"ui_theme_id,omitempty"`      // "builtin:dark" | "builtin:light" | "plugin:<pid>:<tid>"
+	CustomThemeCSS string `json:"custom_theme_css,omitempty"` // user-authored custom CSS overrides
 
 	// Diagnostics & logging
 	LogLevel       string `json:"log_level"` // "debug" | "info" | "warn" | "error"

@@ -128,5 +128,10 @@ func registerAppRoutes(v1 *gin.RouterGroup, svc *Services) {
 			svc.App.SetWindowTheme(strings.TrimSpace(body.Theme))
 			c.JSON(http.StatusOK, gin.H{"ok": true})
 		})
+
+		sys.POST("/toggle-maximize", func(c *gin.Context) {
+			svc.App.ToggleWindowMaximize()
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
 	}
 }

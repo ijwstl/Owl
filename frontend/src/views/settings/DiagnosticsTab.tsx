@@ -214,7 +214,7 @@ export const DiagnosticsTab: React.FC = () => {
           </div>
 
           <div className="rounded-xl border border-hairline bg-canvas/80 overflow-hidden">
-            <div className="max-h-[440px] overflow-y-auto divide-y divide-hairline font-mono text-xs">
+            <div className="h-[calc(100vh-295px)] min-h-[460px] overflow-y-auto divide-y divide-hairline font-mono text-xs">
               {logs.length === 0 ? (
                 <div className="p-10 text-center text-ink-muted font-sans text-sm">
                   {t('settings.diagnostics.noLogs')}
@@ -251,7 +251,7 @@ export const DiagnosticsTab: React.FC = () => {
         </div>
       ) : (
         <div className="rounded-xl border border-hairline bg-canvas/80 overflow-hidden">
-          <div className="max-h-[480px] overflow-auto">
+          <div className="h-[calc(100vh-250px)] min-h-[480px] overflow-auto">
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 bg-panel border-b border-hairline text-ink-secondary">
                 <tr>

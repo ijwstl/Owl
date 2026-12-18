@@ -18,6 +18,7 @@ import (
 const (
 	DemoScratchpadID = "demo.scratchpad-app"
 	DemoInspectorID  = "demo.jsonrpc-inspector"
+	DemoThemePackID  = "demo.theme-pack"
 )
 
 // DemoCatalogItem describes a built-in one-click installable Phase 3 showcase plugin.
@@ -49,6 +50,14 @@ func ListDemoCatalog() []DemoCatalogItem {
 			Permissions: []string{PermStorageKV, PermUIToast, PermUISlots, PermToolsRegister, PermHooksRegister},
 			Highlights:  []string{"Bidirectional stdio JSON-RPC 2.0", "Agent tool: plugin_text_metrics", "Lifecycle hook + dynamic UI slots", "Zero-residue PluginScope rollback"},
 		},
+		{
+			ID:          DemoThemePackID,
+			Name:        "Studio Theme Pack (Nord / Everforest / Paper)",
+			RuntimeKind: RuntimeFrontend,
+			Description: "VS Code-style theme plugin contributing 3 curated color themes (Nord Frost, Everforest Slate, Editorial Paper) hot-loaded into Appearance Settings.",
+			Permissions: []string{PermThemeRegister},
+			Highlights:  []string{"Nord Frost (Dark)", "Everforest Slate (Dark)", "Editorial Paper (Light)", "Instant PluginScope rollback"},
+		},
 	}
 }
 
@@ -68,6 +77,10 @@ func (m *Manager) InstallDemo(ctx context.Context, demoID string) (*PluginRecord
 		}
 	case DemoInspectorID:
 		if err := writeInspectorDemoFiles(tmpDir); err != nil {
+			return nil, err
+		}
+	case DemoThemePackID:
+		if err := writeThemePackDemoFiles(tmpDir); err != nil {
 			return nil, err
 		}
 	default:
@@ -211,6 +224,103 @@ func writeInspectorDemoFiles(dir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "panel.js"), []byte(inspectorPanelJS), 0o644)
+}
+
+func writeThemePackDemoFiles(dir string) error {
+	manifest := Manifest{
+		ID:          DemoThemePackID,
+		Name:        "Studio Theme Pack",
+		Version:     "1.0.0",
+		Description: "VS Code-inspired color theme pack providing Nord Frost, Everforest Slate, and Editorial Paper themes.",
+		Author:      "Owl Core",
+		Runtime:     RuntimeFrontend,
+		Permissions: []string{PermThemeRegister},
+		Themes: []ThemeDecl{
+			{
+				ID:          "nord-frost",
+				Name:        "Nord Frost",
+				Base:        "dark",
+				Description: "Arctic slate-blue dark palette with crisp frost-cyan accents.",
+				Preview:     []string{"#191e26", "#222934", "#eceff4", "#88c0d0"},
+				Tokens: map[string]string{
+					"--owl-bg-canvas":       "#191e26",
+					"--owl-bg-rail":         "#141820",
+					"--owl-bg-sidebar":      "#171c24",
+					"--owl-bg-panel":        "#1d232d",
+					"--owl-bg-elevated":     "#232a36",
+					"--owl-bg-hover":        "rgba(136, 192, 208, 0.08)",
+					"--owl-bg-active":       "rgba(136, 192, 208, 0.14)",
+					"--owl-border":          "rgba(216, 222, 233, 0.10)",
+					"--owl-border-strong":   "rgba(216, 222, 233, 0.20)",
+					"--owl-text-primary":    "#eceff4",
+					"--owl-text-secondary":  "#b5c0d0",
+					"--owl-text-muted":      "#7b889c",
+					"--owl-accent":          "#88c0d0",
+					"--owl-accent-fg":       "#141820",
+					"--owl-accent-hover":    "#9fd0de",
+					"--owl-accent-soft":     "rgba(136, 192, 208, 0.14)",
+					"--owl-send":            "#5e81ac",
+				},
+			},
+			{
+				ID:          "everforest-slate",
+				Name:        "Everforest Slate",
+				Base:        "dark",
+				Description: "Low-glare warm forest charcoal with gentle sage-green accents.",
+				Preview:     []string{"#1b2124", "#242c30", "#d3c6aa", "#a7c080"},
+				Tokens: map[string]string{
+					"--owl-bg-canvas":       "#1b2124",
+					"--owl-bg-rail":         "#151a1d",
+					"--owl-bg-sidebar":      "#181e21",
+					"--owl-bg-panel":        "#20272b",
+					"--owl-bg-elevated":     "#262f34",
+					"--owl-bg-hover":        "rgba(167, 192, 128, 0.08)",
+					"--owl-bg-active":       "rgba(167, 192, 128, 0.14)",
+					"--owl-border":          "rgba(211, 198, 170, 0.10)",
+					"--owl-border-strong":   "rgba(211, 198, 170, 0.20)",
+					"--owl-text-primary":    "#e0d7c3",
+					"--owl-text-secondary":  "#a9b3a6",
+					"--owl-text-muted":      "#7a8478",
+					"--owl-accent":          "#a7c080",
+					"--owl-accent-fg":       "#151a1d",
+					"--owl-accent-hover":    "#b8cf96",
+					"--owl-accent-soft":     "rgba(167, 192, 128, 0.14)",
+					"--owl-send":            "#7fbbb3",
+				},
+			},
+			{
+				ID:          "paper-warm",
+				Name:        "Editorial Paper",
+				Base:        "light",
+				Description: "Sunlit warm ivory paper surface with deep charcoal ink and teal accents.",
+				Preview:     []string{"#f7f3eb", "#ede7da", "#2b2722", "#0f766e"},
+				Tokens: map[string]string{
+					"--owl-bg-canvas":       "#f7f3eb",
+					"--owl-bg-rail":         "#ede7da",
+					"--owl-bg-sidebar":      "#f2ede2",
+					"--owl-bg-panel":        "#faf7f0",
+					"--owl-bg-elevated":     "#ffffff",
+					"--owl-bg-hover":        "rgba(43, 39, 34, 0.05)",
+					"--owl-bg-active":       "rgba(43, 39, 34, 0.09)",
+					"--owl-border":          "rgba(43, 39, 34, 0.10)",
+					"--owl-border-strong":   "rgba(43, 39, 34, 0.20)",
+					"--owl-text-primary":    "#2b2722",
+					"--owl-text-secondary":  "#5c554c",
+					"--owl-text-muted":      "#8a8175",
+					"--owl-accent":          "#0f766e",
+					"--owl-accent-fg":       "#ffffff",
+					"--owl-accent-hover":    "#115e59",
+					"--owl-accent-soft":     "rgba(15, 118, 110, 0.10)",
+					"--owl-send":            "#0f766e",
+				},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0o644)
 }
 
 // RunDemoInspectorWorker executes the external subprocess JSON-RPC 2.0 plugin worker loop on stdio.

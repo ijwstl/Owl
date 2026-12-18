@@ -402,23 +402,23 @@ export const MemoryWorkbench: React.FC = () => {
             {
               id: 'daily' as MemorySubTab,
               label: t('memory.tabDaily'),
-              icon: <CalendarDays className="h-4 w-4" />,
+              icon: <CalendarDays className="h-3.5 w-3.5" />,
             },
             {
               id: 'inbox' as MemorySubTab,
               label: t('memory.tabInbox'),
-              icon: <Inbox className="h-4 w-4" />,
+              icon: <Inbox className="h-3.5 w-3.5" />,
               badge: pendingCandidates.length,
             },
             {
               id: 'core' as MemorySubTab,
               label: t('memory.tabLongTerm'),
-              icon: <BookMarked className="h-4 w-4" />,
+              icon: <BookMarked className="h-3.5 w-3.5" />,
             },
             {
               id: 'agents' as MemorySubTab,
               label: t('memory.tabInstructions'),
-              icon: <FileText className="h-4 w-4" />,
+              icon: <FileText className="h-3.5 w-3.5" />,
             },
           ].map((item) => {
             const active = tab === item.id;
@@ -430,7 +430,7 @@ export const MemoryWorkbench: React.FC = () => {
                   setTab(item.id);
                   setSearchHits(null);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium transition-all ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-all ${
                   active
                     ? 'border-hairline-strong bg-elevated text-ink shadow-[0_2px_6px_rgba(0,0,0,0.12),0_1px_2px_rgba(0,0,0,0.06)]'
                     : 'border-transparent text-ink-secondary hover:text-ink hover:bg-hover/70'
@@ -439,7 +439,7 @@ export const MemoryWorkbench: React.FC = () => {
                 {item.icon}
                 <span>{item.label}</span>
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold text-white">
+                  <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold text-white">
                     {item.badge}
                   </span>
                 )}

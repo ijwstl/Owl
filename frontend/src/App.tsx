@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { WifiOff, RefreshCw } from 'lucide-react';
 import { isMacDesktop, owlApi, subscribeOwlEvents } from './api/client';
 import { useOwlStore } from './store/useOwlStore';
+import { applyThemeToDocument } from './utils/themeEngine';
 import { useSlotEntries } from './slots/registry';
 import { SandboxedIframeView } from './slots/SlotHost';
 import { AppRail } from './components/AppRail';
@@ -58,6 +59,9 @@ export const App: React.FC = () => {
   const backendOnline = useOwlStore((s) => s.backendOnline);
   const offlineError = useOwlStore((s) => s.offlineError);
   const theme = useOwlStore((s) => s.theme);
+  const activeThemeId = useOwlStore((s) => s.activeThemeId);
+  const pluginThemes = useOwlStore((s) => s.pluginThemes);
+  const customThemeCSS = useOwlStore((s) => s.customThemeCSS);
   const fontScale = useOwlStore((s) => s.fontScale);
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
@@ -97,11 +101,16 @@ export const App: React.FC = () => {
     (entry) => entry.tier === 'iframe' && entry.iframe
   );
 
-  // Sync theme & font scale attributes to <html> and native window chrome
+  // Sync active theme (built-in or plugin theme + custom CSS) & font scale to <html> and native window chrome
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    void owlApi.setWindowTheme(theme);
-  }, [theme]);
+    const applied = applyThemeToDocument({
+      themeId: activeThemeId,
+      fallbackBase: theme,
+      pluginThemes,
+      customCSS: customThemeCSS,
+    });
+    void owlApi.setWindowTheme(applied.effectiveBase);
+  }, [activeThemeId, theme, pluginThemes, customThemeCSS]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-font-scale', fontScale);
@@ -155,9 +164,12 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">
-      {/* Dedicated macOS Unified Window Titlebar (theme-matched, 100% natively draggable, centered app title, zero traffic-light collision) */}
+      {/* Dedicated macOS Unified Window Titlebar (theme-matched, 100% natively draggable, double-click to maximize/zoom non-fullscreen) */}
       {macDesktop && (
-        <div className="owl-drag-region flex h-[38px] w-full shrink-0 items-center justify-center border-b border-hairline bg-rail select-none">
+        <div
+          onDoubleClick={() => void owlApi.toggleWindowMaximize()}
+          className="owl-drag-region flex h-[38px] w-full shrink-0 items-center justify-center border-b border-hairline bg-rail select-none"
+        >
           <span className="pointer-events-none text-xs font-medium tracking-wide text-ink-secondary">
             {appInfo?.app_name ?? 'Owl'}
           </span>

@@ -124,7 +124,7 @@ export const SettingsView: React.FC = () => {
 
       {/* Main settings content */}
       <main className="flex-1 overflow-y-auto p-6">
-        <div className="mx-auto max-w-4xl">
+        <div className={activeTab === 'diagnostics' ? 'mx-auto max-w-6xl' : 'mx-auto max-w-4xl'}>
           {activeTab === 'models' && <ModelsSettingsTab />}
           {activeTab === 'runtime' && <RuntimeSettingsTab />}
           {activeTab === 'portability' && <PortabilityTab />}

@@ -222,6 +222,27 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusCreated, forked)
 		})
 
+		sessions.POST("/:id/rewind", func(c *gin.Context) {
+			var body struct {
+				EventID string `json:"event_id"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Sessions.Rewind(c.Request.Context(), c.Param("id"), body.EventID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"ok":               true,
+				"session":          res.Session,
+				"restored_content": res.RestoredContent,
+				"deleted_count":    res.DeletedCount,
+			})
+		})
+
 		sessions.GET("/:id/events", func(c *gin.Context) {
 			events, err := svc.Sessions.ListEvents(c.Request.Context(), c.Param("id"))
 			if err != nil {

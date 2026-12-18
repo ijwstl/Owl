@@ -14,6 +14,7 @@ import {
   ExternalLink,
   FolderPlus,
   Layers,
+  Palette,
   Play,
   Puzzle,
   RefreshCw,
@@ -58,6 +59,7 @@ export const PluginsView: React.FC = () => {
   const activePluginAppId = useOwlStore((s) => s.activePluginAppId);
   const setActivePluginAppId = useOwlStore((s) => s.setActivePluginAppId);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
+  const openSettingsTab = useOwlStore((s) => s.openSettingsTab);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
   const refreshPlugins = useOwlStore((s) => s.refreshPlugins);
   const pushToast = useOwlStore((s) => s.pushToast);
@@ -319,95 +321,96 @@ export const PluginsView: React.FC = () => {
         onChange={(e) => void handleZipFileSelected(e)}
       />
 
-      {/* Top Header */}
-      <header className="shrink-0 border-b border-hairline bg-panel/50 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-hairline bg-elevated text-ink">
-            <Puzzle className="h-4 w-4" />
+      {/* Top Header + Unified Tab Bar (matches SkillsAndToolsView & MemoryWorkbench) */}
+      <header className="shrink-0 border-b border-hairline bg-panel/50 px-6 py-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-hairline bg-elevated text-ink">
+              <Puzzle className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="text-base font-semibold text-ink">{t('plugins.title')}</h1>
+              <p className="text-xs text-ink-muted">{t('plugins.subtitle')}</p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-base font-semibold text-ink">{t('plugins.title')}</h1>
-            <p className="text-xs text-ink-muted">{t('plugins.subtitle')}</p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={installingDir}
+              onClick={() => void handlePickAndInstallDir()}
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>{t('plugins.installFolderBtn')}</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={installingZip}
+              onClick={() => zipInputRef.current?.click()}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{t('plugins.installZipBtn')}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => void refreshPlugins()}
+              title={t('common.refresh')}
+            >
+              <RefreshCw className="h-4 w-4" />
+            </Button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={installingDir}
-            onClick={() => void handlePickAndInstallDir()}
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            <span>{t('plugins.installFolderBtn')}</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={installingZip}
-            onClick={() => zipInputRef.current?.click()}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span>{t('plugins.installZipBtn')}</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => void refreshPlugins()}
-            title={t('common.refresh')}
-          >
-            <RefreshCw className="h-4 w-4" />
-          </Button>
+        <div className="flex items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1 rounded-xl border border-hairline bg-rail p-1">
+            {(
+              [
+                {
+                  id: 'installed' as const,
+                  label: t('plugins.tabInstalled'),
+                  count: plugins.length,
+                  icon: <Puzzle className="h-3.5 w-3.5" />,
+                },
+                {
+                  id: 'demos' as const,
+                  label: t('plugins.tabDemos'),
+                  count: pluginDemos.length,
+                  icon: <Sparkles className="h-3.5 w-3.5" />,
+                },
+                {
+                  id: 'slots' as const,
+                  label: t('plugins.tabSlots'),
+                  count: localSlots.length,
+                  icon: <Layers className="h-3.5 w-3.5" />,
+                },
+              ] as const
+            ).map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                    active
+                      ? 'border-hairline-strong bg-elevated text-ink shadow-[0_2px_6px_rgba(0,0,0,0.12),0_1px_2px_rgba(0,0,0,0.06)]'
+                      : 'border-transparent text-ink-secondary hover:text-ink hover:bg-hover/70'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  <span className="rounded-full bg-panel px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </header>
-
-      {/* Top Segmented Navigation (Recessed groove + active elevated shadow) */}
-      <div className="shrink-0 border-b border-hairline bg-panel/30 px-6 py-2.5 flex items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 rounded-xl border border-hairline bg-elevated p-1">
-          {(
-            [
-              {
-                id: 'installed' as const,
-                label: t('plugins.tabInstalled'),
-                count: plugins.length,
-                icon: <Puzzle className="h-3.5 w-3.5" />,
-              },
-              {
-                id: 'demos' as const,
-                label: t('plugins.tabDemos'),
-                count: pluginDemos.length,
-                icon: <Sparkles className="h-3.5 w-3.5" />,
-              },
-              {
-                id: 'slots' as const,
-                label: t('plugins.tabSlots'),
-                count: localSlots.length,
-                icon: <Layers className="h-3.5 w-3.5" />,
-              },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
-                  active
-                    ? 'bg-panel text-ink shadow-sm border border-hairline'
-                    : 'text-ink-secondary hover:text-ink border border-transparent'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-                <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto px-6 py-6">
@@ -531,6 +534,15 @@ export const PluginsView: React.FC = () => {
                                   hook:{hn}
                                 </span>
                               ))}
+                              {(p.registered_themes ?? []).map((themeName) => (
+                                <span
+                                  key={themeName}
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-600 dark:text-amber-300"
+                                >
+                                  <Palette className="h-2.5 w-2.5" />
+                                  theme:{themeName}
+                                </span>
+                              ))}
                               {p.active_slots.map((sl) => (
                                 <span
                                   key={sl.id}
@@ -545,6 +557,17 @@ export const PluginsView: React.FC = () => {
 
                           {/* Controls */}
                           <div className="flex items-center gap-2 shrink-0">
+                            {(p.registered_themes?.length ?? 0) > 0 && p.enabled && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => openSettingsTab('runtime')}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                <Palette className="h-3 w-3" />
+                                <span>{t('plugins.openThemeSettings')}</span>
+                              </Button>
+                            )}
                             {sidebarAppSlot && p.enabled && (
                               <Button
                                 variant="secondary"

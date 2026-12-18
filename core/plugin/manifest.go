@@ -30,6 +30,7 @@ const (
 	PermSessionSend   = "session:send"
 	PermToolsRegister = "tools:register"
 	PermHooksRegister = "hooks:register"
+	PermThemeRegister = "ui:themes"
 )
 
 var validPermissions = map[string]bool{
@@ -41,6 +42,7 @@ var validPermissions = map[string]bool{
 	PermSessionSend:   true,
 	PermToolsRegister: true,
 	PermHooksRegister: true,
+	PermThemeRegister: true,
 }
 
 var validSlotIDs = map[string]bool{
@@ -115,6 +117,31 @@ type UIDecl struct {
 	Slots []SlotDecl `json:"slots,omitempty"`
 }
 
+// ThemeDecl declares a VS Code-style color/CSS theme contributed by a plugin.
+type ThemeDecl struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Base        string            `json:"base"` // "dark" | "light"
+	Description string            `json:"description,omitempty"`
+	Preview     []string          `json:"preview,omitempty"`
+	Tokens      map[string]string `json:"tokens,omitempty"`
+	CSSEntry    string            `json:"css_entry,omitempty"`
+}
+
+// ActiveTheme is a resolved theme contributed by an enabled plugin, ready for frontend injection.
+type ActiveTheme struct {
+	FullID      string            `json:"full_id"`
+	PluginID    string            `json:"plugin_id"`
+	PluginName  string            `json:"plugin_name"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Base        string            `json:"base"`
+	Description string            `json:"description,omitempty"`
+	Preview     []string          `json:"preview,omitempty"`
+	Tokens      map[string]string `json:"tokens,omitempty"`
+	CSS         string            `json:"css,omitempty"`
+}
+
 // Manifest is the canonical plugin.json schema.
 type Manifest struct {
 	ID           string         `json:"id"`
@@ -129,6 +156,7 @@ type Manifest struct {
 	Tools        []ToolDecl     `json:"tools,omitempty"`
 	Hooks        []HookDecl     `json:"hooks,omitempty"`
 	UI           *UIDecl        `json:"ui,omitempty"`
+	Themes       []ThemeDecl    `json:"themes,omitempty"`
 	ConfigSchema map[string]any `json:"config_schema,omitempty"`
 }
 
@@ -162,9 +190,10 @@ type PluginRecord struct {
 	LastError       string         `json:"last_error,omitempty"`
 	PID             int            `json:"pid,omitempty"`
 	RestartCount    int            `json:"restart_count,omitempty"`
-	RegisteredTools []string       `json:"registered_tools"`
-	RegisteredHooks []string       `json:"registered_hooks"`
-	ActiveSlots     []ActiveSlot   `json:"active_slots"`
+	RegisteredTools  []string       `json:"registered_tools"`
+	RegisteredHooks  []string       `json:"registered_hooks"`
+	RegisteredThemes []string       `json:"registered_themes"`
+	ActiveSlots      []ActiveSlot   `json:"active_slots"`
 	InstalledAt     int64          `json:"installed_at"`
 	UpdatedAt       int64          `json:"updated_at"`
 }
@@ -309,6 +338,34 @@ func (m *Manifest) Validate() error {
 			} else if sl.Tier == "declarative" && sl.Declarative == nil {
 				return fmt.Errorf("plugin %q: declarative slot %q missing declarative spec", m.ID, sl.ID)
 			}
+		}
+	}
+
+	if len(m.Themes) > 0 && !m.HasPermission(PermThemeRegister) {
+		return fmt.Errorf("plugin %q: declares themes without %q permission", m.ID, PermThemeRegister)
+	}
+	for i := range m.Themes {
+		th := &m.Themes[i]
+		th.ID = strings.TrimSpace(th.ID)
+		if !IsValidPluginID(th.ID) {
+			return fmt.Errorf("plugin %q: invalid theme id %q", m.ID, th.ID)
+		}
+		th.Name = strings.TrimSpace(th.Name)
+		if th.Name == "" {
+			th.Name = th.ID
+		}
+		th.Base = strings.ToLower(strings.TrimSpace(th.Base))
+		if th.Base == "" {
+			th.Base = "dark"
+		}
+		if th.Base != "dark" && th.Base != "light" {
+			return fmt.Errorf("plugin %q: theme %q base must be 'dark' or 'light'", m.ID, th.ID)
+		}
+		if cssEntry := strings.TrimSpace(th.CSSEntry); cssEntry != "" {
+			if strings.HasPrefix(cssEntry, "/") || strings.Contains(cssEntry, "..") || strings.Contains(cssEntry, "\\") {
+				return fmt.Errorf("plugin %q: unsafe theme css_entry %q", m.ID, cssEntry)
+			}
+			th.CSSEntry = cssEntry
 		}
 	}
 

@@ -332,3 +332,57 @@ func TestSubprocessPlugin_FullBidirectionalLifecycleAndRollback(t *testing.T) {
 		t.Fatalf("plugin_kv leaked after Uninstall(): %+v", kvEntries)
 	}
 }
+
+func TestThemePackPlugin_InstallLifecycleAndValidation(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, _, _ := newTestPluginManager(t)
+
+	// 1. Validate manifest rejects theme declarations without ui:themes permission
+	badManifest := Manifest{
+		ID:      "bad.theme-noperm",
+		Name:    "No Perm Theme",
+		Version: "1.0.0",
+		Runtime: RuntimeFrontend,
+		Themes: []ThemeDecl{{
+			ID:   "ocean",
+			Name: "Ocean",
+			Base: "dark",
+		}},
+	}
+	if err := badManifest.Validate(); err == nil {
+		t.Fatalf("expected manifest validation error when ui:themes permission is missing")
+	}
+
+	// 2. Install built-in Studio Theme Pack demo plugin
+	rec, err := mgr.InstallDemo(ctx, DemoThemePackID)
+	if err != nil {
+		t.Fatalf("InstallDemo(theme-pack) failed: %v", err)
+	}
+	if !rec.Enabled || len(rec.RegisteredThemes) != 3 {
+		t.Fatalf("expected enabled theme pack with 3 themes, got %+v", rec)
+	}
+
+	themes := mgr.ActiveThemes()
+	if len(themes) != 3 {
+		t.Fatalf("expected 3 ActiveThemes(), got %d", len(themes))
+	}
+	if themes[0].FullID == "" || len(themes[0].Tokens) == 0 {
+		t.Fatalf("expected populated FullID and Tokens on ActiveTheme, got %+v", themes[0])
+	}
+
+	// 3. Disabling theme plugin immediately removes its active themes
+	if _, err := mgr.Disable(ctx, DemoThemePackID); err != nil {
+		t.Fatalf("Disable theme-pack failed: %v", err)
+	}
+	if got := mgr.ActiveThemes(); len(got) != 0 {
+		t.Fatalf("expected 0 ActiveThemes() after Disable, got %d", len(got))
+	}
+
+	// 4. Re-enabling restores all 3 themes
+	if _, err := mgr.Enable(ctx, DemoThemePackID); err != nil {
+		t.Fatalf("Enable theme-pack failed: %v", err)
+	}
+	if got := mgr.ActiveThemes(); len(got) != 3 {
+		t.Fatalf("expected 3 ActiveThemes() after re-Enable, got %d", len(got))
+	}
+}

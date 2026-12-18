@@ -67,6 +67,7 @@ type runningPlugin struct {
 	client          *SubprocessClient
 	registeredTools []string
 	registeredHooks []string
+	themes          []ActiveTheme
 	slots           map[string]ActiveSlot
 	restartTimes    []time.Time
 	restartCount    int
@@ -400,6 +401,10 @@ func (m *Manager) snapshotLocked(rp *runningPlugin) PluginRecord {
 	if regHooks == nil {
 		regHooks = []string{}
 	}
+	regThemes := make([]string, 0, len(rp.themes))
+	for _, th := range rp.themes {
+		regThemes = append(regThemes, th.Name)
+	}
 	cfgCopy := make(map[string]any, len(rp.config))
 	for k, v := range rp.config {
 		cfgCopy[k] = v
@@ -426,9 +431,10 @@ func (m *Manager) snapshotLocked(rp *runningPlugin) PluginRecord {
 		LastError:       rp.lastError,
 		PID:             pid,
 		RestartCount:    rp.restartCount,
-		RegisteredTools: regTools,
-		RegisteredHooks: regHooks,
-		ActiveSlots:     slots,
+		RegisteredTools:  regTools,
+		RegisteredHooks:  regHooks,
+		RegisteredThemes: regThemes,
+		ActiveSlots:      slots,
 		InstalledAt:     rp.installedAt,
 		UpdatedAt:       rp.updatedAt,
 	}
@@ -491,6 +497,27 @@ func (m *Manager) ActiveSlots() []ActiveSlot {
 	return out
 }
 
+// ActiveThemes returns all VS Code-style color/CSS themes contributed by enabled running plugins.
+func (m *Manager) ActiveThemes() []ActiveTheme {
+	m.mu.RLock()
+	out := make([]ActiveTheme, 0)
+	for _, rp := range m.plugins {
+		if !rp.enabled || rp.status != StatusRunning {
+			continue
+		}
+		out = append(out, rp.themes...)
+	}
+	m.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Base != out[j].Base {
+			return out[i].Base < out[j].Base
+		}
+		return out[i].FullID < out[j].FullID
+	})
+	return out
+}
+
 // Enable activates an installed plugin and persists enabled=true.
 func (m *Manager) Enable(ctx context.Context, pluginID string) (*PluginRecord, error) {
 	if ctx == nil {
@@ -541,6 +568,7 @@ func (m *Manager) Disable(ctx context.Context, pluginID string) (*PluginRecord, 
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 	rec := m.snapshotLocked(rp)
 	_ = m.persistPluginRow(ctx, rp)
@@ -575,6 +603,7 @@ func (m *Manager) Restart(ctx context.Context, pluginID string) (*PluginRecord, 
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 	m.mu.Unlock()
 
@@ -676,6 +705,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 	rp.status = StatusStarting
 	rp.lastError = ""
@@ -801,6 +831,37 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 		}
 	}
 
+	// Load declared VS Code-style color/CSS themes into PluginScope.
+	loadedThemes := make([]ActiveTheme, 0, len(man.Themes))
+	for _, td := range man.Themes {
+		cssContent := ""
+		if td.CSSEntry != "" && installPath != "" {
+			cssPath := filepath.Join(installPath, filepath.FromSlash(td.CSSEntry))
+			if rawCSS, rerr := os.ReadFile(cssPath); rerr == nil {
+				if len(rawCSS) > 64*1024 {
+					rawCSS = rawCSS[:64*1024]
+				}
+				cssContent = string(rawCSS)
+			}
+		}
+		tokensCopy := make(map[string]string, len(td.Tokens))
+		for k, v := range td.Tokens {
+			tokensCopy[k] = v
+		}
+		loadedThemes = append(loadedThemes, ActiveTheme{
+			FullID:      fmt.Sprintf("plugin:%s:%s", man.ID, td.ID),
+			PluginID:    man.ID,
+			PluginName:  man.Name,
+			ID:          td.ID,
+			Name:        td.Name,
+			Base:        td.Base,
+			Description: td.Description,
+			Preview:     append([]string(nil), td.Preview...),
+			Tokens:      tokensCopy,
+			CSS:         cssContent,
+		})
+	}
+
 	m.mu.Lock()
 	cur, exists := m.plugins[pluginID]
 	if !exists || m.closing || !cur.enabled {
@@ -812,6 +873,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 	cur.client = client
 	cur.registeredTools = regTools
 	cur.registeredHooks = regHooks
+	cur.themes = loadedThemes
 	for id, sl := range manifestSlots {
 		cur.slots[id] = sl
 	}
@@ -863,6 +925,7 @@ func (m *Manager) watchSubprocess(pluginID string, client *SubprocessClient) {
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 
 	now := time.Now()

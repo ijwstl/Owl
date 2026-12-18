@@ -154,6 +154,12 @@ func (r *sessionRunner) isTriggerAlreadySeenByLLM(triggerSeq int64) bool {
 	return triggerSeq <= seen
 }
 
+func (r *sessionRunner) resetLLMSeenSeq() {
+	r.mu.Lock()
+	r.lastLLMSeenSeq = 0
+	r.mu.Unlock()
+}
+
 func (r *sessionRunner) markLLMSeenSeq(seq int64) {
 	if seq <= 0 {
 		return

@@ -234,6 +234,10 @@ func (s *AppService) SetWindowTheme(theme string) {
 	s.k.ApplyWindowTheme(theme)
 }
 
+func (s *AppService) ToggleWindowMaximize() {
+	s.k.ToggleWindowMaximize()
+}
+
 // ---------------------------------------------------------------------------
 // 2. WorkspaceService
 // ---------------------------------------------------------------------------
@@ -494,6 +498,10 @@ func (s *SessionService) UpgradeToTask(ctx context.Context, sessionID, workspace
 
 func (s *SessionService) Fork(ctx context.Context, sourceSessionID, upToEventID, title string) (*sdk.Session, error) {
 	return s.k.Sessions.ForkSession(defaultCtx(ctx), sourceSessionID, upToEventID, title)
+}
+
+func (s *SessionService) Rewind(ctx context.Context, sessionID, userEventID string) (*session.RewindResult, error) {
+	return s.k.Scheduler.RewindSession(defaultCtx(ctx), sessionID, userEventID)
 }
 
 func (s *SessionService) Delete(ctx context.Context, id string) error {
@@ -1561,6 +1569,13 @@ func (s *PluginService) ActiveSlots() []plugin.ActiveSlot {
 		return []plugin.ActiveSlot{}
 	}
 	return s.k.Plugins.ActiveSlots()
+}
+
+func (s *PluginService) ActiveThemes() []plugin.ActiveTheme {
+	if s.k.Plugins == nil {
+		return []plugin.ActiveTheme{}
+	}
+	return s.k.Plugins.ActiveThemes()
 }
 
 func (s *PluginService) ListDemoCatalog() []plugin.DemoCatalogItem {

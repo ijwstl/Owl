@@ -389,6 +389,138 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 	return forked, nil
 }
 
+// RewindResult captures the result of withdrawing a user_message event and rewinding the session.
+type RewindResult struct {
+	Session         *sdk.Session `json:"session"`
+	RestoredContent string       `json:"restored_content"`
+	DeletedCount    int          `json:"deleted_count"`
+	DeletedRunIDs   []string     `json:"deleted_run_ids,omitempty"`
+}
+
+// RewindToBeforeEvent transactionally deletes the specified user_message event and every subsequent
+// event on the session, restoring sessions.head_event_id to the immediately preceding event (or NULL
+// when rewinding the first message) and returning the recalled message content.
+func (s *Store) RewindToBeforeEvent(ctx context.Context, sessionID, userEventID string) (*RewindResult, error) {
+	if s.db == nil {
+		return nil, errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	userEventID = strings.TrimSpace(userEventID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
+	}
+	if userEventID == "" {
+		return nil, fmt.Errorf("%w: empty event id", sdk.ErrNotFound)
+	}
+
+	tx, err := s.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("session: begin rewind tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		targetSeq       int64
+		targetType      string
+		targetPayload   string
+		targetCreatedAt int64
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT seq, event_type, payload_json, created_at
+		FROM session_events
+		WHERE id = ? AND session_id = ?
+	`, userEventID, sessionID).Scan(&targetSeq, &targetType, &targetPayload, &targetCreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: event %s not found in session %s", sdk.ErrNotFound, userEventID, sessionID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("session: query target event %s: %w", userEventID, err)
+	}
+	if sdk.EventType(targetType) != sdk.EventUserMessage {
+		return nil, fmt.Errorf("session: only user_message events can be recalled (got %s)", targetType)
+	}
+
+	var userPayload UserMessagePayload
+	if err := json.Unmarshal([]byte(targetPayload), &userPayload); err != nil {
+		return nil, fmt.Errorf("session: decode user_message payload: %w", err)
+	}
+
+	// Collect distinct run_ids being rolled back for caller cleanup/logging.
+	runRows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT run_id
+		FROM session_events
+		WHERE session_id = ? AND seq >= ? AND run_id != ''
+	`, sessionID, targetSeq)
+	if err != nil {
+		return nil, fmt.Errorf("session: collect rewind run_ids: %w", err)
+	}
+	var deletedRunIDs []string
+	for runRows.Next() {
+		var rid string
+		if scanErr := runRows.Scan(&rid); scanErr == nil && rid != "" {
+			deletedRunIDs = append(deletedRunIDs, rid)
+		}
+	}
+	_ = runRows.Close()
+
+	// Locate the event immediately preceding the recalled user_message.
+	var prevEventID sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT id
+		FROM session_events
+		WHERE session_id = ? AND seq < ?
+		ORDER BY seq DESC
+		LIMIT 1
+	`, sessionID, targetSeq).Scan(&prevEventID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("session: find previous head_event_id: %w", err)
+	}
+
+	now := time.Now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions
+		SET head_event_id = ?, status = ?, updated_at = ?
+		WHERE id = ?
+	`, nullableString(prevEventID.String), string(sdk.SessionStatusIdle), now, sessionID); err != nil {
+		return nil, fmt.Errorf("session: update head_event_id on rewind: %w", err)
+	}
+
+	delRes, err := tx.ExecContext(ctx, `
+		DELETE FROM session_events
+		WHERE session_id = ? AND seq >= ?
+	`, sessionID, targetSeq)
+	if err != nil {
+		return nil, fmt.Errorf("session: delete rewound events: %w", err)
+	}
+	deletedCount, _ := delRes.RowsAffected()
+
+	// Clean up approval tickets belonging to the withdrawn turns so no stale pending approval lingers.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM approvals
+		WHERE (session_id = ? OR origin_session_id = ?) AND created_at >= ?
+	`, sessionID, sessionID, targetCreatedAt); err != nil {
+		return nil, fmt.Errorf("session: cleanup rewound approvals: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("session: commit rewind tx: %w", err)
+	}
+
+	sess, err := s.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &RewindResult{
+		Session:         sess,
+		RestoredContent: userPayload.Content,
+		DeletedCount:    int(deletedCount),
+		DeletedRunIDs:   deletedRunIDs,
+	}, nil
+}
+
 // GetSession retrieves a session by ID, returning sdk.ErrNotFound if it does not exist.
 func (s *Store) GetSession(ctx context.Context, id string) (*sdk.Session, error) {
 	if s.db == nil {

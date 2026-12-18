@@ -278,6 +278,21 @@
   * 后端：`CGO_ENABLED=0 go vet`（macOS / Windows / Linux）**0 警告**；全部 **22 个 Go 包** `CGO_ENABLED=0 go test -count=1` 全绿；9 个并发核心包 `go test -race` 零竞态通过；
   * 五端二进制已重新编译更新：[bin/owl](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl)（24 MB）、[bin/owl-headless](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-headless)（16 MB）、[bin/owl-linux-amd64](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-linux-amd64)（17 MB）、[bin/owl-windows-amd64.exe](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-windows-amd64.exe)（26 MB）、[bin/owl-windows-amd64-headless.exe](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-windows-amd64-headless.exe)（17 MB）。
 
+### M3.3.5 VS Code 风格主题插件体系与桌面端体验精修
+
+* **自定义 CSS 主题与主题插件体系**（[core/config/types.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/config/types.go)、[core/plugin/manifest.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/manifest.go)、[core/plugin/manager.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/manager.go)、[core/plugin/demos.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/demos.go)、[routes_plugins.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/routes_plugins.go)、[themeEngine.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/utils/themeEngine.ts)、[RuntimeSettingsTab.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/settings/RuntimeSettingsTab.tsx)）：
+  * 插件清单新增 `ui:themes` 权限与 `themes` 声明（支持 `--owl-*` 色彩变量表与自定义 `css_entry` 样式表），暴露 `GET /api/v1/plugins/themes`，内置第三款一键示例插件 **Studio Theme Pack（`demo.theme-pack`）**（含 `Nord Frost`、`Everforest Slate` 与 `Editorial Paper` 三款主题）；
+  * 设置页新增「主题与自定义 CSS 工作室」，支持内置/插件主题卡片切换、可视化快捷调色板、实时预览自定义 CSS 覆盖以及一键导出标准 `plugin.json` 主题插件清单。
+* **对话工作台精修：完成自动折叠过程 + 用户消息回撤（Rewind）**（[turn-events.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/ai/turn-events.ts)、[ChatWorkspace.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/ChatWorkspace.tsx)、[core/session/store.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/store.go)、[core/session/scheduler.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/scheduler.go)、[routes_sessions.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/routes_sessions.go)）：
+  * 对话执行完毕后，多步中间过程（工具调用、子智能体、中间文本与审批记录）默认折叠为单条摘要胶囊，仅直接呈现最终回复消息（流式执行中或搜索命中时自动展开）；
+  * 用户每条消息旁新增「撤回」按钮与确认浮窗，后端实现事务级 `RewindToBeforeEvent`（`POST /api/v1/sessions/:id/rewind`），自动中止活跃任务、清理关联审批并回滚 `head_event_id`，撤回后原消息自动填回输入框。
+* **UI 一致性与终端/窗口细节修复**：
+  * 统一技能与工具、记忆中心、插件中心三处顶栏 Tab 样式与尺寸（[MemoryWorkbench.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/MemoryWorkbench.tsx)、[PluginsView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/PluginsView.tsx)）；
+  * 修复内置终端 zsh/zle 2 字节 ESC 控制序列（`\x1b=` / `\x1b>`）导致的 `⊠=⊠>` 符号显示异常（[TerminalPanel.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/TerminalPanel.tsx)）；
+  * 顶部标题栏与底部状态栏空白区域双击支持非全屏窗口最大化/还原（`POST /api/v1/system/toggle-maximize` → Wails `ToggleMaximise()`）；
+  * 补齐 `common.all` 等全量 i18n 键值（全库 816 条键 0 缺失）；大幅扩展设置页日志与审计中心展示区域高度与宽度（[DiagnosticsTab.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/settings/DiagnosticsTab.tsx)、[SettingsView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/SettingsView.tsx)）。
+* **验证**：新增 `TestRewindToBeforeEvent_RestoresStateAndAcceptsNewMessages` 与 `TestThemePackPlugin_InstallLifecycleAndValidation`，前端构建 + 红线审计 + 816 条 i18n 完整性检查 + 全 22 个 Go 包单测 + 9 个核心并发包 `-race` 零竞态全通过，五端二进制同步更新。
+
 ---
 
 ## 下一阶段预览（Phase 3.4 & Phase 4：飞书实时协同与企业认证白标）

@@ -1,5 +1,6 @@
 import type {
   ActivePluginSlot,
+  ActivePluginTheme,
   AppInfo,
   ApprovalRecord,
   AuditEvent,
@@ -337,6 +338,16 @@ export const owlApi = {
     }
   },
 
+  async toggleWindowMaximize(): Promise<void> {
+    try {
+      await fetch(apiUrl('/api/v1/system/toggle-maximize'), {
+        method: 'POST',
+      });
+    } catch {
+      // ignore if offline
+    }
+  },
+
   // Workspaces
   async listWorkspaces(): Promise<Workspace[]> {
     const res = await requestJson<Workspace[] | { items?: Workspace[] }>('/api/v1/workspaces');
@@ -536,6 +547,21 @@ export const owlApi = {
   deleteSession(id: string): Promise<void> {
     return requestJson<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  rewindSession(
+    id: string,
+    eventId: string
+  ): Promise<{
+    ok: boolean;
+    session: Session;
+    restored_content: string;
+    deleted_count: number;
+  }> {
+    return requestJson(`/api/v1/sessions/${encodeURIComponent(id)}/rewind`, {
+      method: 'POST',
+      body: JSON.stringify({ event_id: eventId }),
     });
   },
 
@@ -1321,6 +1347,13 @@ export const owlApi = {
   async listActivePluginSlots(): Promise<ActivePluginSlot[]> {
     const res = await requestJson<ActivePluginSlot[] | { items?: ActivePluginSlot[] }>(
       '/api/v1/plugins/active-slots'
+    );
+    return unwrapList(res);
+  },
+
+  async listPluginThemes(): Promise<ActivePluginTheme[]> {
+    const res = await requestJson<ActivePluginTheme[] | { items?: ActivePluginTheme[] }>(
+      '/api/v1/plugins/themes'
     );
     return unwrapList(res);
   },

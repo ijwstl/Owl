@@ -130,6 +130,8 @@ export interface RuntimeConfig {
   custom_system_prompt?: string;
   ui_language?: UILanguage | string;
   ui_font_scale?: UIFontScale | string;
+  ui_theme_id?: string;
+  custom_theme_css?: string;
   log_level: 'debug' | 'info' | 'warn' | 'error' | string;
   debug_dump_llm_io: boolean;
 }
@@ -545,9 +547,23 @@ export interface PluginRecord {
   restart_count?: number;
   registered_tools: string[];
   registered_hooks: string[];
+  registered_themes?: string[];
   active_slots: ActivePluginSlot[];
   installed_at: number;
   updated_at: number;
+}
+
+export interface ActivePluginTheme {
+  full_id: string;
+  plugin_id: string;
+  plugin_name: string;
+  id: string;
+  name: string;
+  base: 'dark' | 'light' | string;
+  description?: string;
+  preview?: string[];
+  tokens?: Record<string, string>;
+  css?: string;
 }
 
 export interface PluginDemoItem {

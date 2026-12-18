@@ -102,6 +102,7 @@ type Kernel struct {
 	filePicker      FilePicker
 	saveFilePicker  SaveFilePicker
 	themeHook       WindowThemeHook
+	maximizeHook    WindowMaximizeHook
 
 	closeOnce sync.Once
 }
@@ -118,6 +119,9 @@ type SaveFilePicker func(ctx context.Context, title string, defaultFilename stri
 
 // WindowThemeHook notifies the native desktop window frame when the UI theme switches ("dark" | "light").
 type WindowThemeHook func(theme string)
+
+// WindowMaximizeHook toggles non-fullscreen native window maximize/zoom (macOS Zoom / Windows Maximize).
+type WindowMaximizeHook func()
 
 // SetDirectoryPicker registers the host OS directory picker implementation.
 func (k *Kernel) SetDirectoryPicker(fn DirectoryPicker) {
@@ -196,6 +200,23 @@ func (k *Kernel) ApplyWindowTheme(theme string) {
 	k.pickerMu.RUnlock()
 	if fn != nil {
 		fn(theme)
+	}
+}
+
+// SetWindowMaximizeHook registers a callback to toggle native non-fullscreen window maximize.
+func (k *Kernel) SetWindowMaximizeHook(fn WindowMaximizeHook) {
+	k.pickerMu.Lock()
+	k.maximizeHook = fn
+	k.pickerMu.Unlock()
+}
+
+// ToggleWindowMaximize invokes the native desktop window maximize/zoom toggle if available.
+func (k *Kernel) ToggleWindowMaximize() {
+	k.pickerMu.RLock()
+	fn := k.maximizeHook
+	k.pickerMu.RUnlock()
+	if fn != nil {
+		fn()
 	}
 }
 

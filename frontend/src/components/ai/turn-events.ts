@@ -282,3 +282,114 @@ export function buildTimelineItems(
 
   return items;
 }
+
+export interface TurnProcessSummary {
+  toolCount: number;
+  subagentCount: number;
+  intermediateCount: number;
+  hasError: boolean;
+}
+
+export type RenderTimelineBlock =
+  | {
+      kind: 'single';
+      item: TimelineItem;
+    }
+  | {
+      kind: 'turn_process';
+      id: string;
+      items: TimelineItem[];
+      summary: TurnProcessSummary;
+      isActive: boolean;
+    };
+
+function isTurnBoundaryItem(item: TimelineItem): boolean {
+  return (
+    item.kind === 'event' &&
+    (item.event.event_type === 'user_message' || item.event.event_type === 'mode_upgraded')
+  );
+}
+
+/**
+ * Groups completed multi-step assistant turns so intermediate process items (tool calls,
+ * subagents, intermediate messages, historical approvals, job callbacks) collapse cleanly
+ * into a single expandable summary section above the final assistant message.
+ */
+export function groupTimelineForRender(
+  items: TimelineItem[],
+  opts?: { isSessionActive?: boolean }
+): RenderTimelineBlock[] {
+  const blocks: RenderTimelineBlock[] = [];
+  const isSessionActive = Boolean(opts?.isSessionActive);
+
+  let segment: TimelineItem[] = [];
+
+  const flushSegment = (isLastSegment: boolean) => {
+    if (segment.length === 0) return;
+
+    let finalIdx = -1;
+    for (let i = segment.length - 1; i >= 0; i--) {
+      const it = segment[i];
+      if (it.kind === 'assistant' && Boolean(it.turnTelemetry)) {
+        finalIdx = i;
+        break;
+      }
+    }
+
+    if (finalIdx <= 0) {
+      for (const it of segment) {
+        blocks.push({ kind: 'single', item: it });
+      }
+      segment = [];
+      return;
+    }
+
+    const processItems = segment
+      .slice(0, finalIdx)
+      .filter((it) => !(it.kind === 'event' && it.event.event_type === 'approval_resolved'));
+
+    if (processItems.length > 0) {
+      let toolCount = 0;
+      let subagentCount = 0;
+      let intermediateCount = 0;
+      let hasError = false;
+      for (const p of processItems) {
+        if (p.kind === 'tool') {
+          toolCount += 1;
+          if (p.result?.is_error) hasError = true;
+        } else if (p.kind === 'subagent') {
+          subagentCount += 1;
+          if (p.completed?.error) hasError = true;
+        } else {
+          intermediateCount += 1;
+        }
+      }
+      blocks.push({
+        kind: 'turn_process',
+        id: `process-${segment[finalIdx].id}`,
+        items: processItems,
+        summary: { toolCount, subagentCount, intermediateCount, hasError },
+        isActive: isLastSegment && isSessionActive,
+      });
+    }
+
+    blocks.push({ kind: 'single', item: segment[finalIdx] });
+
+    for (let i = finalIdx + 1; i < segment.length; i++) {
+      blocks.push({ kind: 'single', item: segment[i] });
+    }
+    segment = [];
+  };
+
+  for (const item of items) {
+    if (isTurnBoundaryItem(item)) {
+      flushSegment(false);
+      blocks.push({ kind: 'single', item });
+    } else {
+      segment.push(item);
+    }
+  }
+  flushSegment(true);
+
+  return blocks;
+}
