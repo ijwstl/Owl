@@ -138,6 +138,13 @@ func (s *Store) ExportMarkdown(ctx context.Context, sessionID string, w io.Write
 			b.WriteString(p.Content)
 			b.WriteString("\n\n")
 
+		case sdk.EventContextCompacted:
+			if p, ok := parseContextCompactedEvent(ev); ok {
+				fmt.Fprintf(&b, "---\n\n### Context Compacted (%s · %d → %d est. tokens)\n\n", ts, p.EstimatedBeforeTokens, p.EstimatedAfterTokens)
+				b.WriteString(p.Summary)
+				b.WriteString("\n\n---\n\n")
+			}
+
 		case sdk.EventAssistantMessage:
 			var p AssistantMessagePayload
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -272,6 +279,12 @@ func (s *Store) ExportMarkdown(ctx context.Context, sessionID string, w io.Write
 			b.WriteString("</details>\n\n")
 
 		case sdk.EventSystemNotice:
+			if cp, ok := parseContextCompactedEvent(ev); ok {
+				fmt.Fprintf(&b, "---\n\n### Context Compacted (%s · %d → %d est. tokens)\n\n", ts, cp.EstimatedBeforeTokens, cp.EstimatedAfterTokens)
+				b.WriteString(cp.Summary)
+				b.WriteString("\n\n---\n\n")
+				continue
+			}
 			var p SystemNoticePayload
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {
 				continue

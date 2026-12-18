@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -114,6 +115,20 @@ func registerExtensionRoutes(v1 *gin.RouterGroup, svc *Services) {
 				return
 			}
 			c.JSON(http.StatusOK, view)
+		})
+
+		mcpGroup.POST("/import", func(c *gin.Context) {
+			var in mcp.ImportInput
+			if err := bindJSON(c, &in, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.MCP.ImportServers(c.Request.Context(), in)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, res)
 		})
 
 		servers := mcpGroup.Group("/servers")
@@ -271,12 +286,31 @@ func registerExtensionRoutes(v1 *gin.RouterGroup, svc *Services) {
 				Query:    c.Query("q"),
 				Kind:     c.Query("kind"),
 				SourceID: c.Query("source_id"),
+				Tag:      c.Query("tag"),
 			})
 			if err != nil {
 				respondServiceError(c, err)
 				return
 			}
 			c.JSON(http.StatusOK, list)
+		})
+
+		market.GET("/search", func(c *gin.Context) {
+			page, _ := strconv.Atoi(strings.TrimSpace(c.Query("page")))
+			pageSize, _ := strconv.Atoi(strings.TrimSpace(c.Query("page_size")))
+			res, err := svc.Market.SearchPage(c.Request.Context(), sdk.MarketQuery{
+				Query:    c.Query("q"),
+				Kind:     c.Query("kind"),
+				SourceID: c.Query("source_id"),
+				Tag:      c.Query("tag"),
+				Page:     page,
+				PageSize: pageSize,
+			})
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
 		})
 
 		market.POST("/install", func(c *gin.Context) {

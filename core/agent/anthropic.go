@@ -682,14 +682,21 @@ type anthropicMessage struct {
 	Content []anthropicContentBlock `json:"content"`
 }
 
+type anthropicImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
 type anthropicContentBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text,omitempty"`
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
+	Type      string                `json:"type"`
+	Text      string                `json:"text,omitempty"`
+	Source    *anthropicImageSource `json:"source,omitempty"`
+	ID        string                `json:"id,omitempty"`
+	Name      string                `json:"name,omitempty"`
+	Input     json.RawMessage       `json:"input,omitempty"`
+	ToolUseID string                `json:"tool_use_id,omitempty"`
+	Content   string                `json:"content,omitempty"`
 }
 
 type anthropicTool struct {
@@ -767,9 +774,31 @@ func buildAnthropicRequest(model string, req sdk.ChatRequest) anthropicMessagesR
 			}
 
 		case "user":
-			appendBlocks("user", []anthropicContentBlock{
-				{Type: "text", Text: m.Content},
-			})
+			blocks := make([]anthropicContentBlock, 0, 1+len(m.Images))
+			for _, img := range m.Images {
+				if strings.TrimSpace(img.Base64) == "" {
+					continue
+				}
+				mime := strings.TrimSpace(img.MIMEType)
+				if mime == "" {
+					mime = "image/png"
+				}
+				blocks = append(blocks, anthropicContentBlock{
+					Type: "image",
+					Source: &anthropicImageSource{
+						Type:      "base64",
+						MediaType: mime,
+						Data:      img.Base64,
+					},
+				})
+			}
+			if m.Content != "" || len(blocks) == 0 {
+				blocks = append(blocks, anthropicContentBlock{
+					Type: "text",
+					Text: m.Content,
+				})
+			}
+			appendBlocks("user", blocks)
 
 		case "assistant":
 			blocks := make([]anthropicContentBlock, 0, 1+len(m.ToolCalls))

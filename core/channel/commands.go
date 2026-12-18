@@ -99,6 +99,8 @@ func (r *CommandRouter) Handle(ctx context.Context, evt sdk.ChannelEvent) (Comma
 		return r.handleBind(ctx, channelID, externalChatID, senderID, rest)
 	case "export":
 		return r.handleExport(ctx, channelID, externalChatID, rest)
+	case "compact":
+		return r.handleCompact(ctx, channelID, externalChatID, rest)
 	case "cancel":
 		return r.handleCancel(ctx, channelID, externalChatID)
 	case "status":
@@ -119,6 +121,7 @@ func (r *CommandRouter) handleHelp() CommandResult {
 		"  /switch <id|index>            - Switch this chat to a session by 1-based index, full ID, or unique prefix",
 		"  /bind <workspace>             - Bind a workspace and upgrade the current session to task mode",
 		"  /export [jsonl|md]            - Export the current session as Markdown (default) or JSONL",
+		"  /compact [focus]              - Summarize earlier messages to free up context window space",
 		"  /cancel                       - Cancel the active run, pending approvals, and background jobs",
 		"  /status                       - Show session mode, status, workspace, model, approvals, and jobs",
 		"  /help                         - Show this help message",
@@ -487,6 +490,74 @@ func (r *CommandRouter) handleExport(ctx context.Context, channelID, externalCha
 		ExportFormat:  format,
 		ExportContent: buf.String(),
 		ReplyText:     fmt.Sprintf("Exported session %s as %s (%d bytes).", binding.SessionID, format, buf.Len()),
+	}, nil
+}
+
+func (r *CommandRouter) handleCompact(ctx context.Context, channelID, externalChatID, rest string) (CommandResult, error) {
+	if r.scheduler == nil {
+		return CommandResult{Handled: true}, errors.New("channel: scheduler is not configured")
+	}
+	if r.bindings == nil {
+		return CommandResult{Handled: true}, errors.New("channel: binding store is not configured")
+	}
+
+	binding, err := r.bindings.Get(ctx, channelID, externalChatID)
+	if errors.Is(err, sdk.ErrNotFound) {
+		return CommandResult{
+			Handled:   true,
+			ReplyText: "No session is currently bound to this chat. Use /new or /switch first.",
+		}, nil
+	}
+	if err != nil {
+		return CommandResult{Handled: true}, err
+	}
+
+	res, err := r.scheduler.CompactSession(ctx, binding.SessionID, strings.TrimSpace(rest))
+	if err != nil {
+		switch {
+		case errors.Is(err, session.ErrSessionBusy):
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: fmt.Sprintf("Cannot compact while session %s is busy. Use /cancel first or wait for completion.", shortID(binding.SessionID)),
+			}, nil
+		case errors.Is(err, session.ErrNothingToCompact):
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: "Conversation history is too short to compact yet (at least one completed turn is required).",
+			}, nil
+		case errors.Is(err, sdk.ErrNotFound):
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: fmt.Sprintf("Bound session %s no longer exists.", shortID(binding.SessionID)),
+			}, nil
+		default:
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: fmt.Sprintf("Context compaction failed: %v", err),
+			}, nil
+		}
+	}
+
+	savedPct := 0
+	if res.EstimatedBeforeTokens > 0 && res.EstimatedAfterTokens < res.EstimatedBeforeTokens {
+		savedPct = ((res.EstimatedBeforeTokens - res.EstimatedAfterTokens) * 100) / res.EstimatedBeforeTokens
+	}
+	reply := fmt.Sprintf(
+		"Context compacted (%d events summarized, %d recent messages kept): ~%d → ~%d tokens (saved ~%d%%).",
+		res.CompactedEventCount,
+		res.KeptRecentMessages,
+		res.EstimatedBeforeTokens,
+		res.EstimatedAfterTokens,
+		savedPct,
+	)
+	return CommandResult{
+		Handled:   true,
+		SessionID: binding.SessionID,
+		ReplyText: reply,
 	}, nil
 }
 

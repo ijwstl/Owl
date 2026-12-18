@@ -13,7 +13,6 @@ import {
   FolderOpen,
   FolderPlus,
   FilePlus2,
-  FileText,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -27,16 +26,20 @@ import {
   Zap,
   Layers,
   Search,
+  Sparkles,
   Copy,
   Check,
   GitFork,
   Undo2,
   X,
+  Upload,
+  Minimize2,
 } from 'lucide-react';
 import { owlApi, saveTextFile } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { SlotHost } from '../slots/SlotHost';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { FileTypeIcon } from '../components/FileTypeIcon';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { ModelSwitcherPopover } from '../components/ModelSwitcherPopover';
 import { ApprovalModePopover } from '../components/ApprovalModePopover';
@@ -70,11 +73,22 @@ import {
 import type {
   ApprovalEventPayload,
   ApprovalRecord,
+  ContextCompactedPayload,
   JobCallbackPayload,
   ModeUpgradedPayload,
+  SkillRecord,
   SystemNoticePayload,
   UserMessagePayload,
+  WorkspaceFileEntry,
 } from '../types/owl';
+import {
+  buildUserMessageContent,
+  isImageFilePath,
+  parseUserMessageContent,
+  summarizeUserMessagePreview,
+  type AttachedPathRef,
+  type InvokedSkillRef,
+} from '../utils/messageRefs';
 import {
   basename,
   formatDurationMs,
@@ -85,16 +99,54 @@ import {
   parseJsonSafe,
 } from '../utils/format';
 
-const SLASH_COMMANDS = [
-  { cmd: '/new', usage: '/new [chat|task] [workspace]' },
-  { cmd: '/sessions', usage: '/sessions [n]' },
-  { cmd: '/switch', usage: '/switch <id>' },
-  { cmd: '/bind', usage: '/bind <workspace>' },
-  { cmd: '/export', usage: '/export [jsonl|md]' },
-  { cmd: '/cancel', usage: '/cancel' },
-  { cmd: '/status', usage: '/status' },
-  { cmd: '/help', usage: '/help' },
+interface SlashCommandSpec {
+  cmd: string;
+  usage: string;
+  descKey: string;
+  takesArgs?: boolean;
+}
+
+const SLASH_COMMANDS: SlashCommandSpec[] = [
+  { cmd: '/new', usage: '/new [chat|task] [workspace]', descKey: 'chat.cmdDescNew', takesArgs: true },
+  { cmd: '/sessions', usage: '/sessions [n]', descKey: 'chat.cmdDescSessions' },
+  { cmd: '/switch', usage: '/switch <id|index>', descKey: 'chat.cmdDescSwitch', takesArgs: true },
+  { cmd: '/bind', usage: '/bind <workspace>', descKey: 'chat.cmdDescBind', takesArgs: true },
+  { cmd: '/export', usage: '/export [jsonl|md]', descKey: 'chat.cmdDescExport', takesArgs: true },
+  { cmd: '/compact', usage: '/compact [focus]', descKey: 'chat.cmdDescCompact', takesArgs: true },
+  { cmd: '/cancel', usage: '/cancel', descKey: 'chat.cmdDescCancel' },
+  { cmd: '/status', usage: '/status', descKey: 'chat.cmdDescStatus' },
+  { cmd: '/help', usage: '/help', descKey: 'chat.cmdDescHelp' },
 ];
+
+type ComposerTrigger =
+  | { kind: 'slash'; start: number; end: number; query: string; atStart: boolean }
+  | { kind: 'at'; start: number; end: number; query: string };
+
+function detectComposerTrigger(value: string, cursor: number): ComposerTrigger | null {
+  const safeCursor = Math.max(0, Math.min(cursor, value.length));
+  const before = value.slice(0, safeCursor);
+
+  // Find the nearest trigger token (`/` or `@`) preceded by start-of-string or whitespace, with no whitespace inside query.
+  let idx = before.length - 1;
+  while (idx >= 0) {
+    const ch = before[idx];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      return null;
+    }
+    if (ch === '/' || ch === '@') {
+      if (idx === 0 || /\s/.test(before[idx - 1])) {
+        const query = before.slice(idx + 1);
+        if (ch === '/') {
+          return { kind: 'slash', start: idx, end: safeCursor, query, atStart: idx === 0 };
+        }
+        return { kind: 'at', start: idx, end: safeCursor, query };
+      }
+      return null;
+    }
+    idx--;
+  }
+  return null;
+}
 
 function highlightPlainText(text: string, query: string): React.ReactNode {
   const q = query.trim();
@@ -135,7 +187,8 @@ function extractTimelineSearchText(item: TimelineItem): string {
   }
   const ev = item.event;
   if (ev.event_type === 'user_message') {
-    return parseJsonSafe<UserMessagePayload>(ev.payload)?.content ?? '';
+    const raw = parseJsonSafe<UserMessagePayload>(ev.payload)?.content ?? '';
+    return parseUserMessageContent(raw).text || raw;
   }
   if (ev.event_type === 'job_callback') {
     const p = parseJsonSafe<JobCallbackPayload>(ev.payload);
@@ -208,6 +261,8 @@ export const ChatWorkspace: React.FC = () => {
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const rightPanelOpen = useOwlStore((s) => s.rightPanelOpen);
   const pendingSearchJump = useOwlStore((s) => s.pendingSearchJump);
+  const commandNoticesBySession = useOwlStore((s) => s.commandNoticesBySession);
+  const pendingDroppedFiles = useOwlStore((s) => s.pendingDroppedFiles);
 
   const createSession = useOwlStore((s) => s.createSession);
   const renameSession = useOwlStore((s) => s.renameSession);
@@ -216,8 +271,11 @@ export const ChatWorkspace: React.FC = () => {
   const forkSession = useOwlStore((s) => s.forkSession);
   const rewindSession = useOwlStore((s) => s.rewindSession);
   const sendMessage = useOwlStore((s) => s.sendMessage);
+  const dismissCommandNotice = useOwlStore((s) => s.dismissCommandNotice);
+  const consumePendingDroppedFiles = useOwlStore((s) => s.consumePendingDroppedFiles);
   const cancelSession = useOwlStore((s) => s.cancelSession);
   const openPromptInspector = useOwlStore((s) => s.openPromptInspector);
+  const openFilePreview = useOwlStore((s) => s.openFilePreview);
   const setRightPanelOpen = useOwlStore((s) => s.setRightPanelOpen);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
   const openJobDetails = useOwlStore((s) => s.openJobDetails);
@@ -225,13 +283,19 @@ export const ChatWorkspace: React.FC = () => {
   const pushToast = useOwlStore((s) => s.pushToast);
 
   const [input, setInput] = useState('');
-  const [attachedPaths, setAttachedPaths] = useState<Array<{ path: string; isDir: boolean }>>([]);
+  const [cursorPos, setCursorPos] = useState(0);
+  const [attachedPaths, setAttachedPaths] = useState<AttachedPathRef[]>([]);
+  const [selectedSkills, setSelectedSkills] = useState<InvokedSkillRef[]>([]);
+  const [sessionSkills, setSessionSkills] = useState<SkillRecord[]>([]);
+  const [atFiles, setAtFiles] = useState<WorkspaceFileEntry[]>([]);
+  const [loadingAtFiles, setLoadingAtFiles] = useState(false);
+  const [menuDismissedAtKey, setMenuDismissedAtKey] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [showBindModal, setShowBindModal] = useState(false);
   const [bindWsId, setBindWsId] = useState('');
-  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
+  const [autocompleteIdx, setAutocompleteIdx] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [activeNavMarkerId, setActiveNavMarkerId] = useState<string | null>(null);
   const [focusedEventId, setFocusedEventId] = useState<string | null>(null);
@@ -240,6 +304,15 @@ export const ChatWorkspace: React.FC = () => {
   const [expandedProcessIds, setExpandedProcessIds] = useState<Record<string, boolean>>({});
   const [recallPopoverEventId, setRecallPopoverEventId] = useState<string | null>(null);
   const [recallingEventId, setRecallingEventId] = useState<string | null>(null);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    name: string;
+    path: string;
+  } | null>(null);
+  const [expandedCompactIds, setExpandedCompactIds] = useState<Record<string, boolean>>({});
+  const dragDepthRef = useRef(0);
 
   // In-conversation search state (Cmd/Ctrl + F)
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
@@ -248,6 +321,7 @@ export const ChatWorkspace: React.FC = () => {
   const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const autocompleteMenuRef = useRef<HTMLDivElement | null>(null);
   const stickyBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -311,7 +385,7 @@ export const ChatWorkspace: React.FC = () => {
       ? matchedItemIds[Math.min(chatSearchMatchIdx, matchedItemIds.length - 1)]
       : null;
 
-  // Quick-jump navigation rail markers: strictly user inputs only
+  // Quick-jump navigation rail markers: strictly user inputs only (stripped of raw attachment/skill headers)
   const navMarkers = useMemo<ChatNavMarker[]>(() => {
     const out: ChatNavMarker[] = [];
     let userIdx = 0;
@@ -319,7 +393,7 @@ export const ChatWorkspace: React.FC = () => {
       if (item.kind !== 'event' || item.event.event_type !== 'user_message') continue;
       userIdx++;
       const p = parseJsonSafe<UserMessagePayload>(item.event.payload);
-      const preview = (p?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 90);
+      const preview = summarizeUserMessagePreview(p?.content ?? '', 90);
       out.push({
         id: item.id,
         index: userIdx,
@@ -364,16 +438,126 @@ export const ChatWorkspace: React.FC = () => {
     return map;
   }, [events]);
 
-  const slashMatches = useMemo(() => {
-    if (!input.startsWith('/') || input.includes('\n')) return [];
-    const firstWord = input.split(/\s+/)[0].toLowerCase();
-    if (input.includes(' ')) return [];
-    return SLASH_COMMANDS.filter((item) => item.cmd.startsWith(firstWord));
-  }, [input]);
+  // Load active enabled skills for the current session (Global + bound Project) for `/` autocomplete
+  useEffect(() => {
+    if (!activeSessionId) {
+      setSessionSkills([]);
+      return;
+    }
+    let cancelled = false;
+    void owlApi
+      .getSessionCapabilities(activeSessionId)
+      .then((caps) => {
+        if (!cancelled) {
+          setSessionSkills((caps.skills ?? []).filter((s) => s.enabled));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSessionSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, activeSession?.mode, activeSession?.workspace_id]);
+
+  // Detect active `/` (skills + slash commands) or `@` (workspace / local files) trigger at cursor
+  const rawTrigger = useMemo(() => detectComposerTrigger(input, cursorPos), [input, cursorPos]);
+  const triggerKey = rawTrigger
+    ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}`
+    : null;
+  const activeTrigger =
+    rawTrigger && triggerKey !== menuDismissedAtKey ? rawTrigger : null;
+
+  // Live workspace file search when `@` trigger is open
+  useEffect(() => {
+    if (!activeTrigger || activeTrigger.kind !== 'at' || !activeWorkspace) {
+      setAtFiles([]);
+      setLoadingAtFiles(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingAtFiles(true);
+    const timer = window.setTimeout(() => {
+      void owlApi
+        .searchWorkspaceFiles(activeWorkspace.id, activeTrigger.query, 24)
+        .then((list) => {
+          if (!cancelled) {
+            setAtFiles(list);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setAtFiles([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingAtFiles(false);
+        });
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeTrigger?.kind, activeTrigger?.kind === 'at' ? activeTrigger.query : '', activeWorkspace]);
+
+  type AutocompleteOption =
+    | { kind: 'skill'; id: string; skill: SkillRecord }
+    | { kind: 'command'; id: string; command: SlashCommandSpec }
+    | { kind: 'file'; id: string; entry: WorkspaceFileEntry }
+    | { kind: 'browse_files'; id: string }
+    | { kind: 'browse_folders'; id: string };
+
+  const autocompleteOptions = useMemo<AutocompleteOption[]>(() => {
+    if (!activeTrigger) return [];
+    const q = activeTrigger.query.toLowerCase();
+
+    if (activeTrigger.kind === 'slash') {
+      const opts: AutocompleteOption[] = [];
+      for (const sk of sessionSkills) {
+        if (
+          !q ||
+          sk.key.toLowerCase().includes(q) ||
+          (sk.name || '').toLowerCase().includes(q) ||
+          (sk.description || '').toLowerCase().includes(q)
+        ) {
+          opts.push({ kind: 'skill', id: `skill:${sk.key}`, skill: sk });
+        }
+      }
+      if (activeTrigger.atStart) {
+        for (const cmd of SLASH_COMMANDS) {
+          if (!q || cmd.cmd.slice(1).startsWith(q) || cmd.cmd.toLowerCase().includes(q)) {
+            opts.push({ kind: 'command', id: `cmd:${cmd.cmd}`, command: cmd });
+          }
+        }
+      }
+      return opts;
+    }
+
+    // `@` file/folder trigger
+    const opts: AutocompleteOption[] = atFiles.map((entry) => ({
+      kind: 'file',
+      id: `file:${entry.path}`,
+      entry,
+    }));
+    opts.push({ kind: 'browse_files', id: 'action:browse_files' });
+    opts.push({ kind: 'browse_folders', id: 'action:browse_folders' });
+    return opts;
+  }, [activeTrigger, sessionSkills, atFiles]);
 
   useEffect(() => {
-    setSlashSelectedIdx(0);
-  }, [slashMatches.length]);
+    setAutocompleteIdx(0);
+  }, [autocompleteOptions.length, triggerKey]);
+
+  // Keep active keyboard-selected item inside `@` / `/` popover visible when navigating with ArrowUp / ArrowDown.
+  useEffect(() => {
+    if (!activeTrigger || autocompleteOptions.length === 0) return;
+    const menu = autocompleteMenuRef.current;
+    if (!menu) return;
+    const activeEl = menu.querySelector<HTMLElement>(
+      `[data-autocomplete-idx="${autocompleteIdx}"]`
+    );
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [autocompleteIdx, activeTrigger?.kind, triggerKey, autocompleteOptions.length]);
 
   const scheduleStickToBottom = useCallback(() => {
     if (!stickyBottomRef.current) return;
@@ -548,6 +732,8 @@ export const ChatWorkspace: React.FC = () => {
     }
     setEditingTitle(false);
     setAttachedPaths([]);
+    setSelectedSkills([]);
+    setMenuDismissedAtKey(null);
     setExpandedProcessIds({});
     setRecallPopoverEventId(null);
   }, [activeSessionId]);
@@ -559,14 +745,18 @@ export const ChatWorkspace: React.FC = () => {
       const restored = await rewindSession(activeSession.id, eventId);
       setRecallPopoverEventId(null);
       if (restored !== null) {
-        setInput(restored);
+        const parsed = parseUserMessageContent(restored);
+        setAttachedPaths(parsed.attachments);
+        setSelectedSkills(parsed.skills);
+        setInput(parsed.text);
+        setCursorPos(parsed.text.length);
         window.requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (el) {
             el.style.height = 'auto';
             el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
             el.focus();
-            el.setSelectionRange(restored.length, restored.length);
+            el.setSelectionRange(parsed.text.length, parsed.text.length);
           }
         });
       }
@@ -575,21 +765,170 @@ export const ChatWorkspace: React.FC = () => {
     }
   };
 
-  const appendAttachments = (paths: string[], isDir: boolean) => {
-    if (!paths.length) return;
+  const appendAttachmentItems = useCallback((items: AttachedPathRef[]) => {
+    if (!items.length) return;
     setAttachedPaths((prev) => {
       const existing = new Set(prev.map((item) => item.path));
-      const added: Array<{ path: string; isDir: boolean }> = [];
-      for (const raw of paths) {
-        const clean = raw.trim();
+      const added: AttachedPathRef[] = [];
+      for (const raw of items) {
+        const clean = (raw.path || '').trim();
         if (clean && !existing.has(clean)) {
           existing.add(clean);
-          added.push({ path: clean, isDir });
+          added.push({
+            path: clean,
+            isDir: Boolean(raw.isDir),
+            isImage: raw.isImage ?? (!raw.isDir && isImageFilePath(clean)),
+          });
         }
       }
-      return [...prev, ...added];
+      return added.length > 0 ? [...prev, ...added] : prev;
     });
     textareaRef.current?.focus();
+  }, []);
+
+  const appendAttachments = (paths: string[], isDir: boolean) => {
+    appendAttachmentItems(
+      paths.map((p) => ({ path: p, isDir, isImage: !isDir && isImageFilePath(p) }))
+    );
+  };
+
+  // Consume native OS drag-and-drop file paths pushed by Wails desktop window.
+  useEffect(() => {
+    if (activeAppView !== 'workbench' || !activeSessionId || pendingDroppedFiles.length === 0) {
+      return;
+    }
+    const items = consumePendingDroppedFiles();
+    if (items.length === 0) return;
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    appendAttachmentItems(
+      items.map((it) => ({
+        path: it.path,
+        isDir: it.is_dir,
+        isImage: it.is_image,
+      }))
+    );
+  }, [activeAppView, activeSessionId, pendingDroppedFiles, consumePendingDroppedFiles, appendAttachmentItems]);
+
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
+      reader.readAsDataURL(file);
+    });
+
+  const uploadAndAttachFiles = async (files: File[]) => {
+    if (!files.length || !activeSessionId) return;
+    const maxBytes = 15 * 1024 * 1024;
+    setUploadingAttachments(true);
+    try {
+      const uploaded: AttachedPathRef[] = [];
+      for (const file of files) {
+        if (file.size === 0) continue;
+        if (file.size > maxBytes) {
+          pushToast({
+            level: 'warn',
+            title: t('chat.attachmentTooLargeTitle'),
+            description: t('chat.attachmentTooLargeDesc', { name: file.name || 'image' }),
+          });
+          continue;
+        }
+        try {
+          const dataBase64 = await readFileAsBase64(file);
+          const fallbackExt =
+            file.type === 'image/png'
+              ? '.png'
+              : file.type === 'image/jpeg'
+              ? '.jpg'
+              : file.type === 'image/webp'
+              ? '.webp'
+              : file.type === 'image/gif'
+              ? '.gif'
+              : '';
+          const filename = file.name?.trim() || `pasted_${Date.now()}${fallbackExt || '.bin'}`;
+          const saved = await owlApi.uploadAttachment({
+            session_id: activeSessionId,
+            filename,
+            mime_type: file.type || undefined,
+            data_base64: dataBase64,
+          });
+          uploaded.push({
+            path: saved.path,
+            isDir: false,
+            isImage: saved.is_image,
+          });
+        } catch (err) {
+          pushToast({
+            level: 'error',
+            title: t('chat.attachmentUploadFailed'),
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (uploaded.length > 0) {
+        appendAttachmentItems(uploaded);
+      }
+    } finally {
+      setUploadingAttachments(false);
+    }
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const pastedFiles: File[] = [];
+    if (dt.items && dt.items.length > 0) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) pastedFiles.push(f);
+        }
+      }
+    } else if (dt.files && dt.files.length > 0) {
+      pastedFiles.push(...Array.from(dt.files));
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      void uploadAndAttachFiles(pastedFiles);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const dropped = Array.from(e.dataTransfer.files || []);
+    if (dropped.length > 0) {
+      void uploadAndAttachFiles(dropped);
+    }
   };
 
   const handleAttachFiles = async () => {
@@ -624,21 +963,100 @@ export const ChatWorkspace: React.FC = () => {
     }
   };
 
+  const stripActiveTrigger = (trigger: ComposerTrigger): { nextInput: string; nextCursor: number } => {
+    const before = input.slice(0, trigger.start);
+    const after = input.slice(trigger.end);
+    const nextInput = before + after;
+    return { nextInput, nextCursor: before.length };
+  };
+
+  const applyAutocompleteOption = (opt: AutocompleteOption) => {
+    if (!activeTrigger) return;
+
+    if (opt.kind === 'skill') {
+      const { nextInput, nextCursor } = stripActiveTrigger(activeTrigger);
+      setSelectedSkills((prev) =>
+        prev.some((s) => s.key === opt.skill.key)
+          ? prev
+          : [...prev, { key: opt.skill.key, name: opt.skill.name || opt.skill.key }]
+      );
+      setInput(nextInput);
+      setCursorPos(nextCursor);
+      setMenuDismissedAtKey(null);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+      return;
+    }
+
+    if (opt.kind === 'command') {
+      const nextVal = opt.command.takesArgs ? `${opt.command.cmd} ` : opt.command.cmd;
+      setInput(nextVal);
+      setCursorPos(nextVal.length);
+      setMenuDismissedAtKey(`slash:0:${opt.command.cmd.slice(1)}`);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextVal.length, nextVal.length);
+        }
+      });
+      return;
+    }
+
+    if (opt.kind === 'file') {
+      const { nextInput, nextCursor } = stripActiveTrigger(activeTrigger);
+      appendAttachments([opt.entry.path], opt.entry.is_dir);
+      setInput(nextInput);
+      setCursorPos(nextCursor);
+      setMenuDismissedAtKey(null);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+      return;
+    }
+
+    if (opt.kind === 'browse_files') {
+      const { nextInput, nextCursor } = stripActiveTrigger(activeTrigger);
+      setInput(nextInput);
+      setCursorPos(nextCursor);
+      setMenuDismissedAtKey(null);
+      void handleAttachFiles();
+      return;
+    }
+
+    if (opt.kind === 'browse_folders') {
+      const { nextInput, nextCursor } = stripActiveTrigger(activeTrigger);
+      setInput(nextInput);
+      setCursorPos(nextCursor);
+      setMenuDismissedAtKey(null);
+      void handleAttachFolders();
+    }
+  };
+
   const handleSend = async () => {
-    if (!activeSessionId || (!input.trim() && attachedPaths.length === 0) || sending) return;
-    const attachmentPrefix = attachedPaths
-      .map((item) =>
-        item.isDir ? `[Attached Folder: ${item.path}]` : `[Attached File: ${item.path}]`
-      )
-      .join('\n');
-    const text = attachmentPrefix
-      ? input.trim()
-        ? `${attachmentPrefix}\n\n${input}`
-        : attachmentPrefix
-      : input;
+    if (
+      !activeSessionId ||
+      (!input.trim() && attachedPaths.length === 0 && selectedSkills.length === 0) ||
+      sending
+    ) {
+      return;
+    }
+    const text = buildUserMessageContent(input, attachedPaths, selectedSkills);
 
     setInput('');
+    setCursorPos(0);
     setAttachedPaths([]);
+    setSelectedSkills([]);
+    setMenuDismissedAtKey(null);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -689,22 +1107,38 @@ export const ChatWorkspace: React.FC = () => {
       return;
     }
 
-    if (slashMatches.length > 0) {
+    if (activeTrigger && autocompleteOptions.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSlashSelectedIdx((i) => (i + 1) % slashMatches.length);
+        setAutocompleteIdx((i) => (i + 1) % autocompleteOptions.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSlashSelectedIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+        setAutocompleteIdx((i) => (i - 1 + autocompleteOptions.length) % autocompleteOptions.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (triggerKey) setMenuDismissedAtKey(triggerKey);
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-        const chosen = slashMatches[slashSelectedIdx];
-        if (chosen && input.trim() !== chosen.cmd) {
+        const chosen = autocompleteOptions[autocompleteIdx];
+        if (chosen) {
+          // If the user already typed an exact zero-arg command (e.g. "/help") and hits Enter, execute it directly!
+          if (
+            e.key === 'Enter' &&
+            chosen.kind === 'command' &&
+            !chosen.command.takesArgs &&
+            input.trim().toLowerCase() === chosen.command.cmd
+          ) {
+            e.preventDefault();
+            void handleSend();
+            return;
+          }
           e.preventDefault();
-          setInput(`${chosen.cmd} `);
+          applyAutocompleteOption(chosen);
           return;
         }
       }
@@ -775,7 +1209,24 @@ export const ChatWorkspace: React.FC = () => {
       : 'text-ink-muted';
 
   return (
-    <main className="flex flex-1 min-w-0 flex-col bg-canvas">
+    <main
+      data-file-drop-target="true"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative flex flex-1 min-w-0 flex-col bg-canvas"
+    >
+      {/* Drag-and-Drop Overlay */}
+      {isDragOver && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-500/65 bg-canvas/88 backdrop-blur-sm select-none">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/12 text-emerald-500">
+            <Upload className="h-6 w-6" />
+          </div>
+          <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
+          <p className="text-xs text-ink-muted">{t('chat.dropFilesHint')}</p>
+        </div>
+      )}
       {/* Minimal Breadcrumb Header (Antigravity / Codex style) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 select-none">
         <div className="flex items-center gap-2 min-w-0 text-sm">
@@ -837,8 +1288,8 @@ export const ChatWorkspace: React.FC = () => {
           )}
         </div>
 
-        {/* Right Header Actions */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Right Header Actions — unified compact pure-icon buttons with tight spacing (2.2) */}
+        <div className="flex items-center gap-0.5 shrink-0">
           <Button
             variant="ghost"
             size="icon"
@@ -847,49 +1298,62 @@ export const ChatWorkspace: React.FC = () => {
               window.setTimeout(() => chatSearchInputRef.current?.focus(), 10);
             }}
             title={t('chat.findInChatTooltip')}
+            aria-label={t('chat.findInChatTooltip')}
+            className={`h-7 w-7 ${
+              chatSearchOpen ? 'bg-active text-ink' : 'text-ink-muted hover:text-ink'
+            }`}
           >
             <Search className="h-4 w-4" />
           </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={() =>
               void toggleSessionIncognito(activeSession.id, !activeSession.incognito)
             }
             title={t('chat.incognitoTooltip')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+            aria-label={t('chat.incognito')}
+            className={`h-7 w-7 ${
               activeSession.incognito
-                ? 'border-hairline-strong bg-active text-ink font-medium'
-                : 'border-transparent text-ink-muted hover:bg-hover hover:text-ink'
+                ? 'border border-hairline-strong bg-active text-ink'
+                : 'text-ink-muted hover:text-ink'
             }`}
           >
-            <EyeOff className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">{t('chat.incognito')}</span>
-          </button>
+            <EyeOff className="h-4 w-4" />
+          </Button>
 
           <Button
             variant="ghost"
             size="icon"
             onClick={() => setRightPanelTab('terminal')}
             title={t('details.tabTerminal')}
+            aria-label={t('details.tabTerminal')}
+            className="h-7 w-7 text-ink-muted hover:text-ink"
           >
             <Terminal className="h-4 w-4" />
           </Button>
 
           <Button
             variant="ghost"
-            size="sm"
+            size="icon"
             onClick={() => openPromptInspector()}
             title={t('chat.promptInspector')}
-            className="h-8 px-2.5 text-xs"
+            aria-label={t('chat.promptInspector')}
+            className="h-7 w-7 text-ink-muted hover:text-ink"
           >
-            <FileCode2 className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">{t('chat.promptInspector')}</span>
+            <FileCode2 className="h-4 w-4" />
           </Button>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" title={t('chat.exportConversation')}>
+              <Button
+                variant="ghost"
+                size="icon"
+                title={t('chat.exportConversation')}
+                aria-label={t('chat.exportConversation')}
+                className="h-7 w-7 text-ink-muted hover:text-ink"
+              >
                 <Download className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -907,7 +1371,7 @@ export const ChatWorkspace: React.FC = () => {
             slotId="conversation.header.actions"
             sessionId={activeSession.id}
             workspaceId={activeSession.workspace_id}
-            className="flex items-center gap-1"
+            className="flex items-center gap-0.5"
           />
 
           <Button
@@ -915,6 +1379,10 @@ export const ChatWorkspace: React.FC = () => {
             size="icon"
             onClick={() => setRightPanelOpen(!rightPanelOpen)}
             title={t('chat.toggleDetailsPanel')}
+            aria-label={t('chat.toggleDetailsPanel')}
+            className={`h-7 w-7 ${
+              rightPanelOpen ? 'bg-active text-ink' : 'text-ink-muted hover:text-ink'
+            }`}
           >
             {rightPanelOpen ? (
               <PanelRightClose className="h-4 w-4" />
@@ -1191,6 +1659,9 @@ export const ChatWorkspace: React.FC = () => {
               switch (ev.event_type) {
                 case 'user_message': {
                   const p = parseJsonSafe<UserMessagePayload>(ev.payload);
+                  const parsedMsg = parseUserMessageContent(p?.content ?? '');
+                  const hasRefs =
+                    parsedMsg.skills.length > 0 || parsedMsg.attachments.length > 0;
                   const popoverOpen = recallPopoverEventId === ev.id;
                   const isRecalling = recallingEventId === ev.id;
                   return (
@@ -1255,13 +1726,112 @@ export const ChatWorkspace: React.FC = () => {
                       </Popover>
 
                       <div
-                        className={`max-w-[85%] rounded-2xl border border-hairline bg-elevated px-4 py-3 text-[0.98rem] leading-relaxed text-ink whitespace-pre-wrap select-text cursor-text ${
+                        className={`max-w-[85%] rounded-2xl border border-hairline bg-elevated px-4 py-3 text-[0.98rem] leading-relaxed text-ink select-text cursor-text space-y-2 ${
                           isHighlightedCard ? 'ring-1 ring-amber-400/80' : ''
                         }`}
                       >
-                        {effectiveSearchQuery
-                          ? highlightPlainText(p?.content ?? '', effectiveSearchQuery)
-                          : p?.content ?? ''}
+                        {hasRefs && (() => {
+                          const imageAtts = parsedMsg.attachments.filter(
+                            (a) => !a.isDir && (a.isImage || isImageFilePath(a.path))
+                          );
+                          const otherAtts = parsedMsg.attachments.filter(
+                            (a) => a.isDir || !(a.isImage || isImageFilePath(a.path))
+                          );
+                          return (
+                            <div className="space-y-2 select-none">
+                              {imageAtts.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {imageAtts.map((img) => {
+                                    const imgUrl = owlApi.attachmentFileUrl(img.path, {
+                                      sessionId: activeSession.id,
+                                      workspaceId: activeSession.workspace_id,
+                                    });
+                                    const label = basename(img.path) || img.path;
+                                    return (
+                                      <button
+                                        key={`img:${img.path}`}
+                                        type="button"
+                                        title={label}
+                                        onClick={() =>
+                                          setLightboxImage({
+                                            url: imgUrl,
+                                            name: label,
+                                            path: img.path,
+                                          })
+                                        }
+                                        className="group relative overflow-hidden rounded-xl border border-hairline bg-panel hover:border-hairline-strong transition-colors"
+                                      >
+                                        <img
+                                          src={imgUrl}
+                                          alt={label}
+                                          loading="lazy"
+                                          className="max-h-40 max-w-[220px] object-cover block"
+                                        />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {(parsedMsg.skills.length > 0 || otherAtts.length > 0) && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {parsedMsg.skills.map((sk) => (
+                                    <span
+                                      key={`sk:${sk.key}`}
+                                      title={`/${sk.key}`}
+                                      className="inline-flex items-center gap-1 rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-xs font-medium text-teal-600 dark:text-teal-300"
+                                    >
+                                      <Sparkles className="h-3 w-3 shrink-0" />
+                                      <span className="truncate max-w-[180px]">{sk.name}</span>
+                                    </span>
+                                  ))}
+                                  {otherAtts.map((att) =>
+                                    att.isDir ? (
+                                      <span
+                                        key={`dir:${att.path}`}
+                                        title={att.path}
+                                        className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-panel px-2 py-0.5 text-xs text-ink-secondary max-w-[240px]"
+                                      >
+                                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/80" />
+                                        <span className="truncate font-mono">
+                                          {basename(att.path) || att.path}
+                                        </span>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        key={`file:${att.path}`}
+                                        type="button"
+                                        title={att.path}
+                                        onClick={() =>
+                                          openFilePreview({
+                                            path: att.path,
+                                            sessionId: activeSession.id,
+                                            workspaceId: activeSession.workspace_id,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-panel px-2 py-0.5 text-xs text-ink hover:border-hairline-strong hover:bg-hover transition-colors max-w-[240px]"
+                                      >
+                                        <FileTypeIcon
+                                          filename={basename(att.path) || att.path}
+                                          className="h-3.5 w-3.5 shrink-0"
+                                        />
+                                        <span className="truncate font-mono">
+                                          {basename(att.path) || att.path}
+                                        </span>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        {parsedMsg.text && (
+                          <div className="whitespace-pre-wrap">
+                            {effectiveSearchQuery
+                              ? highlightPlainText(parsedMsg.text, effectiveSearchQuery)
+                              : parsedMsg.text}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -1365,7 +1935,93 @@ export const ChatWorkspace: React.FC = () => {
                   );
                 }
 
+                case 'context_compacted': {
+                  const p = parseJsonSafe<ContextCompactedPayload>(ev.payload);
+                  if (!p) return null;
+                  const isOpen = Boolean(expandedCompactIds[ev.id]);
+                  return (
+                    <div
+                      key={ev.id}
+                      data-event-id={ev.id}
+                      className="rounded-xl border border-teal-500/30 bg-teal-500/5 px-3.5 py-2.5 text-xs space-y-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedCompactIds((prev) => ({ ...prev, [ev.id]: !isOpen }))
+                        }
+                        className="flex w-full items-center justify-between gap-2 text-left select-none"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Minimize2 className="h-3.5 w-3.5 shrink-0 text-teal-500" />
+                          <span className="font-medium text-ink">
+                            {t('chat.contextCompactedTitle')}
+                          </span>
+                          <span className="font-mono text-[11px] text-ink-muted truncate">
+                            {formatTokenCount(p.estimated_before_tokens)} →{' '}
+                            {formatTokenCount(p.estimated_after_tokens)}
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0">
+                          {isOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                      </button>
+                      {isOpen && p.summary && (
+                        <div className="rounded-lg border border-hairline bg-panel/80 p-2.5 text-xs text-ink-secondary whitespace-pre-wrap select-text cursor-text leading-relaxed">
+                          {p.summary}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 case 'system_notice': {
+                  const cp = parseJsonSafe<ContextCompactedPayload & { kind?: string }>(ev.payload);
+                  if (cp?.kind === 'context_compacted' && cp.summary) {
+                    const isOpen = Boolean(expandedCompactIds[ev.id]);
+                    return (
+                      <div
+                        key={ev.id}
+                        data-event-id={ev.id}
+                        className="rounded-xl border border-teal-500/30 bg-teal-500/5 px-3.5 py-2.5 text-xs space-y-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedCompactIds((prev) => ({ ...prev, [ev.id]: !isOpen }))
+                          }
+                          className="flex w-full items-center justify-between gap-2 text-left select-none"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Minimize2 className="h-3.5 w-3.5 shrink-0 text-teal-500" />
+                            <span className="font-medium text-ink">
+                              {t('chat.contextCompactedTitle')}
+                            </span>
+                            <span className="font-mono text-[11px] text-ink-muted truncate">
+                              {formatTokenCount(cp.estimated_before_tokens)} →{' '}
+                              {formatTokenCount(cp.estimated_after_tokens)}
+                            </span>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0">
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+                        </button>
+                        {isOpen && (
+                          <div className="rounded-lg border border-hairline bg-panel/80 p-2.5 text-xs text-ink-secondary whitespace-pre-wrap select-text cursor-text leading-relaxed">
+                            {cp.summary}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
                   const p = parseJsonSafe<SystemNoticePayload>(ev.payload);
                   if (!p?.message) return null;
                   return (
@@ -1467,6 +2123,43 @@ export const ChatWorkspace: React.FC = () => {
               });
             })()}
 
+            {/* Local Slash Command Outputs (/help, /status, /sessions, etc.) */}
+            {(commandNoticesBySession[activeSession.id] ?? []).map((notice) => (
+              <div
+                key={notice.id}
+                className="rounded-xl border border-hairline bg-panel/75 p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-mono text-ink-secondary">
+                    <Terminal className="h-3.5 w-3.5 text-ink-muted" />
+                    <span className="font-medium text-ink">{notice.command}</span>
+                    <span className="text-ink-muted">· {formatTime(notice.timestamp)}</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(notice.reply)}
+                      title={t('common.copy')}
+                      className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dismissCommandNotice(activeSession.id, notice.id)}
+                      title={t('common.close')}
+                      className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                <pre className="owl-code-surface rounded-lg border border-zinc-800/90 bg-[#14161a] p-3 font-mono text-xs leading-relaxed text-zinc-200 overflow-x-auto whitespace-pre-wrap select-text cursor-text">
+                  {notice.reply}
+                </pre>
+              </div>
+            ))}
+
             {/* Isolated Live Streaming Assistant Reply + Live Speed Telemetry */}
             <LiveStreamingReply
               sessionId={activeSession.id}
@@ -1502,33 +2195,182 @@ export const ChatWorkspace: React.FC = () => {
       {/* Floating Rounded Composer (Antigravity / Codex style) */}
       <div className="shrink-0 px-5 pb-4 pt-1 select-none">
         <div className="relative mx-auto max-w-[820px]">
-          {/* Slash Command Autocomplete Popover */}
-          {slashMatches.length > 0 && (
-            <div className="absolute bottom-full left-0 right-0 mb-2 z-20 rounded-xl border border-hairline-strong bg-panel p-1.5 shadow-2xl">
-              {slashMatches.map((item, idx) => (
-                <button
-                  key={item.cmd}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setInput(`${item.cmd} `);
-                    textareaRef.current?.focus();
-                  }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                    idx === slashSelectedIdx
-                      ? 'bg-active text-ink'
-                      : 'text-ink-secondary hover:bg-hover'
-                  }`}
-                >
-                  <span className="font-mono font-medium text-ink">{item.usage}</span>
-                </button>
-              ))}
+          {/* Unified `/` (Skills + Slash Commands) & `@` (Workspace/Local Files) Autocomplete Popover */}
+          {activeTrigger && (autocompleteOptions.length > 0 || loadingAtFiles) && (
+            <div
+              ref={autocompleteMenuRef}
+              className="absolute bottom-full left-0 right-0 mb-2 z-20 max-h-72 overflow-y-auto rounded-xl border border-hairline-strong bg-panel p-1.5 shadow-2xl space-y-1"
+            >
+              {activeTrigger.kind === 'slash' ? (
+                <>
+                  {autocompleteOptions.some((o) => o.kind === 'skill') && (
+                    <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                      {t('chat.slashGroupSkills')}
+                    </div>
+                  )}
+                  {autocompleteOptions.map((opt, idx) => {
+                    const isFirstCmd =
+                      opt.kind === 'command' &&
+                      (idx === 0 || autocompleteOptions[idx - 1].kind !== 'command');
+                    return (
+                      <React.Fragment key={opt.id}>
+                        {isFirstCmd && (
+                          <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted border-t border-hairline/60 mt-1">
+                            {t('chat.slashGroupCommands')}
+                          </div>
+                        )}
+                        {opt.kind === 'skill' ? (
+                          <button
+                            type="button"
+                            data-autocomplete-idx={idx}
+                            onMouseEnter={() => setAutocompleteIdx(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyAutocompleteOption(opt);
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                              idx === autocompleteIdx
+                                ? 'bg-active text-ink'
+                                : 'text-ink-secondary hover:bg-hover'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Sparkles className="h-3.5 w-3.5 shrink-0 text-teal-500" />
+                              <span className="font-mono font-medium text-ink shrink-0">
+                                /{opt.skill.key}
+                              </span>
+                              <span className="text-ink-secondary truncate">
+                                {opt.skill.name !== opt.skill.key ? opt.skill.name : ''}
+                                {opt.skill.description ? ` — ${opt.skill.description}` : ''}
+                              </span>
+                            </div>
+                            <Badge variant="secondary" className="text-[10px] shrink-0">
+                              {opt.skill.scope === 'global'
+                                ? t('common.global')
+                                : t('common.project')}
+                            </Badge>
+                          </button>
+                        ) : opt.kind === 'command' ? (
+                          <button
+                            type="button"
+                            data-autocomplete-idx={idx}
+                            onMouseEnter={() => setAutocompleteIdx(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyAutocompleteOption(opt);
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                              idx === autocompleteIdx
+                                ? 'bg-active text-ink'
+                                : 'text-ink-secondary hover:bg-hover'
+                            }`}
+                          >
+                            <span className="font-mono font-medium text-ink shrink-0">
+                              {opt.command.usage}
+                            </span>
+                            <span className="text-[11px] text-ink-muted truncate">
+                              {t(opt.command.descKey)}
+                            </span>
+                          </button>
+                        ) : null}
+                      </React.Fragment>
+                    );
+                  })}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                    <span>
+                      {activeWorkspace
+                        ? t('chat.atGroupWorkspaceFiles', { name: activeWorkspace.name })
+                        : t('chat.atGroupLocalFiles')}
+                    </span>
+                    {loadingAtFiles && <span className="font-normal">{t('common.loading')}</span>}
+                  </div>
+                  {autocompleteOptions.map((opt, idx) => {
+                    const isFirstBrowse =
+                      opt.kind === 'browse_files' &&
+                      idx > 0 &&
+                      autocompleteOptions[idx - 1].kind === 'file';
+                    if (opt.kind === 'file') {
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-autocomplete-idx={idx}
+                          onMouseEnter={() => setAutocompleteIdx(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            applyAutocompleteOption(opt);
+                          }}
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                            idx === autocompleteIdx
+                              ? 'bg-active text-ink'
+                              : 'text-ink-secondary hover:bg-hover'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {opt.entry.is_dir ? (
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/80" />
+                            ) : (
+                              <FileTypeIcon
+                                filename={opt.entry.name}
+                                className="h-3.5 w-3.5 shrink-0"
+                              />
+                            )}
+                            <span className="font-medium text-ink truncate shrink-0 max-w-[200px]">
+                              {opt.entry.name}
+                            </span>
+                            <span className="font-mono text-[11px] text-ink-muted truncate">
+                              {opt.entry.relative_path}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    }
+                    if (opt.kind === 'browse_files' || opt.kind === 'browse_folders') {
+                      return (
+                        <React.Fragment key={opt.id}>
+                          {isFirstBrowse && <div className="border-t border-hairline/60 my-1" />}
+                          <button
+                            type="button"
+                            data-autocomplete-idx={idx}
+                            onMouseEnter={() => setAutocompleteIdx(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyAutocompleteOption(opt);
+                            }}
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                              idx === autocompleteIdx
+                                ? 'bg-active text-ink'
+                                : 'text-ink-secondary hover:bg-hover'
+                            }`}
+                          >
+                            {opt.kind === 'browse_files' ? (
+                              <>
+                                <FilePlus2 className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                                <span>{t('chat.atBrowseLocalFiles')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <FolderPlus className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                                <span>{t('chat.atBrowseLocalFolders')}</span>
+                              </>
+                            )}
+                          </button>
+                        </React.Fragment>
+                      );
+                    }
+                    return null;
+                  })}
+                </>
+              )}
             </div>
           )}
 
           {/* Two-Layer Rounded Composer Shell (Fig 4 style) */}
           <div className="rounded-2xl border border-hairline-strong bg-panel/75 p-1.5 shadow-lg">
-            {/* Top Context Strip: Bound Project + Attached Files/Folders */}
+            {/* Top Context Strip: Bound Project + Selected Skills + Attached Files/Folders */}
             <div className="flex flex-wrap items-center gap-1.5 px-2 pt-0.5 pb-1.5 text-xs">
               {activeWorkspace ? (
                 <>
@@ -1579,30 +2421,99 @@ export const ChatWorkspace: React.FC = () => {
                 </button>
               )}
 
-              {attachedPaths.map((item) => (
+              {selectedSkills.map((sk) => (
                 <span
-                  key={item.path}
-                  title={item.path}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-xs text-ink max-w-[220px]"
+                  key={`sel-sk:${sk.key}`}
+                  title={`/${sk.key}`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-teal-500/35 bg-teal-500/10 px-2 py-0.5 text-xs text-teal-600 dark:text-teal-300 max-w-[200px]"
                 >
-                  {item.isDir ? (
-                    <Folder className="h-3 w-3 text-ink-muted shrink-0" />
-                  ) : (
-                    <FileText className="h-3 w-3 text-ink-muted shrink-0" />
-                  )}
-                  <span className="truncate font-mono">{basename(item.path) || item.path}</span>
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span className="truncate font-medium">{sk.name}</span>
                   <button
                     type="button"
                     onClick={() =>
-                      setAttachedPaths((prev) => prev.filter((p) => p.path !== item.path))
+                      setSelectedSkills((prev) => prev.filter((item) => item.key !== sk.key))
                     }
-                    className="text-ink-muted hover:text-rose-400 transition-colors shrink-0"
+                    className="text-teal-500/80 hover:text-rose-400 transition-colors shrink-0"
                     aria-label={t('common.delete')}
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </span>
               ))}
+
+              {attachedPaths.map((item) => {
+                const isImg = !item.isDir && (item.isImage || isImageFilePath(item.path));
+                const label = basename(item.path) || item.path;
+                if (isImg) {
+                  const thumbUrl = owlApi.attachmentFileUrl(item.path, {
+                    sessionId: activeSession.id,
+                    workspaceId: activeSession.workspace_id,
+                  });
+                  return (
+                    <span
+                      key={item.path}
+                      title={item.path}
+                      className="group relative inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated pl-1 pr-1.5 py-0.5 text-xs text-ink max-w-[220px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({ url: thumbUrl, name: label, path: item.path })
+                        }
+                        className="h-7 w-7 overflow-hidden rounded border border-hairline/70 shrink-0 bg-panel"
+                      >
+                        <img
+                          src={thumbUrl}
+                          alt={label}
+                          className="h-full w-full object-cover block"
+                        />
+                      </button>
+                      <span className="truncate font-mono text-[11px]">{label}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachedPaths((prev) => prev.filter((p) => p.path !== item.path))
+                        }
+                        className="text-ink-muted hover:text-rose-400 transition-colors shrink-0"
+                        aria-label={t('common.delete')}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                }
+                return (
+                  <span
+                    key={item.path}
+                    title={item.path}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-xs text-ink max-w-[220px]"
+                  >
+                    {item.isDir ? (
+                      <Folder className="h-3 w-3 text-amber-500/80 shrink-0" />
+                    ) : (
+                      <FileTypeIcon filename={label} className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate font-mono">{label}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachedPaths((prev) => prev.filter((p) => p.path !== item.path))
+                      }
+                      className="text-ink-muted hover:text-rose-400 transition-colors shrink-0"
+                      aria-label={t('common.delete')}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
+
+              {uploadingAttachments && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-[11px] text-ink-muted">
+                  {t('chat.uploadingAttachment')}
+                </span>
+              )}
             </div>
 
             {/* Inner Elevated Input Card */}
@@ -1620,10 +2531,21 @@ export const ChatWorkspace: React.FC = () => {
                 }}
                 onChange={(e) => {
                   setInput(e.target.value);
+                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                  setMenuDismissedAtKey(null);
                   e.target.style.height = 'auto';
                   e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
                 }}
+                onSelect={(e) => {
+                  const target = e.target as HTMLTextAreaElement;
+                  setCursorPos(target.selectionStart ?? input.length);
+                }}
+                onKeyUp={(e) => {
+                  const target = e.target as HTMLTextAreaElement;
+                  setCursorPos(target.selectionStart ?? input.length);
+                }}
                 onKeyDown={handleComposerKeyDown}
+                onPaste={handleComposerPaste}
                 placeholder={
                   isRunning
                     ? t('chat.composerPlaceholderBusy')
@@ -1718,7 +2640,12 @@ export const ChatWorkspace: React.FC = () => {
                   ) : (
                     <button
                       type="button"
-                      disabled={(!input.trim() && attachedPaths.length === 0) || sending}
+                      disabled={
+                        (!input.trim() &&
+                          attachedPaths.length === 0 &&
+                          selectedSkills.length === 0) ||
+                        sending
+                      }
                       onClick={() => void handleSend()}
                       title={t('chat.send')}
                       aria-label={t('chat.send')}
@@ -1770,6 +2697,34 @@ export const ChatWorkspace: React.FC = () => {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Image Attachment Lightbox Preview */}
+      <Dialog
+        open={Boolean(lightboxImage)}
+        onOpenChange={(open) => {
+          if (!open) setLightboxImage(null);
+        }}
+      >
+        <DialogContent className="max-w-3xl p-4">
+          <DialogHeader>
+            <DialogTitle className="truncate pr-6 text-sm font-mono">
+              {lightboxImage?.name}
+            </DialogTitle>
+            <DialogDescription className="truncate font-mono text-xs">
+              {lightboxImage?.path}
+            </DialogDescription>
+          </DialogHeader>
+          {lightboxImage && (
+            <div className="flex items-center justify-center overflow-auto rounded-xl border border-hairline bg-canvas p-2 max-h-[70vh]">
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.name}
+                className="max-h-[65vh] max-w-full object-contain rounded-lg"
+              />
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </main>

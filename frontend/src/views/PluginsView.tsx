@@ -15,12 +15,11 @@ import {
   FolderPlus,
   Layers,
   Palette,
-  Play,
   Puzzle,
   RefreshCw,
   RotateCw,
   ShieldCheck,
-  Sparkles,
+  Store,
   Trash2,
   Upload,
   Wrench,
@@ -40,7 +39,7 @@ import { Badge } from '../components/ui/badge';
 import { Switch } from '../components/ui/switch';
 import { Input } from '../components/ui/input';
 
-type PluginCenterTab = 'installed' | 'demos' | 'slots';
+type PluginCenterTab = 'installed' | 'slots';
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -55,11 +54,11 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 export const PluginsView: React.FC = () => {
   const { t } = useTranslation();
   const plugins = useOwlStore((s) => s.plugins);
-  const pluginDemos = useOwlStore((s) => s.pluginDemos);
   const activePluginAppId = useOwlStore((s) => s.activePluginAppId);
   const setActivePluginAppId = useOwlStore((s) => s.setActivePluginAppId);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
   const openSettingsTab = useOwlStore((s) => s.openSettingsTab);
+  const openSkillsToolsTab = useOwlStore((s) => s.openSkillsToolsTab);
   const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
   const refreshPlugins = useOwlStore((s) => s.refreshPlugins);
   const pushToast = useOwlStore((s) => s.pushToast);
@@ -80,8 +79,6 @@ export const PluginsView: React.FC = () => {
   useEffect(() => {
     void refreshPlugins();
   }, [refreshPlugins]);
-
-  const installedIdSet = useMemo(() => new Set(plugins.map((p) => p.id)), [plugins]);
 
   const filteredSlots = useMemo(() => {
     return tierFilter === 'all'
@@ -189,27 +186,6 @@ export const PluginsView: React.FC = () => {
           .finally(() => setBusyId(null));
       },
     });
-  };
-
-  const handleInstallDemo = async (demoId: string, name: string) => {
-    setBusyId(demoId);
-    try {
-      await owlApi.installPluginDemo(demoId);
-      await refreshPlugins();
-      setActiveTab('installed');
-      pushToast({
-        level: 'success',
-        title: t('plugins.installedToast', { name }),
-      });
-    } catch (err) {
-      pushToast({
-        level: 'error',
-        title: t('plugins.installFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setBusyId(null);
-    }
   };
 
   const handlePickAndInstallDir = async () => {
@@ -375,12 +351,6 @@ export const PluginsView: React.FC = () => {
                   icon: <Puzzle className="h-3.5 w-3.5" />,
                 },
                 {
-                  id: 'demos' as const,
-                  label: t('plugins.tabDemos'),
-                  count: pluginDemos.length,
-                  icon: <Sparkles className="h-3.5 w-3.5" />,
-                },
-                {
                   id: 'slots' as const,
                   label: t('plugins.tabSlots'),
                   count: localSlots.length,
@@ -428,17 +398,20 @@ export const PluginsView: React.FC = () => {
                     </p>
                   </div>
                   <div className="flex items-center justify-center gap-2 pt-2">
-                    <Button size="sm" onClick={() => setActiveTab('demos')}>
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>{t('plugins.exploreDemosBtn')}</span>
-                    </Button>
                     <Button
-                      variant="secondary"
                       size="sm"
                       onClick={() => void handlePickAndInstallDir()}
                     >
                       <FolderPlus className="h-3.5 w-3.5" />
                       <span>{t('plugins.installFolderBtn')}</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => zipInputRef.current?.click()}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{t('plugins.installZipBtn')}</span>
                     </Button>
                   </div>
                 </div>
@@ -543,6 +516,12 @@ export const PluginsView: React.FC = () => {
                                   theme:{themeName}
                                 </span>
                               ))}
+                              {p.registered_market && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 font-mono text-[10px] text-teal-600 dark:text-teal-300">
+                                  <Store className="h-2.5 w-2.5" />
+                                  market:{p.registered_market}
+                                </span>
+                              )}
                               {p.active_slots.map((sl) => (
                                 <span
                                   key={sl.id}
@@ -566,6 +545,17 @@ export const PluginsView: React.FC = () => {
                               >
                                 <Palette className="h-3 w-3" />
                                 <span>{t('plugins.openThemeSettings')}</span>
+                              </Button>
+                            )}
+                            {p.registered_market && p.enabled && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => openSkillsToolsTab('market')}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                <Store className="h-3 w-3" />
+                                <span>{t('plugins.openMarketView')}</span>
                               </Button>
                             )}
                             {sidebarAppSlot && p.enabled && (
@@ -705,92 +695,18 @@ export const PluginsView: React.FC = () => {
                   })}
                 </div>
               )}
-            </>
-          )}
-
-          {/* TAB 2: Built-in Phase 3 Showcase Demos & Local Path Install */}
-          {activeTab === 'demos' && (
-            <div className="space-y-6">
-              <div className="grid gap-4 md:grid-cols-2">
-                {pluginDemos.map((demo) => {
-                  const alreadyInstalled = installedIdSet.has(demo.id);
-                  const isBusy = busyId === demo.id;
-                  return (
-                    <div
-                      key={demo.id}
-                      className="rounded-xl border border-hairline bg-elevated p-5 flex flex-col justify-between gap-4"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-sm font-semibold text-ink">{demo.name}</h3>
-                              <Badge
-                                variant={
-                                  demo.runtime_kind === 'subprocess' ? 'default' : 'warning'
-                                }
-                                className="text-[10px]"
-                              >
-                                {demo.runtime_kind === 'subprocess'
-                                  ? t('plugins.runtimeSubprocess')
-                                  : t('plugins.runtimeFrontend')}
-                              </Badge>
-                            </div>
-                            <p className="font-mono text-[11px] text-ink-muted">{demo.id}</p>
-                          </div>
-                        </div>
-
-                        <p className="text-xs text-ink-secondary leading-relaxed">
-                          {demo.description}
-                        </p>
-
-                        <div className="flex flex-wrap gap-1.5">
-                          {demo.highlights.map((hl) => (
-                            <span
-                              key={hl}
-                              className="rounded-md border border-hairline bg-panel px-2 py-0.5 font-mono text-[10px] text-ink-secondary"
-                            >
-                              {hl}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 border-t border-hairline pt-3">
-                        <span className="text-[11px] text-ink-muted">
-                          {t('plugins.permissionsAndKV', { count: demo.permissions.length })}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant={alreadyInstalled ? 'secondary' : 'default'}
-                          disabled={isBusy}
-                          onClick={() => void handleInstallDemo(demo.id, demo.name)}
-                        >
-                          {alreadyInstalled ? (
-                            <>
-                              <RotateCw className="h-3.5 w-3.5" />
-                              <span>{t('plugins.reinstallBtn')}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Play className="h-3.5 w-3.5" />
-                              <span>{t('plugins.installDemoBtn')}</span>
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Manual Local Directory Install Card */}
+              {/* Manual Local Directory Install & Developer Guide Card */}
               <div className="rounded-xl border border-hairline bg-elevated p-5 space-y-3">
-                <div className="flex items-center gap-2">
-                  <Download className="h-4 w-4 text-ink" />
-                  <h3 className="text-sm font-semibold text-ink">
-                    {t('plugins.manualInstallTitle')}
-                  </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Download className="h-4 w-4 text-ink" />
+                    <h3 className="text-sm font-semibold text-ink">
+                      {t('plugins.manualInstallTitle')}
+                    </h3>
+                  </div>
+                  <span className="font-mono text-[11px] text-ink-muted">
+                    docs/PLUGIN_DEVELOPMENT.md
+                  </span>
                 </div>
                 <p className="text-xs text-ink-secondary">{t('plugins.manualInstallDesc')}</p>
                 <form onSubmit={(e) => void handleInstallManualDir(e)} className="flex gap-2">
@@ -810,10 +726,10 @@ export const PluginsView: React.FC = () => {
                   </Button>
                 </form>
               </div>
-            </div>
+            </>
           )}
 
-          {/* TAB 3: Live 3-Tier UI Slot Architecture Inspector */}
+          {/* TAB 2: Live 3-Tier UI Slot Architecture Inspector */}
           {activeTab === 'slots' && (
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">

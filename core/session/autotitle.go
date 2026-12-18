@@ -2,11 +2,25 @@ package session
 
 import (
 	"context"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/owl-agent/owl/pkg/sdk"
+)
+
+const (
+	autoTitleTimeout   = 25 * time.Second
+	maxCJKTitleRunes   = 12
+	maxASCIITitleRunes = 32
+)
+
+var (
+	reThinkBlock  = regexp.MustCompile(`(?is)<think>.*?</think>`)
+	reTitlePrefix = regexp.MustCompile(`^(?:标题|会话标题|title)\s*[:：\-]\s*`)
 )
 
 func isDefaultSessionTitle(title string) bool {
@@ -19,56 +33,144 @@ func isDefaultSessionTitle(title string) bool {
 	}
 }
 
-// maybeScheduleAutoTitle asynchronously calls the Light (or active) LLM to generate a concise
-// conversation title after the first completed turn of a root session with a default title.
-func (r *sessionRunner) maybeScheduleAutoTitle(sess *sdk.Session, history []sdk.ChatMessage, assistantReply string) {
+// extractUserPromptMeta separates leading control lines (`[Attached File: ...]`, `[Attached Folder: ...]`,
+// `[Skill: ...]`) from the clean user prompt text.
+func extractUserPromptMeta(raw string) (cleanText string, attachedNames []string, skillKeys []string) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	var bodyLines []string
+	inHeader := true
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if inHeader {
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[Attached File:") && strings.HasSuffix(trimmed, "]") {
+				p := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached File:"), "]"))
+				if p != "" {
+					attachedNames = append(attachedNames, filepath.Base(p))
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[Attached Image:") && strings.HasSuffix(trimmed, "]") {
+				p := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached Image:"), "]"))
+				if p != "" {
+					attachedNames = append(attachedNames, filepath.Base(p))
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[Attached Folder:") && strings.HasSuffix(trimmed, "]") {
+				p := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached Folder:"), "]"))
+				if p != "" {
+					attachedNames = append(attachedNames, filepath.Base(p))
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[Skill:") && strings.HasSuffix(trimmed, "]") {
+				val := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Skill:"), "]"))
+				if idx := strings.Index(val, "|"); idx >= 0 {
+					val = strings.TrimSpace(val[:idx])
+				}
+				if val != "" {
+					skillKeys = append(skillKeys, val)
+				}
+				continue
+			}
+			inHeader = false
+		}
+		bodyLines = append(bodyLines, line)
+	}
+	return strings.TrimSpace(strings.Join(bodyLines, "\n")), attachedNames, skillKeys
+}
+
+// maybeScheduleAutoTitleFromPrompt asynchronously calls the Light (or active) LLM immediately
+// upon the first user message of a root session with a default title, generating a concise
+// title (~10 Chinese characters or fewer) solely from the user's first input.
+func (s *Scheduler) maybeScheduleAutoTitleFromPrompt(sess *sdk.Session, rawUserInput string) {
+	if s == nil || s.store == nil || s.modelResolver == nil {
+		return
+	}
 	if sess == nil || sess.ParentSessionID != "" || !isDefaultSessionTitle(sess.Title) {
 		return
 	}
 
-	var firstUser string
-	userCount := 0
-	for _, m := range history {
-		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
-			userCount++
-			if firstUser == "" {
-				firstUser = strings.TrimSpace(m.Content)
-			}
-		}
-	}
-	// Only trigger automatically on the first exchange so user renames are never overwritten.
-	if firstUser == "" || userCount > 2 {
+	promptForTitle := buildPromptForTitle(rawUserInput)
+	if promptForTitle == "" {
 		return
 	}
 
-	s := r.scheduler
-	if s == nil || s.store == nil || s.modelResolver == nil {
+	// Ensure we trigger at most once concurrently per session.
+	s.mu.Lock()
+	if s.autoTitling == nil {
+		s.autoTitling = make(map[string]struct{})
+	}
+	if _, already := s.autoTitling[sess.ID]; already {
+		s.mu.Unlock()
 		return
 	}
+	s.autoTitling[sess.ID] = struct{}{}
+	s.mu.Unlock()
 
 	sessCopy := *sess
+	baseCtx := s.appCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer func() {
+			s.mu.Lock()
+			delete(s.autoTitling, sessCopy.ID)
+			s.mu.Unlock()
+		}()
+
+		ctx, cancel := context.WithTimeout(baseCtx, autoTitleTimeout)
 		defer cancel()
 
-		// Re-check DB in case the user manually renamed the session while the turn was finishing.
+		// Confirm session still has a default title and has not been manually renamed.
 		latest, err := s.store.GetSession(ctx, sessCopy.ID)
 		if err != nil || latest == nil || !isDefaultSessionTitle(latest.Title) {
 			return
 		}
 
-		title := s.generateTitleWithLLM(ctx, &sessCopy, firstUser, assistantReply)
+		title := s.generateTitleWithLLM(ctx, &sessCopy, promptForTitle)
 		if title == "" {
-			title = fallbackTitleFromPrompt(firstUser)
+			title = fallbackTitleFromPrompt(rawUserInput)
 		}
 		if title == "" {
+			return
+		}
+
+		// Re-check DB right before persisting so a manual rename during LLM latency always wins.
+		latest, err = s.store.GetSession(ctx, sessCopy.ID)
+		if err != nil || latest == nil || !isDefaultSessionTitle(latest.Title) {
 			return
 		}
 		_ = s.store.UpdateTitle(ctx, sessCopy.ID, title)
 	}()
 }
 
-func (s *Scheduler) generateTitleWithLLM(ctx context.Context, sess *sdk.Session, userMsg, assistantMsg string) string {
+func buildPromptForTitle(rawUserInput string) string {
+	clean, files, skills := extractUserPromptMeta(rawUserInput)
+	if clean != "" {
+		return clean
+	}
+	if len(files) > 0 {
+		limit := len(files)
+		if limit > 3 {
+			limit = 3
+		}
+		return "查看文件: " + strings.Join(files[:limit], ", ")
+	}
+	if len(skills) > 0 {
+		return "使用技能: " + skills[0]
+	}
+	return strings.TrimSpace(rawUserInput)
+}
+
+func (s *Scheduler) generateTitleWithLLM(ctx context.Context, sess *sdk.Session, userMsg string) string {
 	cfg := s.currentConfig()
 	targetSess := *sess
 	// Prefer configured Light model for fast/cheap title generation when available.
@@ -85,26 +187,25 @@ func (s *Scheduler) generateTitleWithLLM(ctx context.Context, sess *sdk.Session,
 		return ""
 	}
 
-	uSnippet := truncateRunes(userMsg, 400)
-	aSnippet := truncateRunes(assistantMsg, 400)
-
+	uSnippet := truncateRunes(userMsg, 500)
 	temp := 0.2
 	req := sdk.ChatRequest{
-		SessionID:   sess.ID,
-		ProviderID:  provider.ID(),
-		Model:       modelName,
-		Temperature: &temp,
-		MaxTokens:   48,
+		SessionID:      sess.ID,
+		ProviderID:     provider.ID(),
+		Model:          modelName,
+		Temperature:    &temp,
+		MaxTokens:      128,
+		ThinkingEffort: "off",
 		Messages: []sdk.ChatMessage{
 			{
 				Role: "system",
-				Content: "Generate a concise, descriptive conversation title in the same language as the user's message. " +
-					"Output ONLY the title text without quotes, markdown, numbering, or trailing punctuation. " +
-					"Keep it under 16 Chinese characters or 7 English words.",
+				Content: "Generate a very concise, accurate conversation title based ONLY on the user's first message, in the exact same language as the user. " +
+					"Output ONLY the title text without quotes, brackets, markdown, numbering, prefixes, or trailing punctuation. " +
+					"Strictly keep Chinese titles within 10 characters (10字以内) and English titles within 5 words.",
 			},
 			{
 				Role:    "user",
-				Content: "User: " + uSnippet + "\n\nAssistant: " + aSnippet,
+				Content: uSnippet,
 			},
 		},
 	}
@@ -125,14 +226,30 @@ func (s *Scheduler) generateTitleWithLLM(ctx context.Context, sess *sdk.Session,
 	return sanitizeGeneratedTitle(sb.String())
 }
 
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}
+
 func sanitizeGeneratedTitle(raw string) string {
-	s := strings.TrimSpace(raw)
-	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
-		s = strings.TrimSpace(s[:idx])
+	s := reThinkBlock.ReplaceAllString(raw, "")
+	s = strings.TrimSpace(s)
+	// Pick first non-empty line in case the model added blank leading lines or an explanation below.
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			s = trimmed
+			break
+		}
 	}
 	for {
 		next := strings.TrimSpace(s)
-		next = strings.TrimRight(next, "。.!！?？:：;；")
+		next = reTitlePrefix.ReplaceAllString(next, "")
+		next = strings.TrimRight(next, "。.!！?？:：;；,，")
 		next = strings.Trim(next, "\"'`“”‘’《》【】[]()#*:- ")
 		next = strings.TrimSpace(next)
 		if next == s {
@@ -143,26 +260,27 @@ func sanitizeGeneratedTitle(raw string) string {
 	if s == "" {
 		return ""
 	}
-	return truncateRunes(s, 40)
+	if containsCJK(s) {
+		return truncateRunes(s, maxCJKTitleRunes)
+	}
+	return truncateRunes(s, maxASCIITitleRunes)
 }
 
 func fallbackTitleFromPrompt(prompt string) string {
-	lines := strings.Split(strings.ReplaceAll(prompt, "\r\n", "\n"), "\n")
-	for _, line := range lines {
-		s := strings.TrimSpace(line)
-		if s == "" || strings.HasPrefix(s, "[Attached File:") || strings.HasPrefix(s, "[Attached Folder:") {
-			continue
-		}
-		return truncateRunes(s, 24)
-	}
-	s := strings.TrimSpace(prompt)
-	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	if s == "" {
+	clean := buildPromptForTitle(prompt)
+	if clean == "" {
 		return ""
 	}
-	return truncateRunes(s, 24)
+	if idx := strings.IndexAny(clean, "\r\n"); idx >= 0 {
+		clean = strings.TrimSpace(clean[:idx])
+	}
+	if clean == "" {
+		return ""
+	}
+	if containsCJK(clean) {
+		return truncateRunes(clean, 10)
+	}
+	return truncateRunes(clean, 24)
 }
 
 func truncateRunes(s string, max int) string {

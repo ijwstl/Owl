@@ -5,6 +5,7 @@ import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import type { SessionSearchHit } from '../types/owl';
 import { formatRelativeTime } from '../utils/format';
+import { stripMessageRefTags } from '../utils/messageRefs';
 import { Dialog, DialogContent } from './ui/dialog';
 import { Badge } from './ui/badge';
 
@@ -203,7 +204,7 @@ export const GlobalSearchModal: React.FC = () => {
                     </div>
                     {hit.snippet && (
                       <p className="mt-1 pl-5.5 text-xs text-ink-muted line-clamp-2 leading-relaxed">
-                        {highlightSnippet(hit.snippet, query)}
+                        {highlightSnippet(stripMessageRefTags(hit.snippet) || hit.snippet, query)}
                       </p>
                     )}
                   </button>

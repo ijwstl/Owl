@@ -320,7 +320,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req sdk.ChatRequest) (<
 		req.ThinkingEffort = modelCaps.ThinkingEffort
 	}
 
-	payload := buildOpenAIChatRequest(model, req)
+	payload := buildOpenAIChatRequestForBaseURL(callCfg.baseURL, model, req)
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completions request: %w", err)
@@ -926,14 +926,21 @@ func AggregateStream(ch <-chan sdk.ChatChunk, onDelta func(sdk.ChatChunk)) (*sdk
 // --- OpenAI wire protocol types & helpers ---
 
 type openAIChatRequest struct {
-	Model           string              `json:"model"`
-	Messages        []openAIMessage     `json:"messages"`
-	Tools           []openAITool        `json:"tools,omitempty"`
-	Temperature     *float64            `json:"temperature,omitempty"`
-	MaxTokens       int                 `json:"max_tokens,omitempty"`
-	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
-	Stream          bool                `json:"stream"`
-	StreamOptions   *openAIStreamOption `json:"stream_options,omitempty"`
+	Model           string                `json:"model"`
+	Messages        []openAIMessage       `json:"messages"`
+	Tools           []openAITool          `json:"tools,omitempty"`
+	Temperature     *float64              `json:"temperature,omitempty"`
+	MaxTokens       int                   `json:"max_tokens,omitempty"`
+	ReasoningEffort string                `json:"reasoning_effort,omitempty"`
+	EnableThinking  *bool                 `json:"enable_thinking,omitempty"`
+	ThinkingBudget  int                   `json:"thinking_budget,omitempty"`
+	Thinking        *openAIThinkingToggle `json:"thinking,omitempty"`
+	Stream          bool                  `json:"stream"`
+	StreamOptions   *openAIStreamOption   `json:"stream_options,omitempty"`
+}
+
+type openAIThinkingToggle struct {
+	Type string `json:"type"` // "enabled" | "disabled"
 }
 
 type openAIStreamOption struct {
@@ -942,10 +949,20 @@ type openAIStreamOption struct {
 
 type openAIMessage struct {
 	Role       string           `json:"role"`
-	Content    *string          `json:"content,omitempty"`
+	Content    any              `json:"content,omitempty"`
 	Name       string           `json:"name,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAIContentPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openAIImageURL `json:"image_url,omitempty"`
+}
+
+type openAIImageURL struct {
+	URL string `json:"url"`
 }
 
 type openAIToolCall struct {
@@ -1144,6 +1161,10 @@ type toolCallAccumulator struct {
 }
 
 func buildOpenAIChatRequest(model string, req sdk.ChatRequest) openAIChatRequest {
+	return buildOpenAIChatRequestForBaseURL("", model, req)
+}
+
+func buildOpenAIChatRequestForBaseURL(baseURL, model string, req sdk.ChatRequest) openAIChatRequest {
 	msgs := make([]openAIMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		om := openAIMessage{
@@ -1168,7 +1189,31 @@ func buildOpenAIChatRequest(model string, req sdk.ChatRequest) openAIChatRequest
 				})
 			}
 		}
-		if m.Content != "" || len(m.ToolCalls) == 0 {
+		if m.Role == "user" && len(m.Images) > 0 {
+			parts := make([]openAIContentPart, 0, 1+len(m.Images))
+			if m.Content != "" {
+				parts = append(parts, openAIContentPart{
+					Type: "text",
+					Text: m.Content,
+				})
+			}
+			for _, img := range m.Images {
+				if strings.TrimSpace(img.Base64) == "" {
+					continue
+				}
+				mime := strings.TrimSpace(img.MIMEType)
+				if mime == "" {
+					mime = "image/png"
+				}
+				parts = append(parts, openAIContentPart{
+					Type: "image_url",
+					ImageURL: &openAIImageURL{
+						URL: "data:" + mime + ";base64," + img.Base64,
+					},
+				})
+			}
+			om.Content = parts
+		} else if m.Content != "" || len(m.ToolCalls) == 0 {
 			c := m.Content
 			om.Content = &c
 		}
@@ -1194,10 +1239,49 @@ func buildOpenAIChatRequest(model string, req sdk.ChatRequest) openAIChatRequest
 		}
 	}
 
-	var reasoningEffort string
-	switch NormalizeThinkingEffort(req.ThinkingEffort) {
-	case "low", "medium", "high":
-		reasoningEffort = NormalizeThinkingEffort(req.ThinkingEffort)
+	var (
+		reasoningEffort string
+		enableThinking  *bool
+		thinkingBudget  int
+		thinkingToggle  *openAIThinkingToggle
+	)
+	effort := NormalizeThinkingEffort(req.ThinkingEffort)
+	lowerBase := strings.ToLower(strings.TrimSpace(baseURL))
+	isDashScope := strings.Contains(lowerBase, "dashscope") || strings.Contains(lowerBase, "modelscope.cn")
+	isZhipu := strings.Contains(lowerBase, "bigmodel.cn")
+	isVolcengine := strings.Contains(lowerBase, "volces.com")
+
+	switch {
+	case isDashScope && effort != "":
+		if effort == "off" {
+			f := false
+			enableThinking = &f
+		} else {
+			t := true
+			enableThinking = &t
+			switch effort {
+			case "low":
+				thinkingBudget = 2048
+			case "medium":
+				thinkingBudget = 8192
+			case "high":
+				thinkingBudget = 24576
+			}
+		}
+	case (isZhipu || isVolcengine) && effort != "":
+		if effort == "off" {
+			thinkingToggle = &openAIThinkingToggle{Type: "disabled"}
+		} else {
+			thinkingToggle = &openAIThinkingToggle{Type: "enabled"}
+			if isVolcengine {
+				reasoningEffort = effort
+			}
+		}
+	default:
+		switch effort {
+		case "low", "medium", "high":
+			reasoningEffort = effort
+		}
 	}
 
 	return openAIChatRequest{
@@ -1207,6 +1291,9 @@ func buildOpenAIChatRequest(model string, req sdk.ChatRequest) openAIChatRequest
 		Temperature:     req.Temperature,
 		MaxTokens:       req.MaxTokens,
 		ReasoningEffort: reasoningEffort,
+		EnableThinking:  enableThinking,
+		ThinkingBudget:  thinkingBudget,
+		Thinking:        thinkingToggle,
 		Stream:          true,
 		StreamOptions:   &openAIStreamOption{IncludeUsage: true},
 	}

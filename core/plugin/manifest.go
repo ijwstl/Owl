@@ -31,6 +31,7 @@ const (
 	PermToolsRegister = "tools:register"
 	PermHooksRegister = "hooks:register"
 	PermThemeRegister = "ui:themes"
+	PermMarketProvide = "market:provide"
 )
 
 var validPermissions = map[string]bool{
@@ -43,6 +44,7 @@ var validPermissions = map[string]bool{
 	PermToolsRegister: true,
 	PermHooksRegister: true,
 	PermThemeRegister: true,
+	PermMarketProvide: true,
 }
 
 var validSlotIDs = map[string]bool{
@@ -142,6 +144,15 @@ type ActiveTheme struct {
 	CSS         string            `json:"css,omitempty"`
 }
 
+// MarketDecl declares a pluggable Skill/MCP marketplace provider exposed by a subprocess plugin
+// over JSON-RPC 2.0 (`market.search` and `market.get_item`).
+type MarketDecl struct {
+	ID          string   `json:"id,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Kinds       []string `json:"kinds,omitempty"` // optional subset of ["skill", "mcp"]
+}
+
 // Manifest is the canonical plugin.json schema.
 type Manifest struct {
 	ID           string         `json:"id"`
@@ -157,6 +168,7 @@ type Manifest struct {
 	Hooks        []HookDecl     `json:"hooks,omitempty"`
 	UI           *UIDecl        `json:"ui,omitempty"`
 	Themes       []ThemeDecl    `json:"themes,omitempty"`
+	Market       *MarketDecl    `json:"market,omitempty"`
 	ConfigSchema map[string]any `json:"config_schema,omitempty"`
 }
 
@@ -193,6 +205,7 @@ type PluginRecord struct {
 	RegisteredTools  []string       `json:"registered_tools"`
 	RegisteredHooks  []string       `json:"registered_hooks"`
 	RegisteredThemes []string       `json:"registered_themes"`
+	RegisteredMarket string         `json:"registered_market,omitempty"`
 	ActiveSlots      []ActiveSlot   `json:"active_slots"`
 	InstalledAt     int64          `json:"installed_at"`
 	UpdatedAt       int64          `json:"updated_at"`
@@ -367,6 +380,34 @@ func (m *Manifest) Validate() error {
 			}
 			th.CSSEntry = cssEntry
 		}
+	}
+
+	if m.Market != nil {
+		if !m.HasPermission(PermMarketProvide) {
+			return fmt.Errorf("plugin %q: declares market without %q permission", m.ID, PermMarketProvide)
+		}
+		if m.Runtime != RuntimeSubprocess && m.Runtime != RuntimeBuiltin {
+			return fmt.Errorf("plugin %q: market provider requires subprocess or builtin runtime", m.ID)
+		}
+		m.Market.ID = strings.TrimSpace(m.Market.ID)
+		if m.Market.ID == "" {
+			m.Market.ID = m.ID
+		}
+		if !IsValidPluginID(m.Market.ID) {
+			return fmt.Errorf("plugin %q: invalid market id %q", m.ID, m.Market.ID)
+		}
+		m.Market.Name = strings.TrimSpace(m.Market.Name)
+		if m.Market.Name == "" {
+			m.Market.Name = m.Name
+		}
+		cleanKinds := make([]string, 0, len(m.Market.Kinds))
+		for _, k := range m.Market.Kinds {
+			k = strings.ToLower(strings.TrimSpace(k))
+			if k == "skill" || k == "mcp" {
+				cleanKinds = append(cleanKinds, k)
+			}
+		}
+		m.Market.Kinds = cleanKinds
 	}
 
 	return nil

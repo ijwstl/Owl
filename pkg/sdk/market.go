@@ -16,12 +16,14 @@ type ToolMetadata struct {
 	Enabled       bool      `json:"enabled"`
 }
 
-// MarketSource describes a configured catalog feed (built-in open-source catalog, Git raw URL, or HTTP JSON).
+// MarketSource describes a configured catalog feed or plugin provider
+// (built-in open-source catalog, market plugin, Git raw URL, or HTTP JSON).
 type MarketSource struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
-	Kind      string `json:"kind"` // "builtin" | "http_json" | "git_raw"
+	Kind      string `json:"kind"` // "builtin" | "plugin" | "http_json" | "git_raw"
 	URL       string `json:"url"`
+	PluginID  string `json:"plugin_id,omitempty"`
 	Enabled   bool   `json:"enabled"`
 	Builtin   bool   `json:"builtin,omitempty"`
 	CreatedAt int64  `json:"created_at,omitempty"`
@@ -68,15 +70,42 @@ type MarketItem struct {
 	MCPTemplate   *MarketMCPTemplate   `json:"mcp_template,omitempty"`
 }
 
-// MarketQuery filters items searched across configured marketplace sources.
+// MarketQuery filters and paginates items searched across configured marketplace sources/plugins.
 type MarketQuery struct {
 	Query    string `json:"query,omitempty"`
-	Kind     string `json:"kind,omitempty"` // "" | "skill" | "mcp"
-	SourceID string `json:"source_id,omitempty"`
+	Kind     string `json:"kind,omitempty"`      // "" | "skill" | "mcp"
+	SourceID string `json:"source_id,omitempty"` // filter by source or plugin market ID
+	Tag      string `json:"tag,omitempty"`
+	Page     int    `json:"page,omitempty"`      // 1-based page number (0 defaults to 1)
+	PageSize int    `json:"page_size,omitempty"` // items per page (0 defaults to 12 in paginated search)
+}
+
+// MarketSearchResult wraps a paginated slice of MarketItems together with total count metadata.
+type MarketSearchResult struct {
+	Items    []MarketItem `json:"items"`
+	Total    int          `json:"total"`
+	Page     int          `json:"page"`
+	PageSize int          `json:"page_size"`
+	HasMore  bool         `json:"has_more"`
+}
+
+// MarketCatalogProvider is the minimal pluggable marketplace contract for external Go providers
+// and runtime market plugins (which only need to implement search and item detail lookup).
+type MarketCatalogProvider interface {
+	ID() string
+	Name() string
+	SearchPage(ctx context.Context, q MarketQuery) (*MarketSearchResult, error)
+	GetItem(ctx context.Context, itemID string) (*MarketItem, error)
+}
+
+// PaginatedMarketProvider is an optional extension of MarketProvider supporting native pagination.
+type PaginatedMarketProvider interface {
+	MarketProvider
+	SearchPage(ctx context.Context, q MarketQuery) (*MarketSearchResult, error)
 }
 
 // MarketProvider abstracts Skill/MCP/Plugin marketplace discovery so Owl ships with an
-// open-source default market while enterprises can swap in an authenticated internal registry.
+// open-source default market while enterprises and plugins can plug in additional registries.
 type MarketProvider interface {
 	ID() string
 	Name() string

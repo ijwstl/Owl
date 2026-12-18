@@ -12,7 +12,6 @@ import (
 	owl "github.com/owl-agent/owl"
 	desktop "github.com/owl-agent/owl/builtin/channel-desktop"
 	"github.com/owl-agent/owl/core/kernel"
-	"github.com/owl-agent/owl/core/plugin"
 )
 
 const appVersion = "0.1.0"
@@ -20,12 +19,7 @@ const appVersion = "0.1.0"
 func main() {
 	webAddr := flag.String("web", "", "Run Owl in local HTTP/SPA web mode on the given address (e.g. 127.0.0.1:18420)")
 	dataDir := flag.String("data-dir", "", "Override Owl data directory (defaults to OS Application Support / XDG data dir)")
-	demoInspector := flag.Bool("plugin-demo-inspector", false, "Run the built-in external JSON-RPC demo plugin subprocess worker on stdio")
 	flag.Parse()
-
-	if *demoInspector {
-		os.Exit(plugin.RunDemoInspectorWorker())
-	}
 
 	appCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

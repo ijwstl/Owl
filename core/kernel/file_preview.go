@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -433,4 +434,158 @@ func (s *WorkspaceService) RevealFile(ctx context.Context, rawPath, sessionID, w
 	}
 	go func() { _ = cmd.Wait() }()
 	return resolved, nil
+}
+
+// WorkspaceFileEntry describes a file or directory inside a workspace returned for `@` autocomplete.
+type WorkspaceFileEntry struct {
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path"`
+	Name         string `json:"name"`
+	IsDir        bool   `json:"is_dir"`
+	RootName     string `json:"root_name,omitempty"`
+}
+
+// SearchFiles walks the mounted roots of workspaceID and returns files/folders matching query
+// for fast `@` mention autocomplete in the chat composer.
+func (s *WorkspaceService) SearchFiles(ctx context.Context, workspaceID, query string, limit int) ([]WorkspaceFileEntry, error) {
+	ctx = defaultCtx(ctx)
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return []WorkspaceFileEntry{}, nil
+	}
+	if s.k.Workspaces == nil {
+		return []WorkspaceFileEntry{}, nil
+	}
+	ws, err := s.k.Workspaces.Get(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	if len(ws.Paths) == 0 {
+		return []WorkspaceFileEntry{}, nil
+	}
+
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	multiRoot := len(ws.Paths) > 1
+
+	type scoredEntry struct {
+		entry WorkspaceFileEntry
+		score int
+		depth int
+	}
+
+	candidates := make([]scoredEntry, 0, 64)
+	visited := 0
+
+	for _, wp := range ws.Paths {
+		root, cerr := workspace.CanonicalizePath(wp.Path)
+		if cerr != nil {
+			continue
+		}
+		rootName := filepath.Base(root)
+		rootDepth := strings.Count(filepath.ToSlash(root), "/")
+
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return nil
+			}
+			if p == root {
+				return nil
+			}
+			visited++
+			if visited > maxPreviewWalkFiles {
+				return fs.SkipAll
+			}
+
+			name := d.Name()
+			if d.IsDir() {
+				if shouldSkipPreviewWalkDir(name) {
+					return fs.SkipDir
+				}
+				depth := strings.Count(filepath.ToSlash(p), "/") - rootDepth
+				if depth > maxPreviewWalkDepth {
+					return fs.SkipDir
+				}
+			}
+
+			rel, rerr := filepath.Rel(root, p)
+			if rerr != nil || strings.HasPrefix(rel, "..") {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			displayRel := relSlash
+			if multiRoot {
+				displayRel = rootName + "/" + relSlash
+			}
+			depth := strings.Count(relSlash, "/")
+
+			score := 0
+			if q == "" {
+				// Empty query: prefer shallower files and directories first.
+				score = 100 - depth*10
+				if d.IsDir() {
+					score -= 2
+				}
+			} else {
+				lowerName := strings.ToLower(name)
+				lowerRel := strings.ToLower(displayRel)
+				switch {
+				case lowerName == q:
+					score = 500
+				case strings.HasPrefix(lowerName, q):
+					score = 400 - depth*2
+				case strings.Contains(lowerName, q):
+					score = 300 - depth*2
+				case strings.Contains(lowerRel, q):
+					score = 200 - depth*2
+				default:
+					return nil
+				}
+				if d.IsDir() {
+					score -= 5
+				}
+			}
+
+			candidates = append(candidates, scoredEntry{
+				entry: WorkspaceFileEntry{
+					Path:         p,
+					RelativePath: displayRel,
+					Name:         name,
+					IsDir:        d.IsDir(),
+					RootName:     rootName,
+				},
+				score: score,
+				depth: depth,
+			})
+			return nil
+		})
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		if candidates[i].depth != candidates[j].depth {
+			return candidates[i].depth < candidates[j].depth
+		}
+		if candidates[i].entry.IsDir != candidates[j].entry.IsDir {
+			return !candidates[i].entry.IsDir
+		}
+		return candidates[i].entry.RelativePath < candidates[j].entry.RelativePath
+	})
+
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	out := make([]WorkspaceFileEntry, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, c.entry)
+	}
+	return out, nil
 }

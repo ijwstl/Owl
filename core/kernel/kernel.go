@@ -21,6 +21,7 @@ import (
 	"github.com/owl-agent/owl/core/hook"
 	"github.com/owl-agent/owl/core/jobs"
 	"github.com/owl-agent/owl/core/logging"
+	"github.com/owl-agent/owl/core/market"
 	"github.com/owl-agent/owl/core/mcp"
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/plugin"
@@ -364,18 +365,26 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	toolReg.Register(jobs.NewKillTool(jobMgr))
 
 	skillMgr := skill.NewManager(dataDir, db, wsMgr)
+	_ = skillMgr.EnsureBuiltinSkills(ctx)
 	toolReg.Register(skill.NewReadTool(skillMgr))
 
 	mcpMgr := mcp.NewManager(db, wsMgr, toolReg, auditSink)
+	_ = mcpMgr.EnsureBuiltinPresets(ctx, dataDir)
 
-	marketProvider := opts.CustomMarketProvider
-	if marketProvider == nil {
-		marketProvider = marketdefault.NewDefaultMarket(db)
+	baseMarket := opts.CustomMarketProvider
+	if baseMarket == nil {
+		baseMarket = marketdefault.NewDefaultMarket(db)
 	}
+	marketReg := market.NewRegistry(baseMarket)
 
 	// 8. ApprovalManager, EventBus, SessionStore, Embedded Terminals.
 	approvalMgr := approval.NewManager(db, cfgMgr, auditSink, nil)
 	bus := session.NewEventBus()
+	marketReg.SetChangeHandler(func() {
+		bus.Publish(session.BusEvent{
+			Type: session.BusEventMarketUpdated,
+		})
+	})
 	sessionStore := session.NewStore(db, wsMgr, bus)
 	termMgr := terminal.NewManager()
 	termMgr.SetOutputHandler(func(payload terminal.OutputPayload) {
@@ -408,7 +417,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		Tools:          toolReg,
 		Skills:         skillMgr,
 		MCP:            mcpMgr,
-		Market:         marketProvider,
+		Market:         marketReg,
 		Approvals:      approvalMgr,
 		Bus:            bus,
 		Sessions:       sessionStore,
@@ -453,8 +462,10 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		JobMgr:         jobMgr,
 		PromptComposer: promptComposer,
 		SkillSummaries: skillMgr.BuildPromptSummaries,
+		SkillLoader:    skillMgr.LoadSkillInstructionsForSession,
 		Bus:            bus,
 		ModelResolver:  modelResolver,
+		DataDir:        dataDir,
 		AppCtx:         kernelCtx,
 	})
 	k.Scheduler = scheduler
@@ -528,15 +539,16 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 
 	// 13. Non-blocking startup connection of enabled Global + Workspace MCP servers, scheduled tasks, & Unified Plugins.
 	pluginMgr := plugin.NewManager(plugin.Deps{
-		AppCtx:      kernelCtx,
-		DB:          db,
-		PluginsDir:  pluginsDir,
-		DataDir:     dataDir,
-		ToolReg:     toolReg,
-		HookPipe:    hookPipe,
-		AuditSink:   auditSink,
-		LogMgr:      logMgr,
-		HostContext: &kernelPluginHostCtx{k: k},
+		AppCtx:          kernelCtx,
+		DB:              db,
+		PluginsDir:      pluginsDir,
+		DataDir:         dataDir,
+		ToolReg:         toolReg,
+		HookPipe:        hookPipe,
+		MarketRegistrar: marketReg.RegisterProvider,
+		AuditSink:       auditSink,
+		LogMgr:          logMgr,
+		HostContext:     &kernelPluginHostCtx{k: k},
 	})
 	pluginMgr.SetEventHandlers(
 		func(rec plugin.PluginRecord) {

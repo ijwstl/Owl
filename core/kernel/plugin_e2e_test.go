@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,14 +33,52 @@ func TestUnifiedPluginSystem_HTTPAndCSPAndSDKBridge(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 
+	// Build a minimal self-contained frontend micro-app fixture directory
+	const testPluginID = "test.scratchpad-app"
+	srcDir := t.TempDir()
+	man := plugin.Manifest{
+		ID:          testPluginID,
+		Name:        "Test Scratchpad App",
+		Version:     "1.0.0",
+		Runtime:     plugin.RuntimeFrontend,
+		Permissions: []string{plugin.PermStorageKV, plugin.PermSessionRead, plugin.PermUIToast},
+		UI: &plugin.UIDecl{
+			Slots: []plugin.SlotDecl{
+				{
+					ID:     testPluginID + ".sidebar",
+					Slot:   "sidebar.apps",
+					Tier:   "iframe",
+					Key:    testPluginID + ".sidebar",
+					Title:  "Scratchpad",
+					Iframe: &plugin.IframeSlotSpec{Title: "Scratchpad", Entry: "index.html", KeepAlive: true},
+				},
+				{
+					ID:     testPluginID + ".details",
+					Slot:   "details.tabs",
+					Tier:   "iframe",
+					Key:    "scratchpad",
+					Title:  "Scratchpad",
+					Iframe: &plugin.IframeSlotSpec{Title: "Scratchpad", Entry: "index.html", KeepAlive: true},
+				},
+			},
+		},
+	}
+	rawMan, _ := json.MarshalIndent(man, "", "  ")
+	if err := os.WriteFile(filepath.Join(srcDir, "plugin.json"), rawMan, 0o644); err != nil {
+		t.Fatalf("write plugin.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "index.html"), []byte("<!doctype html><html><body>Test Micro-App</body></html>"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+
 	ts := httptest.NewServer(NewHTTPMiddleware(k)(nil))
 	defer ts.Close()
 
-	// 1. Install built-in frontend micro-app demo via REST
-	installBody, _ := json.Marshal(map[string]string{"demo_id": plugin.DemoScratchpadID})
-	resp, err := http.Post(ts.URL+"/api/v1/plugins/install-demo", "application/json", bytes.NewReader(installBody))
+	// 1. Install frontend micro-app via /api/v1/plugins/install-dir
+	installBody, _ := json.Marshal(map[string]string{"path": srcDir})
+	resp, err := http.Post(ts.URL+"/api/v1/plugins/install-dir", "application/json", bytes.NewReader(installBody))
 	if err != nil {
-		t.Fatalf("install-demo: %v", err)
+		t.Fatalf("install-dir: %v", err)
 	}
 	var installed plugin.PluginRecord
 	_ = json.NewDecoder(resp.Body).Decode(&installed)
@@ -56,11 +96,11 @@ func TestUnifiedPluginSystem_HTTPAndCSPAndSDKBridge(t *testing.T) {
 	_ = json.NewDecoder(slotsResp.Body).Decode(&slots)
 	_ = slotsResp.Body.Close()
 	if len(slots) != 2 {
-		t.Fatalf("expected 2 active slots for scratchpad demo, got %d: %+v", len(slots), slots)
+		t.Fatalf("expected 2 active slots for test micro-app, got %d: %+v", len(slots), slots)
 	}
 
 	// 3. Sandboxed asset serving returns 200 with strict CSP header
-	assetResp, err := http.Get(ts.URL + "/plugins/" + plugin.DemoScratchpadID + "/index.html")
+	assetResp, err := http.Get(ts.URL + "/plugins/" + testPluginID + "/index.html")
 	if err != nil {
 		t.Fatalf("get index.html: %v", err)
 	}
@@ -75,7 +115,7 @@ func TestUnifiedPluginSystem_HTTPAndCSPAndSDKBridge(t *testing.T) {
 	// 4. Host-governed AgentSDK RPC: storage.set -> storage.get -> session.list
 	sdkCall := func(method string, params map[string]any) (int, map[string]any) {
 		b, _ := json.Marshal(map[string]any{"method": method, "params": params})
-		r, rerr := http.Post(ts.URL+"/api/v1/plugins/"+plugin.DemoScratchpadID+"/sdk", "application/json", bytes.NewReader(b))
+		r, rerr := http.Post(ts.URL+"/api/v1/plugins/"+testPluginID+"/sdk", "application/json", bytes.NewReader(b))
 		if rerr != nil {
 			t.Fatalf("sdk %s: %v", method, rerr)
 		}
@@ -107,7 +147,7 @@ func TestUnifiedPluginSystem_HTTPAndCSPAndSDKBridge(t *testing.T) {
 	}
 
 	// 5. Disabling plugin immediately blocks /plugins/{id}/* with 403 and clears active slots
-	disResp, err := http.Post(ts.URL+"/api/v1/plugins/"+plugin.DemoScratchpadID+"/disable", "application/json", nil)
+	disResp, err := http.Post(ts.URL+"/api/v1/plugins/"+testPluginID+"/disable", "application/json", nil)
 	if err != nil {
 		t.Fatalf("disable: %v", err)
 	}
@@ -116,7 +156,7 @@ func TestUnifiedPluginSystem_HTTPAndCSPAndSDKBridge(t *testing.T) {
 		t.Fatalf("expected 200 on disable, got %d", disResp.StatusCode)
 	}
 
-	blockedResp, err := http.Get(ts.URL + "/plugins/" + plugin.DemoScratchpadID + "/index.html")
+	blockedResp, err := http.Get(ts.URL + "/plugins/" + testPluginID + "/index.html")
 	if err != nil {
 		t.Fatalf("get disabled asset: %v", err)
 	}
@@ -134,7 +174,7 @@ func TestUnifiedPluginSystem_HTTPAndCSPAndSDKBridge(t *testing.T) {
 	}
 
 	// 6. Uninstall removes plugin cleanly
-	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/plugins/"+plugin.DemoScratchpadID, nil)
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/plugins/"+testPluginID, nil)
 	delResp, err := http.DefaultClient.Do(delReq)
 	if err != nil {
 		t.Fatalf("delete plugin: %v", err)

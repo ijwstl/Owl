@@ -88,3 +88,48 @@ func TestWorkspacePreviewFile_ResolutionAndSecurity(t *testing.T) {
 		t.Fatalf("expected ErrPreviewOutsideWorkspace for outside file, got %v", err)
 	}
 }
+
+func TestWorkspaceSearchFiles_AtMentionAutocomplete(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(wsDir, "src", "components"), 0o755); err != nil {
+		t.Fatalf("mkdir components: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "node_modules", "ignored"), 0o755); err != nil {
+		t.Fatalf("mkdir node_modules: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(wsDir, "README.md"), []byte("# Demo\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(wsDir, "src", "components", "ChatWorkspace.tsx"), []byte("export {}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(wsDir, "node_modules", "ignored", "ChatWorkspace.tsx"), []byte("ignored\n"), 0o600)
+
+	k, err := New(ctx, Options{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("boot kernel: %v", err)
+	}
+	defer func() { _ = k.Close() }()
+
+	svc := k.Services()
+	ws, err := svc.Workspaces.Create(ctx, "demo-at", "", []string{wsDir})
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	hits, err := svc.Workspaces.SearchFiles(ctx, ws.ID, "ChatWorkspace", 20)
+	if err != nil {
+		t.Fatalf("SearchFiles: %v", err)
+	}
+	if len(hits) != 1 || hits[0].RelativePath != "src/components/ChatWorkspace.tsx" {
+		t.Fatalf("expected single non-node_modules match, got %+v", hits)
+	}
+
+	// Empty query returns shallow workspace entries including directories and README.md.
+	allHits, err := svc.Workspaces.SearchFiles(ctx, ws.ID, "", 20)
+	if err != nil {
+		t.Fatalf("SearchFiles empty: %v", err)
+	}
+	if len(allHits) < 2 {
+		t.Fatalf("expected multiple shallow entries for empty query, got %+v", allHits)
+	}
+}

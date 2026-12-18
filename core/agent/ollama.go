@@ -585,6 +585,7 @@ type ollamaOptions struct {
 type ollamaMessage struct {
 	Role      string           `json:"role"`
 	Content   string           `json:"content"`
+	Images    []string         `json:"images,omitempty"`
 	Thinking  string           `json:"thinking,omitempty"`
 	ToolName  string           `json:"tool_name,omitempty"`
 	ToolCalls []ollamaToolCall `json:"tool_calls,omitempty"`
@@ -618,6 +619,14 @@ func buildOllamaChatRequest(model string, req sdk.ChatRequest) ollamaChatRequest
 			Role:     m.Role,
 			Content:  m.Content,
 			ToolName: m.ToolName,
+		}
+		if m.Role == "user" && len(m.Images) > 0 {
+			om.Images = make([]string, 0, len(m.Images))
+			for _, img := range m.Images {
+				if strings.TrimSpace(img.Base64) != "" {
+					om.Images = append(om.Images, img.Base64)
+				}
+			}
 		}
 		if len(m.ToolCalls) > 0 {
 			om.ToolCalls = make([]ollamaToolCall, 0, len(m.ToolCalls))

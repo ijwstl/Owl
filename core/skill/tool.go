@@ -175,3 +175,16 @@ func toolErrorResult(msg string) sdk.ToolResult {
 		IsError:  true,
 	}
 }
+
+// LoadSkillInstructionsForSession resolves an active skill for the current session scope and formats
+// its full SKILL.md instructions for direct system-prompt injection when invoked explicitly via `/`.
+func (m *Manager) LoadSkillInstructionsForSession(ctx context.Context, nameOrKey string, mode sdk.SessionMode, ws *sdk.Workspace) (string, error) {
+	if m == nil {
+		return "", errors.New("skill manager is not configured")
+	}
+	rec, err := m.ResolveForSession(ctx, nameOrKey, mode, ws)
+	if err != nil {
+		return "", err
+	}
+	return formatSkillReadOutput(rec), nil
+}

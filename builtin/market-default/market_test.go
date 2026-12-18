@@ -60,18 +60,24 @@ func TestBuiltinCatalogQualityAndFiltering(t *testing.T) {
 			}
 		case "mcp":
 			mcpCount++
-			if item.MCPTemplate == nil || item.MCPTemplate.Command == "" || item.MCPTemplate.RequiresBin == "" {
-				t.Fatalf("invalid mcp template for %q: %+v", item.ID, item.MCPTemplate)
+			if item.MCPTemplate == nil || item.MCPTemplate.URL == "" {
+				t.Fatalf("invalid network mcp template for %q: %+v", item.ID, item.MCPTemplate)
+			}
+			if item.MCPTemplate.Transport != "sse" && item.MCPTemplate.Transport != "http" {
+				t.Fatalf("built-in MCP %q must be network-only (sse/http), got transport=%q", item.ID, item.MCPTemplate.Transport)
+			}
+			if item.MCPTemplate.Command != "" {
+				t.Fatalf("built-in MCP %q must NOT declare stdio command, got %q", item.ID, item.MCPTemplate.Command)
 			}
 		default:
 			t.Fatalf("unexpected item kind %q", item.Kind)
 		}
 	}
-	if skillCount < 5 {
-		t.Fatalf("expected at least 5 curated skills, got %d", skillCount)
+	if skillCount < 4 {
+		t.Fatalf("expected at least 4 practical built-in skills (PPT/Word/Excel/PDF), got %d", skillCount)
 	}
-	if mcpCount < 5 {
-		t.Fatalf("expected at least 5 curated MCP templates, got %d", mcpCount)
+	if mcpCount < 6 {
+		t.Fatalf("expected at least 6 curated network MCP templates, got %d", mcpCount)
 	}
 
 	// Kind filter: skill only.
@@ -87,25 +93,25 @@ func TestBuiltinCatalogQualityAndFiltering(t *testing.T) {
 	}
 
 	// Keyword filter (multi-token across description/tags).
-	secHits, err := mkt.Search(ctx, sdk.MarketQuery{Query: "owasp security", Kind: "skill"})
-	if err != nil || len(secHits) != 1 || secHits[0].Name != "api-security-checklist" {
-		t.Fatalf("expected api-security-checklist hit, got %+v err=%v", secHits, err)
+	pptHits, err := mkt.Search(ctx, sdk.MarketQuery{Query: "office ppt", Kind: "skill"})
+	if err != nil || len(pptHits) != 1 || pptHits[0].Name != "markdown-slides" {
+		t.Fatalf("expected markdown-slides hit, got %+v err=%v", pptHits, err)
 	}
 
-	uvxHits, err := mkt.Search(ctx, sdk.MarketQuery{Query: "uvx", Kind: "mcp"})
-	if err != nil || len(uvxHits) < 2 {
-		t.Fatalf("expected at least 2 uvx MCP templates (fetch, git), got %+v err=%v", uvxHits, err)
+	sseHits, err := mkt.Search(ctx, sdk.MarketQuery{Query: "sse", Kind: "mcp"})
+	if err != nil || len(sseHits) < 4 {
+		t.Fatalf("expected at least 4 sse MCP templates, got %+v err=%v", sseHits, err)
 	}
 
 	// GetItem for built-in item + deep copy verification.
-	item, err := mkt.GetItem(ctx, "builtin:mcp:filesystem")
-	if err != nil || item.MCPTemplate == nil || item.MCPTemplate.Command != "npx" {
-		t.Fatalf("GetItem builtin:mcp:filesystem failed: item=%+v err=%v", item, err)
+	item, err := mkt.GetItem(ctx, "builtin:mcp:jina-reader")
+	if err != nil || item.MCPTemplate == nil || item.MCPTemplate.Transport != "sse" {
+		t.Fatalf("GetItem builtin:mcp:jina-reader failed: item=%+v err=%v", item, err)
 	}
-	item.MCPTemplate.Args[0] = "MUTATED"
-	freshItem, err := mkt.GetItem(ctx, "builtin:mcp:filesystem")
-	if err != nil || freshItem.MCPTemplate.Args[0] == "MUTATED" {
-		t.Fatalf("expected BuiltinCatalog deep copy protection, got %+v", freshItem.MCPTemplate.Args)
+	item.MCPTemplate.Headers["Authorization"] = "MUTATED"
+	freshItem, err := mkt.GetItem(ctx, "builtin:mcp:jina-reader")
+	if err != nil || freshItem.MCPTemplate.Headers["Authorization"] == "MUTATED" {
+		t.Fatalf("expected BuiltinCatalog deep copy protection, got %+v", freshItem.MCPTemplate.Headers)
 	}
 
 	// GetItem for nonexistent item.

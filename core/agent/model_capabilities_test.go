@@ -116,12 +116,54 @@ func TestThinkingEffortBuildersAcrossProtocols(t *testing.T) {
 
 func TestInferModelCapabilities(t *testing.T) {
 	gem := InferModelCapabilities(ProtocolGemini, "gemini-2.5-pro", sdk.ModelCapabilities{})
-	if !gem.Vision || !gem.Reasoning || gem.MaxContext != 1000000 {
+	if !gem.Vision || !gem.Reasoning || gem.MaxContext != 1000000 || gem.ThinkingEffort != "medium" {
 		t.Fatalf("unexpected gemini inferred caps: %+v", gem)
 	}
 
 	vl := InferModelCapabilities(ProtocolOpenAICompatible, "qwen2.5-vl-72b", sdk.ModelCapabilities{})
 	if !vl.Vision || vl.MaxContext != 128000 {
 		t.Fatalf("unexpected qwen-vl inferred caps: %+v", vl)
+	}
+
+	ds := InferModelCapabilities(ProtocolOpenAICompatible, "deepseek-reasoner", sdk.ModelCapabilities{})
+	if !ds.Reasoning || ds.ThinkingEffort != "high" {
+		t.Fatalf("unexpected deepseek-reasoner caps: %+v", ds)
+	}
+
+	glm := InferModelCapabilities(ProtocolOpenAICompatible, "glm-4.6", sdk.ModelCapabilities{})
+	if !glm.Reasoning || glm.MaxContext != 200000 || glm.ThinkingEffort != "medium" {
+		t.Fatalf("unexpected glm-4.6 caps: %+v", glm)
+	}
+}
+
+func TestOpenAIVendorThinkingBuilders(t *testing.T) {
+	req := sdk.ChatRequest{
+		Messages:       []sdk.ChatMessage{{Role: "user", Content: "hi"}},
+		ThinkingEffort: "medium",
+	}
+
+	// DashScope uses enable_thinking + thinking_budget
+	qwen := buildOpenAIChatRequestForBaseURL("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-max", req)
+	if qwen.EnableThinking == nil || !*qwen.EnableThinking || qwen.ThinkingBudget != 8192 || qwen.ReasoningEffort != "" {
+		t.Fatalf("unexpected dashscope thinking payload: %+v", qwen)
+	}
+
+	// Zhipu uses thinking.type = enabled/disabled
+	zhipu := buildOpenAIChatRequestForBaseURL("https://open.bigmodel.cn/api/paas/v4", "glm-4.6", req)
+	if zhipu.Thinking == nil || zhipu.Thinking.Type != "enabled" || zhipu.ReasoningEffort != "" {
+		t.Fatalf("unexpected zhipu thinking payload: %+v", zhipu)
+	}
+
+	// Volcengine Ark uses thinking.type + reasoning_effort
+	ark := buildOpenAIChatRequestForBaseURL("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6", req)
+	if ark.Thinking == nil || ark.Thinking.Type != "enabled" || ark.ReasoningEffort != "medium" {
+		t.Fatalf("unexpected volcengine thinking payload: %+v", ark)
+	}
+
+	reqOff := req
+	reqOff.ThinkingEffort = "off"
+	qwenOff := buildOpenAIChatRequestForBaseURL("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-max", reqOff)
+	if qwenOff.EnableThinking == nil || *qwenOff.EnableThinking {
+		t.Fatalf("expected dashscope enable_thinking=false, got %+v", qwenOff)
 	}
 }

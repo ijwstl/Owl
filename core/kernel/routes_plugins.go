@@ -31,10 +31,6 @@ func registerPluginRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, svc.Plugins.ListBuiltinPlugins())
 		})
 
-		plugins.GET("/demos", func(c *gin.Context) {
-			c.JSON(http.StatusOK, svc.Plugins.ListDemoCatalog())
-		})
-
 		plugins.POST("/install-dir", func(c *gin.Context) {
 			var body struct {
 				Path string `json:"path"`
@@ -65,22 +61,6 @@ func registerPluginRoutes(v1 *gin.RouterGroup, svc *Services) {
 				return
 			}
 			rec, err := svc.Plugins.InstallFromZip(c.Request.Context(), raw)
-			if err != nil {
-				respondServiceError(c, err)
-				return
-			}
-			c.JSON(http.StatusCreated, rec)
-		})
-
-		plugins.POST("/install-demo", func(c *gin.Context) {
-			var body struct {
-				DemoID string `json:"demo_id"`
-			}
-			if err := bindJSON(c, &body, false); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			rec, err := svc.Plugins.InstallDemo(c.Request.Context(), body.DemoID)
 			if err != nil {
 				respondServiceError(c, err)
 				return

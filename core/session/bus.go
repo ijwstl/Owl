@@ -49,6 +49,12 @@ const (
 
 	// BusEventSlotsUpdated is published whenever active plugin UI slot registrations change.
 	BusEventSlotsUpdated = "slots.updated"
+
+	// BusEventMarketUpdated is published whenever marketplace sources or market plugins change.
+	BusEventMarketUpdated = "market.updated"
+
+	// BusEventWindowFilesDropped is published by the native desktop shell when OS files are dropped onto the window.
+	BusEventWindowFilesDropped = "window.files_dropped"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

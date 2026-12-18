@@ -2,7 +2,9 @@ package kernel
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -140,6 +142,16 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, item)
 		})
 
+		ws.GET("/:id/files", func(c *gin.Context) {
+			limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
+			list, err := svc.Workspaces.SearchFiles(c.Request.Context(), c.Param("id"), c.Query("q"), limit)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, list)
+		})
+
 		updateWS := func(c *gin.Context) {
 			var body struct {
 				Name        string `json:"name"`
@@ -267,5 +279,47 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 		}
 		ws.PATCH("/:id/paths/:pathID", setReadonly)
 		ws.PUT("/:id/paths/:pathID", setReadonly)
+	}
+
+	// ---- Chat Composer Attachments (Pasted Images & Dropped Files) ----
+	att := v1.Group("/attachments")
+	{
+		att.POST("", func(c *gin.Context) {
+			raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 22*1024*1024))
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			var in UploadAttachmentInput
+			if err := json.Unmarshal(raw, &in); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Workspaces.UploadAttachment(c.Request.Context(), in)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, res)
+		})
+
+		att.GET("/file", func(c *gin.Context) {
+			absPath, mimeType, err := svc.Workspaces.ResolveAttachmentFile(
+				c.Request.Context(),
+				c.Query("path"),
+				c.Query("session_id"),
+				c.Query("workspace_id"),
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("Cache-Control", "private, max-age=300")
+			if mimeType != "" {
+				c.Header("Content-Type", mimeType)
+			}
+			c.File(absPath)
+		})
 	}
 }

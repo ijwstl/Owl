@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/owl-agent/owl/core/config"
-	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
@@ -56,13 +55,24 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 	}
 
 	var lastProviderID, lastModel string
+	var lastAssistantSeq int64 = -1
+	var lastCompactSeq int64 = -1
 	for _, ev := range events {
+		if _, isCompact := parseContextCompactedEvent(ev); isCompact {
+			if ev.Seq > lastCompactSeq {
+				lastCompactSeq = ev.Seq
+			}
+			continue
+		}
 		if ev.EventType != sdk.EventAssistantMessage {
 			continue
 		}
 		var p AssistantMessagePayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			continue
+		}
+		if ev.Seq > lastAssistantSeq {
+			lastAssistantSeq = ev.Seq
 		}
 		stats.AssistantTurnCount++
 		stats.TotalPromptTokens += p.PromptTokens
@@ -103,8 +113,9 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 		}
 	}
 
-	// Use latest reported prompt + output tokens if available; otherwise estimate from system prompt + history.
-	if stats.LastPromptTokens > 0 {
+	// Use latest reported prompt + output tokens if available AND no newer context compaction occurred;
+	// otherwise estimate from system prompt + currently projected (compacted) messages.
+	if stats.LastPromptTokens > 0 && lastCompactSeq <= lastAssistantSeq {
 		stats.ContextUsedTokens = stats.LastPromptTokens + stats.LastOutputTokens
 	} else {
 		est := 0
@@ -112,12 +123,7 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 			est += composed.TotalTokens
 		}
 		msgs, _ := ProjectChatMessages(events)
-		for _, m := range msgs {
-			est += memory.EstimateTokens(m.Content)
-			if m.Reasoning != "" {
-				est += memory.EstimateTokens(m.Reasoning)
-			}
-		}
+		est += estimateMessagesTokens(msgs)
 		stats.ContextUsedTokens = est
 	}
 

@@ -2,10 +2,13 @@ package session
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/core/tools"
+	"github.com/owl-agent/owl/core/workspace"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
@@ -471,15 +475,32 @@ func (r *sessionRunner) runAgentLoop(
 				return r.finishWithError(turnCtx, runID, sourceChannel, fmt.Errorf("session: compose system prompt: %w", err))
 			}
 			if composed != nil && strings.TrimSpace(composed.FullPrompt) != "" {
+				sysContent := composed.FullPrompt
+				if explicitBlock := s.buildExplicitSkillsBlock(turnCtx, sess, ws, historyMsgs); explicitBlock != "" {
+					sysContent += "\n\n" + explicitBlock
+				}
 				messages = append(messages, sdk.ChatMessage{
 					Role:    "system",
-					Content: composed.FullPrompt,
+					Content: sysContent,
+				})
+			} else if explicitBlock := s.buildExplicitSkillsBlock(turnCtx, sess, ws, historyMsgs); explicitBlock != "" {
+				messages = append(messages, sdk.ChatMessage{
+					Role:    "system",
+					Content: explicitBlock,
 				})
 			}
+		} else if explicitBlock := s.buildExplicitSkillsBlock(turnCtx, sess, ws, historyMsgs); explicitBlock != "" {
+			messages = append(messages, sdk.ChatMessage{
+				Role:    "system",
+				Content: explicitBlock,
+			})
 		}
 		messages = append(messages, historyMsgs...)
 
 		modelCaps := cfg.ResolveModelCapabilities(provider.ID(), modelName)
+		if modelCaps.Vision {
+			s.attachVisionImages(messages, ws)
+		}
 		chatReq := sdk.ChatRequest{
 			SessionID:      r.sessionID,
 			RunID:          runID,
@@ -540,9 +561,6 @@ func (r *sessionRunner) runAgentLoop(
 			if err := s.store.UpdateStatus(turnCtx, r.sessionID, sdk.SessionStatusIdle); err != nil {
 				return r.finishWithError(turnCtx, runID, sourceChannel, err)
 			}
-			// Auto-generate a concise LLM title on the first completed turn of a root session
-			// whose title is still the default placeholder.
-			r.maybeScheduleAutoTitle(sess, historyMsgs, lastContent)
 			return &RunOutcome{
 				SessionID: r.sessionID,
 				RunID:     runID,
@@ -1098,4 +1116,174 @@ func attachAuditMeta(ctx context.Context, sess *sdk.Session, runID string) conte
 		SessionID: sess.ID,
 		RunID:     runID,
 	})
+}
+
+func (s *Scheduler) buildExplicitSkillsBlock(ctx context.Context, sess *sdk.Session, ws *sdk.Workspace, history []sdk.ChatMessage) string {
+	if s == nil || s.skillLoader == nil || sess == nil || len(history) == 0 {
+		return ""
+	}
+	// Find the most recent user message to extract explicitly invoked `[Skill: <key>]` directives.
+	var lastUser string
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" {
+			lastUser = history[i].Content
+			break
+		}
+	}
+	if lastUser == "" {
+		return ""
+	}
+	_, _, skillKeys := extractUserPromptMeta(lastUser)
+	if len(skillKeys) == 0 {
+		return ""
+	}
+
+	seen := make(map[string]struct{}, len(skillKeys))
+	var blocks []string
+	for _, key := range skillKeys {
+		norm := strings.ToLower(strings.TrimSpace(key))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+
+		body, err := s.skillLoader(ctx, key, sess.Mode, ws)
+		if err != nil || strings.TrimSpace(body) == "" {
+			continue
+		}
+		blocks = append(blocks, strings.TrimSpace(body))
+	}
+	if len(blocks) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("## Explicitly Invoked Skills (User Selected via `/`)\n")
+	b.WriteString("The user explicitly requested the following skill(s) for this turn. Follow their instructions carefully:\n\n")
+	b.WriteString(strings.Join(blocks, "\n\n---\n\n"))
+	return b.String()
+}
+
+const (
+	maxVisionImageBytes   = 10 * 1024 * 1024 // 10 MiB per image
+	maxVisionImagesPerMsg = 6
+)
+
+func (s *Scheduler) attachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {
+	if len(messages) == 0 {
+		return
+	}
+	allowedRoots := make([]string, 0, 4)
+	if s.dataDir != "" {
+		if canon, err := workspace.CanonicalizePath(filepath.Join(s.dataDir, "attachments")); err == nil {
+			allowedRoots = append(allowedRoots, canon)
+		}
+	}
+	if ws != nil {
+		for _, wp := range ws.Paths {
+			if canon, err := workspace.CanonicalizePath(wp.Path); err == nil {
+				allowedRoots = append(allowedRoots, canon)
+			}
+		}
+	}
+	if len(allowedRoots) == 0 {
+		return
+	}
+
+	for i := range messages {
+		if messages[i].Role != "user" || len(messages[i].Images) > 0 {
+			continue
+		}
+		paths := extractAttachedImagePaths(messages[i].Content)
+		if len(paths) == 0 {
+			continue
+		}
+		imgs := make([]sdk.ImagePart, 0, len(paths))
+		for _, rawPath := range paths {
+			if len(imgs) >= maxVisionImagesPerMsg {
+				break
+			}
+			canon, err := workspace.CanonicalizePath(rawPath)
+			if err != nil {
+				continue
+			}
+			within := false
+			for _, root := range allowedRoots {
+				if workspace.IsWithinDir(canon, root) {
+					within = true
+					break
+				}
+			}
+			if !within {
+				continue
+			}
+			info, err := os.Stat(canon)
+			if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxVisionImageBytes {
+				continue
+			}
+			mime := visionMIMEFromExt(filepath.Ext(canon))
+			if mime == "" {
+				continue
+			}
+			data, err := os.ReadFile(canon)
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			imgs = append(imgs, sdk.ImagePart{
+				MIMEType: mime,
+				Base64:   base64.StdEncoding.EncodeToString(data),
+			})
+		}
+		if len(imgs) > 0 {
+			messages[i].Images = imgs
+		}
+	}
+}
+
+func extractAttachedImagePaths(raw string) []string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var out []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[Attached Image:") && strings.HasSuffix(trimmed, "]") {
+			p := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached Image:"), "]"))
+			if p != "" {
+				out = append(out, p)
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[Attached File:") && strings.HasSuffix(trimmed, "]") {
+			p := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached File:"), "]"))
+			if p != "" && visionMIMEFromExt(filepath.Ext(p)) != "" {
+				out = append(out, p)
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[Attached Folder:") || strings.HasPrefix(trimmed, "[Skill:") {
+			continue
+		}
+		break
+	}
+	return out
+}
+
+func visionMIMEFromExt(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return ""
+	}
 }

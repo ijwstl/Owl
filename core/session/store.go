@@ -1516,6 +1516,39 @@ func (s *Store) ListActiveBranchEvents(ctx context.Context, sessionID string) ([
 func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage, pendingCalls []sdk.ToolCall) {
 	messages = make([]sdk.ChatMessage, 0, len(events))
 
+	// Honor the latest context_compacted checkpoint if present: inject a clean user+assistant
+	// summary preamble (compatible with OpenAI/Anthropic/Gemini alternation) and replay only
+	// events from KeepFromSeq onwards.
+	var keepFromSeq int64
+	for i := len(events) - 1; i >= 0; i-- {
+		if cp, ok := parseContextCompactedEvent(events[i]); ok {
+			keepFromSeq = cp.KeepFromSeq
+			messages = append(messages,
+				sdk.ChatMessage{
+					Role:    "user",
+					Content: "[Previous Conversation Summary — Compacted Context]\n\n" + strings.TrimSpace(cp.Summary),
+				},
+				sdk.ChatMessage{
+					Role:    "assistant",
+					Content: "Understood. I have the compacted conversation context above and will continue from here.",
+				},
+			)
+			break
+		}
+	}
+	if keepFromSeq > 0 {
+		filtered := make([]sdk.SessionEvent, 0, len(events))
+		for _, ev := range events {
+			if _, isCompact := parseContextCompactedEvent(ev); isCompact {
+				continue
+			}
+			if ev.Seq >= keepFromSeq {
+				filtered = append(filtered, ev)
+			}
+		}
+		events = filtered
+	}
+
 	var (
 		openCalls    []sdk.ToolCall
 		openPending  = make(map[string]struct{})
@@ -1972,6 +2005,7 @@ func isValidEventType(et sdk.EventType) bool {
 		sdk.EventSubagentSpawned,
 		sdk.EventSubagentCompleted,
 		sdk.EventModeUpgraded,
+		sdk.EventContextCompacted,
 		sdk.EventSystemNotice:
 		return true
 	default:

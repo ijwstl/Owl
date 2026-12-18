@@ -304,10 +304,19 @@ export type RenderTimelineBlock =
     };
 
 function isTurnBoundaryItem(item: TimelineItem): boolean {
-  return (
-    item.kind === 'event' &&
-    (item.event.event_type === 'user_message' || item.event.event_type === 'mode_upgraded')
-  );
+  if (item.kind !== 'event') return false;
+  if (
+    item.event.event_type === 'user_message' ||
+    item.event.event_type === 'mode_upgraded' ||
+    item.event.event_type === 'context_compacted'
+  ) {
+    return true;
+  }
+  if (item.event.event_type === 'system_notice') {
+    const p = parseJsonSafe<{ kind?: string }>(item.event.payload);
+    if (p?.kind === 'context_compacted') return true;
+  }
+  return false;
 }
 
 /**

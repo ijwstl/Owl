@@ -43,49 +43,52 @@ type HostContextProvider interface {
 
 // Deps bundles microkernel collaborators for the Unified Plugin Manager.
 type Deps struct {
-	AppCtx      context.Context
-	DB          *storage.DB
-	PluginsDir  string
-	DataDir     string
-	ToolReg     *tools.Registry
-	HookPipe    *hook.Pipeline
-	AuditSink   sdk.AuditSink
-	LogMgr      *logging.Manager
-	HostContext HostContextProvider
+	AppCtx          context.Context
+	DB              *storage.DB
+	PluginsDir      string
+	DataDir         string
+	ToolReg         *tools.Registry
+	HookPipe        *hook.Pipeline
+	MarketRegistrar func(provider sdk.MarketCatalogProvider, pluginID string) sdk.DisposeFunc
+	AuditSink       sdk.AuditSink
+	LogMgr          *logging.Manager
+	HostContext     HostContextProvider
 }
 
 type runningPlugin struct {
-	manifest        *Manifest
-	installPath     string
-	config          map[string]any
-	enabled         bool
-	status          string
-	lastError       string
-	installedAt     int64
-	updatedAt       int64
-	scope           *Scope
-	client          *SubprocessClient
-	registeredTools []string
-	registeredHooks []string
-	themes          []ActiveTheme
-	slots           map[string]ActiveSlot
-	restartTimes    []time.Time
-	restartCount    int
+	manifest         *Manifest
+	installPath      string
+	config           map[string]any
+	enabled          bool
+	status           string
+	lastError        string
+	installedAt      int64
+	updatedAt        int64
+	scope            *Scope
+	client           *SubprocessClient
+	registeredTools  []string
+	registeredHooks  []string
+	registeredMarket string
+	themes           []ActiveTheme
+	slots            map[string]ActiveSlot
+	restartTimes     []time.Time
+	restartCount     int
 }
 
 // Manager orchestrates discovery, installation, permission enforcement, bidirectional JSON-RPC
 // subprocesses, PluginScope reversible rollbacks, and dynamic UI slot dispatch for all Owl plugins.
 type Manager struct {
-	appCtx      context.Context
-	db          *storage.DB
-	pluginsDir  string
-	dataDir     string
-	toolReg     *tools.Registry
-	hookPipe    *hook.Pipeline
-	audit       sdk.AuditSink
-	logMgr      *logging.Manager
-	hostCtx     HostContextProvider
-	kv          *KVStore
+	appCtx          context.Context
+	db              *storage.DB
+	pluginsDir      string
+	dataDir         string
+	toolReg         *tools.Registry
+	hookPipe        *hook.Pipeline
+	marketRegistrar func(provider sdk.MarketCatalogProvider, pluginID string) sdk.DisposeFunc
+	audit           sdk.AuditSink
+	logMgr          *logging.Manager
+	hostCtx         HostContextProvider
+	kv              *KVStore
 
 	cbMu          sync.RWMutex
 	onPluginEvent func(rec PluginRecord)
@@ -104,17 +107,18 @@ func NewManager(deps Deps) *Manager {
 		appCtx = context.Background()
 	}
 	return &Manager{
-		appCtx:     appCtx,
-		db:         deps.DB,
-		pluginsDir: strings.TrimSpace(deps.PluginsDir),
-		dataDir:    strings.TrimSpace(deps.DataDir),
-		toolReg:    deps.ToolReg,
-		hookPipe:   deps.HookPipe,
-		audit:      deps.AuditSink,
-		logMgr:     deps.LogMgr,
-		hostCtx:    deps.HostContext,
-		kv:         NewKVStore(deps.DB),
-		plugins:    make(map[string]*runningPlugin),
+		appCtx:          appCtx,
+		db:              deps.DB,
+		pluginsDir:      strings.TrimSpace(deps.PluginsDir),
+		dataDir:         strings.TrimSpace(deps.DataDir),
+		toolReg:         deps.ToolReg,
+		hookPipe:        deps.HookPipe,
+		marketRegistrar: deps.MarketRegistrar,
+		audit:           deps.AuditSink,
+		logMgr:          deps.LogMgr,
+		hostCtx:         deps.HostContext,
+		kv:              NewKVStore(deps.DB),
+		plugins:         make(map[string]*runningPlugin),
 	}
 }
 
@@ -434,6 +438,7 @@ func (m *Manager) snapshotLocked(rp *runningPlugin) PluginRecord {
 		RegisteredTools:  regTools,
 		RegisteredHooks:  regHooks,
 		RegisteredThemes: regThemes,
+		RegisteredMarket: rp.registeredMarket,
 		ActiveSlots:      slots,
 		InstalledAt:     rp.installedAt,
 		UpdatedAt:       rp.updatedAt,
@@ -568,6 +573,7 @@ func (m *Manager) Disable(ctx context.Context, pluginID string) (*PluginRecord, 
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.registeredMarket = ""
 	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 	rec := m.snapshotLocked(rp)
@@ -603,6 +609,7 @@ func (m *Manager) Restart(ctx context.Context, pluginID string) (*PluginRecord, 
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.registeredMarket = ""
 	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 	m.mu.Unlock()
@@ -705,6 +712,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.registeredMarket = ""
 	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 	rp.status = StatusStarting
@@ -733,6 +741,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 			cur.client = nil
 			cur.registeredTools = nil
 			cur.registeredHooks = nil
+			cur.registeredMarket = ""
 			cur.slots = make(map[string]ActiveSlot)
 			cur.updatedAt = time.Now().UnixMilli()
 			_ = m.persistPluginRow(ctx, cur)
@@ -831,6 +840,15 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 		}
 	}
 
+	// Register declared MarketCatalogProvider into MarketRegistry via PluginScope.
+	regMarket := ""
+	if client != nil && m.marketRegistrar != nil && man.Market != nil {
+		mp := newSubprocessMarketProvider(man.ID, man.Market, client)
+		dispose := m.marketRegistrar(mp, man.ID)
+		scope.OnDispose(dispose)
+		regMarket = mp.ID()
+	}
+
 	// Load declared VS Code-style color/CSS themes into PluginScope.
 	loadedThemes := make([]ActiveTheme, 0, len(man.Themes))
 	for _, td := range man.Themes {
@@ -873,6 +891,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 	cur.client = client
 	cur.registeredTools = regTools
 	cur.registeredHooks = regHooks
+	cur.registeredMarket = regMarket
 	cur.themes = loadedThemes
 	for id, sl := range manifestSlots {
 		cur.slots[id] = sl
@@ -925,6 +944,7 @@ func (m *Manager) watchSubprocess(pluginID string, client *SubprocessClient) {
 	rp.client = nil
 	rp.registeredTools = nil
 	rp.registeredHooks = nil
+	rp.registeredMarket = ""
 	rp.themes = nil
 	rp.slots = make(map[string]ActiveSlot)
 

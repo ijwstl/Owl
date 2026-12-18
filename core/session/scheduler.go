@@ -56,6 +56,9 @@ type RunOutcome struct {
 // SkillSummaryProvider resolves progressive-disclosure SKILL.md catalog lines for a session turn.
 type SkillSummaryProvider func(ctx context.Context, mode sdk.SessionMode, ws *sdk.Workspace) ([]string, error)
 
+// SkillInstructionLoader resolves full SKILL.md instructions for an explicitly invoked `/skill` key.
+type SkillInstructionLoader func(ctx context.Context, nameOrKey string, mode sdk.SessionMode, ws *sdk.Workspace) (string, error)
+
 // SchedulerDeps bundles all microkernel collaborators wired into a Scheduler.
 type SchedulerDeps struct {
 	DB             *storage.DB
@@ -69,8 +72,10 @@ type SchedulerDeps struct {
 	JobMgr         *jobs.Manager
 	PromptComposer *memory.PromptComposer
 	SkillSummaries SkillSummaryProvider
+	SkillLoader    SkillInstructionLoader
 	Bus            *EventBus
 	ModelResolver  ModelResolver
+	DataDir        string
 	AppCtx         context.Context
 }
 
@@ -88,13 +93,16 @@ type Scheduler struct {
 	jobMgr         *jobs.Manager
 	promptComposer *memory.PromptComposer
 	skillSummaries SkillSummaryProvider
+	skillLoader    SkillInstructionLoader
 	bus            *EventBus
 	modelResolver  ModelResolver
+	dataDir        string
 	appCtx         context.Context
 
 	mu          sync.Mutex
 	runners     map[string]*sessionRunner
 	toolFilters map[string]ToolFilter
+	autoTitling map[string]struct{}
 }
 
 // NewScheduler constructs a multi-session Scheduler and attaches EventBus/callback bridges
@@ -127,11 +135,14 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 		jobMgr:         deps.JobMgr,
 		promptComposer: deps.PromptComposer,
 		skillSummaries: deps.SkillSummaries,
+		skillLoader:    deps.SkillLoader,
 		bus:            bus,
 		modelResolver:  deps.ModelResolver,
+		dataDir:        strings.TrimSpace(deps.DataDir),
 		appCtx:         appCtx,
 		runners:        make(map[string]*sessionRunner),
 		toolFilters:    make(map[string]ToolFilter),
+		autoTitling:    make(map[string]struct{}),
 	}
 
 	if s.jobMgr != nil {
@@ -281,7 +292,8 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 	}
 
 	// Verify session exists before generating run ID and appending.
-	if _, err := s.store.GetSession(ctx, sessionID); err != nil {
+	sess, err := s.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -291,6 +303,12 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Trigger immediate async LLM title generation on the first user message of a root session
+	// whose title is still the default placeholder (no waiting for the assistant turn to finish).
+	if sess.ParentSessionID == "" && isDefaultSessionTitle(sess.Title) {
+		s.maybeScheduleAutoTitleFromPrompt(sess, in.Content)
 	}
 
 	var resultCh chan *RunOutcome

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owl-agent/owl/core/market"
 	"github.com/owl-agent/owl/core/mcp"
 	"github.com/owl-agent/owl/core/retrieval"
 	"github.com/owl-agent/owl/core/skill"
@@ -224,6 +225,13 @@ func (s *MCPService) TestServer(ctx context.Context, cfg mcp.ServerConfig) (*mcp
 	return s.k.MCP.TestServer(defaultCtx(ctx), cfg)
 }
 
+func (s *MCPService) ImportServers(ctx context.Context, in mcp.ImportInput) (*mcp.ImportResult, error) {
+	if s.k.MCP == nil {
+		return nil, errors.New("mcp manager is not initialized")
+	}
+	return s.k.MCP.ImportServers(defaultCtx(ctx), in)
+}
+
 // ---------------------------------------------------------------------------
 // 12. ToolService (Unified Tool Catalog & Scoped Enable/Disable)
 // ---------------------------------------------------------------------------
@@ -322,6 +330,45 @@ func (s *MarketService) Search(ctx context.Context, q sdk.MarketQuery) ([]sdk.Ma
 		return []sdk.MarketItem{}, nil
 	}
 	return list, nil
+}
+
+func (s *MarketService) SearchPage(ctx context.Context, q sdk.MarketQuery) (*sdk.MarketSearchResult, error) {
+	ctx = defaultCtx(ctx)
+	if s.k.Market == nil {
+		page := q.Page
+		if page <= 0 {
+			page = 1
+		}
+		pageSize := q.PageSize
+		if pageSize <= 0 {
+			pageSize = market.DefaultPageSize
+		}
+		return &sdk.MarketSearchResult{
+			Items:    []sdk.MarketItem{},
+			Total:    0,
+			Page:     page,
+			PageSize: pageSize,
+			HasMore:  false,
+		}, nil
+	}
+	if paginated, ok := s.k.Market.(sdk.PaginatedMarketProvider); ok {
+		res, err := paginated.SearchPage(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			return market.SliceMarketItems(nil, q.Page, q.PageSize), nil
+		}
+		if res.Items == nil {
+			res.Items = []sdk.MarketItem{}
+		}
+		return res, nil
+	}
+	list, err := s.k.Market.Search(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return market.SliceMarketItems(list, q.Page, q.PageSize), nil
 }
 
 // Install resolves itemID from the active MarketProvider and installs it directly into either

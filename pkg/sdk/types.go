@@ -44,6 +44,7 @@ const (
 	EventSubagentCompleted EventType = "subagent_completed"
 	EventModeUpgraded      EventType = "mode_upgraded"
 	EventSystemNotice      EventType = "system_notice"
+	EventContextCompacted  EventType = "context_compacted"
 )
 
 // RiskLevel represents the three-tier HITL approval risk classification.
@@ -179,14 +180,21 @@ type ModelMeta struct {
 	Capabilities ModelCapabilities `json:"capabilities"`
 }
 
+// ImagePart represents an inline base64-encoded image attached to a multimodal ChatMessage.
+type ImagePart struct {
+	MIMEType string `json:"mime_type"` // e.g. "image/png", "image/jpeg", "image/webp", "image/gif"
+	Base64   string `json:"base64"`
+}
+
 // ChatMessage is a single message in a model request/response conversation.
 type ChatMessage struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	Reasoning  string     `json:"reasoning,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	ToolName   string     `json:"tool_name,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Role       string      `json:"role"`
+	Content    string      `json:"content"`
+	Images     []ImagePart `json:"images,omitempty"`
+	Reasoning  string      `json:"reasoning,omitempty"`
+	ToolCallID string      `json:"tool_call_id,omitempty"`
+	ToolName   string      `json:"tool_name,omitempty"`
+	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`
 }
 
 // ToolSchema describes a tool exposed to the LLM.

@@ -96,6 +96,7 @@ func runDesktop(
 		MinHeight:        640,
 		BackgroundColour: application.NewRGB(16, 17, 20),
 		URL:              "/",
+		EnableFileDrop:   true,
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,
 			InvisibleTitleBarHeight: 38,
@@ -103,6 +104,29 @@ func runDesktop(
 		Windows: application.WindowsWindow{
 			Theme: application.SystemDefault,
 		},
+	})
+
+	// Bridge native OS drag-and-drop file paths into the frontend composer via the session event bus.
+	mainWin.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+		if k.Bus == nil || e == nil || e.Context() == nil {
+			return
+		}
+		dropped := e.Context().DroppedFiles()
+		if len(dropped) == 0 {
+			return
+		}
+		go func(paths []string) {
+			ctx, cancelDrop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancelDrop()
+			items := svcs.Workspaces.StageDroppedPaths(ctx, paths)
+			if len(items) == 0 {
+				return
+			}
+			k.Bus.Publish(session.BusEvent{
+				Type:    session.BusEventWindowFilesDropped,
+				Payload: map[string]any{"items": items},
+			})
+		}(append([]string(nil), dropped...))
 	})
 
 	// Sync native window background color with frontend light/dark theme so the macOS titlebar matches seamlessly.

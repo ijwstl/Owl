@@ -296,4 +296,23 @@ func TestKernelPhase2SkillsMCPMarketCapabilitiesAndHybridRetrieval(t *testing.T)
 	if reindexRes.Stats.Mode != "hybrid_rrf" || reindexRes.Stats.EmbeddedChunks == 0 {
 		t.Fatalf("expected upgraded hybrid_rrf stats with embedded chunks, got %+v", reindexRes)
 	}
+
+	// 9. Paginated Market Search (/api/v1/market/search) + Standard MCP JSON Import (/api/v1/mcp/import).
+	var searchPage sdk.MarketSearchResult
+	doJSON(http.MethodGet, "/api/v1/market/search?source_id=builtin-oss&page=1&page_size=3", nil, http.StatusOK, &searchPage)
+	if searchPage.Page != 1 || searchPage.PageSize != 3 || len(searchPage.Items) != 3 || searchPage.Total < 3 {
+		t.Fatalf("unexpected paginated market search result: %+v", searchPage)
+	}
+
+	var importRes map[string]any
+	doJSON(http.MethodPost, "/api/v1/mcp/import", map[string]any{
+		"scope":        "workspace",
+		"workspace_id": wsB.ID,
+		"raw_json":     `{"mcpServers":{"imported-http":{"url":"` + mcpSrv.URL + `"}}}`,
+		"auto_connect": false,
+	}, http.StatusCreated, &importRes)
+	createdList, _ := importRes["created"].([]any)
+	if len(createdList) != 1 {
+		t.Fatalf("expected 1 imported MCP server, got %+v", importRes)
+	}
 }

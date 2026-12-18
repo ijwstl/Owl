@@ -200,6 +200,7 @@ export type EventType =
   | 'subagent_spawned'
   | 'subagent_completed'
   | 'mode_upgraded'
+  | 'context_compacted'
   | 'system_notice';
 
 export interface Session {
@@ -360,6 +361,31 @@ export interface SystemNoticePayload {
   message: string;
 }
 
+export interface ContextCompactedPayload {
+  summary: string;
+  keep_from_seq: number;
+  compacted_event_count: number;
+  kept_recent_messages: number;
+  estimated_before_tokens: number;
+  estimated_after_tokens: number;
+  model?: string;
+}
+
+export interface UploadedAttachment {
+  path: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  is_image: boolean;
+}
+
+export interface DroppedFileItem {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  is_image: boolean;
+}
+
 // ---- Approvals (HITL) ----
 
 export type RiskLevel = 'L1' | 'L2' | 'L3';
@@ -464,6 +490,21 @@ export interface FilePreviewTarget {
   workspaceId?: string;
 }
 
+export interface WorkspaceFileEntry {
+  path: string;
+  relative_path: string;
+  name: string;
+  is_dir: boolean;
+  root_name?: string;
+}
+
+export interface CommandNotice {
+  id: string;
+  command: string;
+  reply: string;
+  timestamp: number;
+}
+
 export type JobPromoteAction = 'promote_now' | 'extend' | 'block_wait';
 
 export interface JobPromotePromptPayload {
@@ -548,6 +589,7 @@ export interface PluginRecord {
   registered_tools: string[];
   registered_hooks: string[];
   registered_themes?: string[];
+  registered_market?: string;
   active_slots: ActivePluginSlot[];
   installed_at: number;
   updated_at: number;
@@ -564,15 +606,6 @@ export interface ActivePluginTheme {
   preview?: string[];
   tokens?: Record<string, string>;
   css?: string;
-}
-
-export interface PluginDemoItem {
-  id: string;
-  name: string;
-  runtime_kind: 'frontend' | 'subprocess' | string;
-  description: string;
-  permissions: string[];
-  highlights: string[];
 }
 
 export interface PluginKVEntry {
@@ -870,6 +903,21 @@ export interface MCPServerView extends MCPServerConfig {
   last_connected_at?: number;
 }
 
+export interface MCPImportInput {
+  raw_json: string;
+  scope: ExtensionScope;
+  workspace_id?: string;
+  conflict_strategy?: 'skip' | 'overwrite';
+  auto_connect?: boolean;
+}
+
+export interface MCPImportResult {
+  created: MCPServerView[];
+  updated: MCPServerView[];
+  skipped: string[];
+  total: number;
+}
+
 export interface RuntimeBinaryStatus {
   name: string;
   available: boolean;
@@ -894,12 +942,21 @@ export interface ToolMetadata {
 export interface MarketSource {
   id: string;
   name: string;
-  kind: 'builtin' | 'http_json' | 'git_raw' | string;
+  kind: 'builtin' | 'plugin' | 'http_json' | 'git_raw' | string;
   url: string;
+  plugin_id?: string;
   enabled: boolean;
   builtin?: boolean;
   created_at?: number;
   updated_at?: number;
+}
+
+export interface MarketSearchResult {
+  items: MarketItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
 }
 
 export interface MarketMCPTemplate {

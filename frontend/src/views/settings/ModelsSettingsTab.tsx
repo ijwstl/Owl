@@ -50,22 +50,11 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 
-interface ProviderPreset {
-  key: string;
-  label: string;
-  protocol: 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama';
-  base_url: string;
-}
-
-const PROVIDER_PRESETS: ProviderPreset[] = [
-  { key: 'openai', label: 'OpenAI', protocol: 'openai_compatible', base_url: 'https://api.openai.com/v1' },
-  { key: 'anthropic', label: 'Anthropic', protocol: 'anthropic', base_url: 'https://api.anthropic.com' },
-  { key: 'gemini', label: 'Google Gemini', protocol: 'gemini', base_url: 'https://generativelanguage.googleapis.com' },
-  { key: 'dashscope', label: 'DashScope (Qwen)', protocol: 'openai_compatible', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
-  { key: 'deepseek', label: 'DeepSeek', protocol: 'openai_compatible', base_url: 'https://api.deepseek.com/v1' },
-  { key: 'openrouter', label: 'OpenRouter', protocol: 'openai_compatible', base_url: 'https://openrouter.ai/api/v1' },
-  { key: 'ollama', label: 'Ollama', protocol: 'ollama', base_url: 'http://127.0.0.1:11434' },
-];
+import {
+  PROVIDER_PRESETS,
+  type ProviderPreset,
+  type ProviderPresetCategory,
+} from '../../utils/providerPresets';
 
 const CONTEXT_PRESETS = [
   { label: '32K', value: 32000 },
@@ -292,6 +281,9 @@ export const ModelsSettingsTab: React.FC = () => {
   const [fetchingDraftModels, setFetchingDraftModels] = useState(false);
   const [draftFetchError, setDraftFetchError] = useState<string | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [presetCategory, setPresetCategory] = useState<'all' | ProviderPresetCategory>('all');
+  const [selectedPresetKey, setSelectedPresetKey] = useState<string | null>(null);
+  const [seedPresetModels, setSeedPresetModels] = useState(true);
 
   // Standalone Update Key Dialog
   const [keyTargetId, setKeyTargetId] = useState<string | null>(null);
@@ -508,6 +500,34 @@ export const ModelsSettingsTab: React.FC = () => {
       default_model: nextDefault,
       models: nextModels,
     });
+  };
+
+  const handleQuickChangeThinkingEffort = (
+    p: ModelProviderView,
+    model: ModelConfig,
+    effortValue: string
+  ) => {
+    const base = stripProviderViewFields(p);
+    const nextEffort = (effortValue === 'auto' ? '' : effortValue) as ThinkingEffort;
+    const nextModels = (base.models ?? []).map((m) =>
+      m.id.toLowerCase() === model.id.toLowerCase()
+        ? {
+            ...m,
+            capabilities: {
+              ...m.capabilities,
+              thinking_effort: nextEffort,
+              reasoning:
+                nextEffort === 'low' || nextEffort === 'medium' || nextEffort === 'high'
+                  ? true
+                  : m.capabilities.reasoning,
+            },
+          }
+        : m
+    );
+    void persistProviderUpdate(
+      { ...base, models: nextModels },
+      t('settings.models.modelConfigSaved', { model: model.id })
+    );
   };
 
   const handleQuickProbeModel = async (p: ModelProviderView, model: ModelConfig) => {
@@ -754,7 +774,34 @@ export const ModelsSettingsTab: React.FC = () => {
     setDraftApiKey('');
     setDraftModels([]);
     setDraftFetchError(null);
+    setPresetCategory('all');
+    setSelectedPresetKey(null);
+    setSeedPresetModels(true);
     setShowProviderModal(true);
+  };
+
+  const applyProviderPreset = (preset: ProviderPreset) => {
+    setSelectedPresetKey(preset.key);
+    setDraft((prev) => ({
+      ...prev,
+      name: preset.label,
+      protocol: preset.protocol,
+      base_url: preset.base_url,
+      default_model: preset.default_model,
+      capabilities: {
+        ...prev.capabilities,
+        max_context: preset.default_context,
+      },
+      models: seedPresetModels ? preset.models : [],
+    }));
+    setDraftModels(
+      preset.models.map((pm) => ({
+        id: pm.id,
+        name: pm.name,
+        capabilities: pm.capabilities,
+      }))
+    );
+    setDraftFetchError(null);
   };
 
   const openEditProviderDialog = (p: ModelProviderView) => {
@@ -798,7 +845,14 @@ export const ModelsSettingsTab: React.FC = () => {
     setSavingProvider(true);
     try {
       // Seed default_model into per-model models[] if it's not already configured
-      const nextModels = [...(draft.models ?? [])];
+      const presetObj = !editingExisting && selectedPresetKey
+        ? PROVIDER_PRESETS.find((pr) => pr.key === selectedPresetKey)
+        : undefined;
+      const baseModels =
+        !editingExisting && presetObj && seedPresetModels && (draft.models?.length ?? 0) === 0
+          ? presetObj.models
+          : draft.models ?? [];
+      const nextModels = [...baseModels];
       const defModelId = draft.default_model?.trim();
       if (defModelId && !nextModels.some((m) => m.id.toLowerCase() === defModelId.toLowerCase())) {
         const matchedRemote = draftModels.find(
@@ -1354,6 +1408,25 @@ export const ModelsSettingsTab: React.FC = () => {
                                   </div>
 
                                   <div className="flex items-center gap-1.5 shrink-0">
+                                    {caps?.reasoning && (
+                                      <div className="w-28" title={t('settings.models.thinkingEffortLabel')}>
+                                        <SimpleSelect
+                                          disabled={isLocked}
+                                          value={caps.thinking_effort || 'auto'}
+                                          onValueChange={(v) =>
+                                            handleQuickChangeThinkingEffort(p, m, v)
+                                          }
+                                          className="h-7 px-2 text-[11px]"
+                                          options={[
+                                            { value: 'auto', label: t('settings.models.thinkingAuto') },
+                                            { value: 'off', label: t('settings.models.thinkingOff') },
+                                            { value: 'low', label: t('settings.models.thinkingLow') },
+                                            { value: 'medium', label: t('settings.models.thinkingMedium') },
+                                            { value: 'high', label: t('settings.models.thinkingHigh') },
+                                          ]}
+                                        />
+                                      </div>
+                                    )}
                                     {!isDefault && (
                                       <button
                                         type="button"
@@ -1972,7 +2045,7 @@ export const ModelsSettingsTab: React.FC = () => {
 
       {/* Dialog: Add / Edit Provider with Quick Presets & Auto /models Fetch */}
       <Dialog open={showProviderModal} onOpenChange={setShowProviderModal}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
           <form onSubmit={handleSaveProvider} className="space-y-4">
             <DialogHeader>
               <DialogTitle>
@@ -1984,38 +2057,84 @@ export const ModelsSettingsTab: React.FC = () => {
 
             <div className="space-y-3.5 pt-1">
               {/* Quick Presets (when adding a new provider) */}
-              {!editingExisting && (
-                <div className="space-y-1.5">
-                  <span className="block text-xs text-ink-muted">
-                    {t('settings.models.quickPresets')}
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {PROVIDER_PRESETS.map((preset) => (
-                      <button
-                        key={preset.key}
-                        type="button"
-                        onClick={() => {
-                          setDraft((prev) => ({
-                            ...prev,
-                            name: preset.label,
-                            protocol: preset.protocol,
-                            base_url: preset.base_url,
-                          }));
-                          setDraftModels([]);
-                          setDraftFetchError(null);
-                        }}
-                        className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
-                          draft.base_url === preset.base_url
-                            ? 'border-hairline-strong bg-active text-ink font-medium'
-                            : 'border-hairline bg-panel text-ink-secondary hover:bg-hover hover:text-ink'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
+              {!editingExisting && (() => {
+                const visiblePresets =
+                  presetCategory === 'all'
+                    ? PROVIDER_PRESETS
+                    : PROVIDER_PRESETS.filter((pr) => pr.category === presetCategory);
+                const activePreset = selectedPresetKey
+                  ? PROVIDER_PRESETS.find((pr) => pr.key === selectedPresetKey)
+                  : undefined;
+                return (
+                  <div className="space-y-2 rounded-xl border border-hairline bg-panel/45 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-ink">
+                        {t('settings.models.quickPresets')}
+                      </span>
+                      <div className="inline-flex items-center rounded-lg border border-hairline bg-canvas p-0.5 text-[11px]">
+                        {(
+                          [
+                            ['all', t('settings.models.presetCatAll')],
+                            ['domestic', t('settings.models.presetCatDomestic')],
+                            ['global', t('settings.models.presetCatGlobal')],
+                            ['local', t('settings.models.presetCatLocal')],
+                          ] as const
+                        ).map(([cat, label]) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setPresetCategory(cat)}
+                            className={`rounded-md px-2 py-0.5 transition-colors ${
+                              presetCategory === cat
+                                ? 'bg-active text-ink font-medium'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-0.5">
+                      {visiblePresets.map((preset) => (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          onClick={() => applyProviderPreset(preset)}
+                          className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+                            selectedPresetKey === preset.key || draft.base_url === preset.base_url
+                              ? 'border-hairline-strong bg-active text-ink font-medium'
+                              : 'border-hairline bg-elevated text-ink-secondary hover:bg-hover hover:text-ink'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {activePreset && activePreset.models.length > 0 && (
+                      <label className="flex items-center justify-between gap-2 border-t border-hairline/70 pt-2 text-[11px] text-ink-secondary cursor-pointer">
+                        <span>
+                          {t('settings.models.seedPresetModelsHint', {
+                            count: activePreset.models.length,
+                          })}
+                        </span>
+                        <Switch
+                          checked={seedPresetModels}
+                          onCheckedChange={(checked) => {
+                            setSeedPresetModels(checked);
+                            setDraft((prev) => ({
+                              ...prev,
+                              models: checked ? activePreset.models : [],
+                            }));
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">

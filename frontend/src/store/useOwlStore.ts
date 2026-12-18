@@ -10,7 +10,9 @@ import type {
   ApprovalRecord,
   BackgroundJob,
   BusEvent,
+  CommandNotice,
   ComposedPrompt,
+  DroppedFileItem,
   EffectiveConfig,
   FilePreviewTarget,
   JobLogChunkPayload,
@@ -19,7 +21,6 @@ import type {
   MemoryCandidate,
   ModalRequest,
   NotificationItem,
-  PluginDemoItem,
   PluginRecord,
   PluginSlotDescriptor,
   PluginToastPayload,
@@ -191,12 +192,15 @@ export interface OwlState {
   promptPreviewLoading: boolean;
   pluginSlots: PluginSlotDescriptor[];
   plugins: PluginRecord[];
-  pluginDemos: PluginDemoItem[];
   activePluginSlots: ActivePluginSlot[];
   pluginThemes: ActivePluginTheme[];
   providerModelsById: Record<string, RemoteModelMeta[]>;
   fetchingProviderModels: Record<string, boolean>;
   scheduleRevision: number;
+  marketRevision: number;
+  skillsToolsTab: 'skills' | 'mcp' | 'tools' | 'market';
+  commandNoticesBySession: Record<string, CommandNotice[]>;
+  pendingDroppedFiles: DroppedFileItem[];
 
   // Workbench UI State
   activeAppView: AppView;
@@ -234,6 +238,7 @@ export interface OwlState {
   setSseConnected: (connected: boolean) => void;
   handleBusEvent: (evt: BusEvent) => void;
   flushQueuedDeltas: () => void;
+  consumePendingDroppedFiles: () => DroppedFileItem[];
 
   // Actions: Sessions & Messaging
   selectSession: (sessionId: string) => Promise<void>;
@@ -258,6 +263,7 @@ export interface OwlState {
   rewindSession: (sessionId: string, eventId: string) => Promise<string | null>;
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (sessionId: string, content: string) => Promise<void>;
+  dismissCommandNotice: (sessionId: string, noticeId: string) => void;
   cancelSession: (sessionId: string) => Promise<void>;
   loadPromptPreview: (sessionId: string) => Promise<void>;
 
@@ -291,6 +297,8 @@ export interface OwlState {
   setActiveAppView: (view: AppView) => void;
   setSettingsTab: (tab: string) => void;
   openSettingsTab: (tab: string) => void;
+  setSkillsToolsTab: (tab: 'skills' | 'mcp' | 'tools' | 'market') => void;
+  openSkillsToolsTab: (tab: 'skills' | 'mcp' | 'tools' | 'market') => void;
   setActivePluginAppId: (id: string | null) => void;
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
@@ -348,12 +356,15 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   promptPreviewLoading: false,
   pluginSlots: [],
   plugins: [],
-  pluginDemos: [],
   activePluginSlots: [],
   pluginThemes: [],
   providerModelsById: {},
   fetchingProviderModels: {},
   scheduleRevision: 0,
+  marketRevision: 0,
+  skillsToolsTab: 'skills',
+  commandNoticesBySession: {},
+  pendingDroppedFiles: [],
 
   activeAppView: 'workbench',
   activePluginAppId: null,
@@ -386,7 +397,6 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         candidates,
         pluginSlots,
         plugins,
-        pluginDemos,
         activePluginSlots,
         pluginThemes,
       ] = await Promise.all([
@@ -398,7 +408,6 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         owlApi.listMemoryCandidates('pending').catch(() => [] as MemoryCandidate[]),
         owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
         owlApi.listPlugins().catch(() => [] as PluginRecord[]),
-        owlApi.listPluginDemos().catch(() => [] as PluginDemoItem[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
       ]);
@@ -446,7 +455,6 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         memoryCandidates: candidates,
         pluginSlots,
         plugins,
-        pluginDemos,
         activePluginSlots,
         pluginThemes,
         activeSessionId: nextActive,
@@ -580,9 +588,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   refreshPlugins: async () => {
     try {
-      const [plugins, pluginDemos, activePluginSlots, pluginSlots, pluginThemes] = await Promise.all([
+      const [plugins, activePluginSlots, pluginSlots, pluginThemes] = await Promise.all([
         owlApi.listPlugins(),
-        owlApi.listPluginDemos().catch(() => [] as PluginDemoItem[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
@@ -594,7 +601,6 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           activePluginSlots.some((sl) => sl.id === s.activePluginAppId);
         return {
           plugins,
-          pluginDemos,
           activePluginSlots,
           pluginSlots,
           pluginThemes,
@@ -793,8 +799,13 @@ export const useOwlStore = create<OwlState>((set, get) => ({
             sessions: nextSessions,
           };
         });
-        if (ev.event_type === 'assistant_message') {
+        if (ev.event_type === 'assistant_message' || ev.event_type === 'context_compacted') {
           void get().refreshSessionStats(targetSid);
+        } else if (ev.event_type === 'system_notice') {
+          const sn = parseJsonSafe<{ kind?: string }>(ev.payload);
+          if (sn?.kind === 'context_compacted') {
+            void get().refreshSessionStats(targetSid);
+          }
         }
         if (ev.event_type === 'tool_result') {
           const tr = parseJsonSafe<{ job_id?: string }>(ev.payload);
@@ -1004,9 +1015,32 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'market.updated': {
+        set((s) => ({ marketRevision: s.marketRevision + 1 }));
+        return;
+      }
+
+      case 'window.files_dropped': {
+        const p = parseJsonSafe<{ items?: DroppedFileItem[] }>(evt.payload);
+        if (p?.items && Array.isArray(p.items) && p.items.length > 0) {
+          set((s) => ({
+            pendingDroppedFiles: [...s.pendingDroppedFiles, ...p.items!],
+          }));
+        }
+        return;
+      }
+
       default:
         break;
     }
+  },
+
+  consumePendingDroppedFiles: () => {
+    const current = get().pendingDroppedFiles;
+    if (current.length > 0) {
+      set({ pendingDroppedFiles: [] });
+    }
+    return current;
   },
 
   loadSessionEvents: async (sessionId: string, force = false) => {
@@ -1394,7 +1428,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         content: trimmed,
         source_channel: 'channel:desktop',
       });
-      if (res?.handled) {
+      const handledAsCmd = Boolean(res?.handled_as_cmd || res?.handled);
+      if (handledAsCmd) {
+        const targetSid = res.session_id && res.session_id !== sessionId ? res.session_id : sessionId;
         if (res.session_id && res.session_id !== sessionId) {
           await get().refreshSessions();
           await get().selectSession(res.session_id);
@@ -1409,7 +1445,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         if (res.export_content) {
           const fmt = (res.export_format || 'md').toLowerCase();
           const ext = fmt === 'jsonl' ? 'jsonl' : 'md';
-          const saveRes = await saveTextFile(`owl-session-${sessionId.slice(0, 8)}.${ext}`, res.export_content, {
+          const saveRes = await saveTextFile(`owl-session-${targetSid.slice(0, 8)}.${ext}`, res.export_content, {
             mimeType: ext === 'jsonl' ? 'application/x-ndjson;charset=utf-8' : 'text/markdown;charset=utf-8',
           });
           if (saveRes.saved && !saveRes.cancelled) {
@@ -1420,11 +1456,27 @@ export const useOwlStore = create<OwlState>((set, get) => ({
             });
           }
         } else if (res.reply_text) {
-          get().pushToast({
-            level: 'info',
-            title: i18n.t('toasts.commandResult'),
-            description: res.reply_text.slice(0, 220),
-          });
+          const isMultilineOrLong = res.reply_text.includes('\n') || res.reply_text.length > 120;
+          if (isMultilineOrLong) {
+            const notice: CommandNotice = {
+              id: `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              command: trimmed,
+              reply: res.reply_text,
+              timestamp: Date.now(),
+            };
+            set((s) => ({
+              commandNoticesBySession: {
+                ...s.commandNoticesBySession,
+                [targetSid]: [...(s.commandNoticesBySession[targetSid] ?? []).slice(-4), notice],
+              },
+            }));
+          } else {
+            get().pushToast({
+              level: 'info',
+              title: i18n.t('toasts.commandResult'),
+              description: res.reply_text,
+            });
+          }
         }
       }
     } catch (err) {
@@ -1435,6 +1487,16 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       });
     }
   },
+
+  dismissCommandNotice: (sessionId, noticeId) =>
+    set((s) => ({
+      commandNoticesBySession: {
+        ...s.commandNoticesBySession,
+        [sessionId]: (s.commandNoticesBySession[sessionId] ?? []).filter(
+          (n) => n.id !== noticeId
+        ),
+      },
+    })),
 
   cancelSession: async (sessionId) => {
     try {
@@ -1574,6 +1636,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   setActiveAppView: (view) => set({ activeAppView: view, activePluginAppId: null }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
   openSettingsTab: (tab) => set({ activeAppView: 'settings', activePluginAppId: null, settingsTab: tab }),
+  setSkillsToolsTab: (tab) => set({ skillsToolsTab: tab }),
+  openSkillsToolsTab: (tab) =>
+    set({ activeAppView: 'skills', activePluginAppId: null, skillsToolsTab: tab }),
   setActivePluginAppId: (id) =>
     set({ activePluginAppId: id, activeAppView: id ? 'plugins' : 'workbench' }),
   setRightPanelOpen: (open) => set({ rightPanelOpen: open }),

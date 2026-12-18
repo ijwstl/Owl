@@ -7,396 +7,360 @@ const (
 	ProviderID = "market-default"
 
 	// ProviderName is the human-readable display name of the default marketplace.
-	ProviderName = "Owl Open-Source Marketplace"
+	ProviderName = "Owl Built-in Catalog"
 
 	// BuiltinSourceID is the immutable source ID for the curated starter catalog bundled with Owl.
 	BuiltinSourceID = "builtin-oss"
 
-	// BuiltinSourceName is the display name for the bundled open-source starter catalog.
-	BuiltinSourceName = "Owl Open-Source Catalog"
+	// BuiltinSourceName is the display name for the bundled starter catalog.
+	BuiltinSourceName = "Owl 官方精选源"
 )
 
-// BuiltinCatalog returns a fresh deep copy of Owl's curated open-source starter catalog
-// containing production-ready SKILL.md workflows and popular MCP server templates.
+// BuiltinCatalog returns a fresh deep copy of Owl's curated built-in catalog:
+// - Remote network-only (SSE / Streamable HTTP) popular MCP presets (strictly NO stdio CLI MCPs)
+// - Practical office/document SKILL.md workflows (PPT, Word, Excel, PDF)
 func BuiltinCatalog() []sdk.MarketItem {
-	items := make([]sdk.MarketItem, len(curatedCatalog))
-	for i := range curatedCatalog {
-		items[i] = cloneMarketItem(curatedCatalog[i])
+	base := buildCuratedCatalog()
+	items := make([]sdk.MarketItem, len(base))
+	for i := range base {
+		items[i] = cloneMarketItem(base[i])
 	}
 	return items
 }
 
-var curatedCatalog = []sdk.MarketItem{
-	// ---- Pure SKILL.md Skills ----
+func buildCuratedCatalog() []sdk.MarketItem {
+	items := make([]sdk.MarketItem, 0, len(curatedMarketSkills)+len(curatedNetworkMCPs))
+	items = append(items, curatedMarketSkills...)
+	items = append(items, curatedNetworkMCPs...)
+	return items
+}
+
+// curatedMarketSkills provides practical installable office & productivity workflows
+// complementing the built-in Global Skills (ppt-creator, word-editor, excel-analyst, pdf-toolkit).
+var curatedMarketSkills = []sdk.MarketItem{
 	{
-		ID:          "builtin:skill:code-review-sop",
+		ID:          "builtin:skill:meeting-minutes",
 		SourceID:    BuiltinSourceID,
 		SourceName:  BuiltinSourceName,
 		Kind:        "skill",
-		Name:        "code-review-sop",
-		DisplayName: "Code Review SOP",
-		Description: "Structured pull-request and diff review workflow covering correctness, concurrency, security, edge cases, and maintainability.",
-		Author:      "Owl Community",
+		Name:        "meeting-minutes",
+		DisplayName: "会议纪要与行动项整理",
+		Description: "将零散会议记录或转写文本提炼为结构化会议纪要、核心决议与带责任人/截止日期的待办追踪表。",
+		Author:      "Owl Built-in",
 		Version:     "1.0.0",
-		Tags:        []string{"code-review", "pr", "quality", "engineering", "sop"},
+		Tags:        []string{"office", "meeting", "notes", "productivity"},
 		Homepage:    "https://github.com/owl-agent/owl",
 		SkillTemplate: &sdk.MarketSkillTemplate{
-			Slug: "code-review-sop",
+			Slug: "meeting-minutes",
 			Content: `---
-name: code-review-sop
-description: Perform a thorough, signal-focused code review covering correctness, concurrency, security, performance, and test coverage.
+name: meeting-minutes
+description: 将会议记录或录音转写内容整理为结构化会议纪要、决策清单与责任人行动项表格。
 version: 1.0.0
 tags:
-  - code-review
-  - pr
-  - quality
+  - office
+  - meeting
+  - productivity
 ---
 
-# Code Review Standard Operating Procedure
+# 会议纪要与行动项整理指南
 
-Use this workflow whenever reviewing a pull request, git diff, or module implementation.
-
-## 1. Context & Intent Check
-- Inspect the changed files and commit/PR summary first so you understand **what** problem is being solved and **what** boundaries must remain untouched.
-- Verify the change stays within scope and avoids unintended drive-by refactors.
-
-## 2. Correctness & Edge Cases
-- Trace boundary inputs: empty strings, zero/negative values, nil pointers, missing keys, partial failures, and large inputs.
-- Check error propagation: are errors wrapped with context, never silently swallowed, and classified properly (not found vs invalid input vs transient failure)?
-- Verify resource cleanup: file handles, DB rows/transactions, HTTP response bodies, child processes, and context cancellation.
-
-## 3. Concurrency & State Safety
-- Identify shared mutable state and verify mutex/channel discipline (no lock inversion, no holding locks across blocking I/O).
-- Verify goroutines have clear termination guarantees and cannot leak on cancellation or error paths.
-
-## 4. Security & Data Hygiene
-- Check authentication/authorization boundaries, path traversal guards, SQL parameterization, and command injection defenses.
-- Confirm secrets, tokens, and PII are never logged or committed.
-
-## 5. Output Format
-Present findings grouped by severity:
-1. **Blocker** (bugs, security flaws, data loss, race conditions) — include exact file, line range, failure scenario, and concrete fix.
-2. **Suggestion** (maintainability, clarity, performance, missing tests).
-3. **Nit** (optional style improvements).
-
-End with a concise merge readiness summary and the exact verification commands to run.
+1. 提取会议元信息：主题、时间、参会人、缺席人。
+2. 用 3~5 条要点归纳「核心共识与决议」，不保留无结论的寒暄与重复争论。
+3. 以 Markdown 表格输出「行动项（Action Items）」：编号 | 任务内容 | 负责人 | 截止日期 | 依赖项。
+4. 单独列出「待后续确认事项（Open Questions）」便于下次会议跟进。
 `,
 		},
 	},
 	{
-		ID:          "builtin:skill:git-commit-pr",
+		ID:          "builtin:skill:data-chart-report",
 		SourceID:    BuiltinSourceID,
 		SourceName:  BuiltinSourceName,
 		Kind:        "skill",
-		Name:        "git-commit-pr",
-		DisplayName: "Git Commit & PR Helper",
-		Description: "Draft atomic Conventional Commits messages, validate clean staging sets, and generate structured pull request descriptions.",
-		Author:      "Owl Community",
+		Name:        "data-chart-report",
+		DisplayName: "数据可视化图表报告",
+		Description: "根据业务数据自动选择合适的图表类型，生成高质量数据洞察报告与可视化脚本（matplotlib / ECharts / HTML）。",
+		Author:      "Owl Built-in",
 		Version:     "1.0.0",
-		Tags:        []string{"git", "commit", "pr", "conventional-commits", "workflow"},
+		Tags:        []string{"office", "data", "chart", "report"},
 		Homepage:    "https://github.com/owl-agent/owl",
 		SkillTemplate: &sdk.MarketSkillTemplate{
-			Slug: "git-commit-pr",
+			Slug: "data-chart-report",
 			Content: `---
-name: git-commit-pr
-description: Generate Conventional Commit messages and structured PR descriptions from git status and diffs.
+name: data-chart-report
+description: 分析数据分布并生成规范的可视化图表（趋势、对比、构成、相关性）与管理层洞察结论。
 version: 1.0.0
 tags:
-  - git
-  - commit
-  - pr
+  - office
+  - data
+  - chart
 ---
 
-# Git Commit & PR Helper
+# 数据可视化图表报告指南
 
-## 1. Inspect Repository State
-- Inspect staged and unstaged changes (for example via git status and git diff --staged).
-- Flag stray debug prints, accidental secret files, or unrelated edits before committing.
-
-## 2. Conventional Commit Format
-Draft concise commit messages following:
-` + "`<type>(<scope>): <imperative summary>`" + `
-
-Allowed types:
-- ` + "`feat`" + `: user-visible capability or API addition
-- ` + "`fix`" + `: bug fix
-- ` + "`refactor`" + `: structural change without behavior change
-- ` + "`test`" + `: test additions or fixes
-- ` + "`docs`" + `: documentation changes
-- ` + "`chore`" + `: build, tooling, or maintenance updates
-
-Guidelines:
-- Keep the subject line under 72 characters in imperative mood ("add", "fix", "remove").
-- Explain **why** in the body when the motivation or trade-off is non-obvious.
-
-## 3. Pull Request Description Template
-Structure PR descriptions with:
-- **Summary**: 2-4 bullet points capturing user-facing impact and architectural intent.
-- **Key Changes**: grouped by subsystem/module.
-- **Verification**: exact test/lint/build commands executed and observed results.
-- **Risk & Rollback**: migration notes, feature flags, or rollback steps if applicable.
+1. 按分析目标选型：趋势用折线图、分类对比用横向条形图、占比构成用堆叠条形图、相关性用散点图。
+2. 每个图表必须附带「一句话核心发现」、明确单位与数据时间口径，并确保中文字体正常显示无乱码。
+3. 导出高分辨率图表（300 DPI PNG 或交互式单文件 HTML 报告）并汇总关键异常点与业务建议。
 `,
 		},
 	},
 	{
-		ID:          "builtin:skill:arch-design-doc",
+		ID:          "builtin:skill:email-drafting",
 		SourceID:    BuiltinSourceID,
 		SourceName:  BuiltinSourceName,
 		Kind:        "skill",
-		Name:        "arch-design-doc",
-		DisplayName: "Architecture & Design Doc Writer",
-		Description: "Author crisp RFCs, ADRs, and technical design documents with explicit trade-offs, failure modes, and rollout plans.",
-		Author:      "Owl Community",
+		Name:        "email-drafting",
+		DisplayName: "商务邮件与通知润色",
+		Description: "根据沟通对象与场景起草清晰、得体的中英文商务邮件、项目同步通告与客户回复。",
+		Author:      "Owl Built-in",
 		Version:     "1.0.0",
-		Tags:        []string{"architecture", "rfc", "adr", "design-doc", "documentation"},
+		Tags:        []string{"office", "email", "writing", "communication"},
 		Homepage:    "https://github.com/owl-agent/owl",
 		SkillTemplate: &sdk.MarketSkillTemplate{
-			Slug: "arch-design-doc",
+			Slug: "email-drafting",
 			Content: `---
-name: arch-design-doc
-description: Produce structured RFCs, Architecture Decision Records (ADRs), and system design documents with concrete trade-offs and failure analysis.
+name: email-drafting
+description: 起草和润色结构清晰、语气得体的中英文商务邮件、进度通报与跨团队协作通知。
 version: 1.0.0
 tags:
-  - architecture
-  - rfc
-  - adr
-  - design
+  - office
+  - email
+  - writing
 ---
 
-# Architecture & Design Document Workflow
+# 商务邮件编写与润色规范
 
-## 1. Clarify Problem & Constraints
-Before drafting, anchor every design in concrete facts:
-- **Problem Statement**: What fails or is missing today?
-- **Goals & Non-Goals**: Explicitly list what is out of scope to prevent scope creep.
-- **Constraints**: Latency budgets, offline/local-first requirements, security boundaries, backwards compatibility, and operational limits.
-
-## 2. Document Structure
-Organize the design doc into scannable sections:
-1. **Executive Summary** (3-5 sentences)
-2. **Context & Requirements** (functional + non-functional)
-3. **Proposed Architecture** (component responsibilities, data flow, Mermaid diagram)
-4. **Data Model & Interfaces** (schemas, Go/TS contracts, error semantics)
-5. **Alternatives Considered** (at least 2 viable options with pros/cons and why rejected)
-6. **Failure Modes & Security** (timeouts, partial writes, permission isolation, auditability)
-7. **Testing & Rollout Plan** (unit/integration strategy, migration safety, rollback path)
-
-## 3. Quality Bar
-- Prefer concrete types, paths, and invariants over abstract buzzwords.
-- Call out open questions explicitly with a recommended default for each.
+1. 标题一目了然：包含「主题 + 动作需求/截止时间」（例如：【需确认】Q4 预算方案反馈（请于周五前回复））。
+2. 结论先行：首段 2 句话说明来意与期望对方采取的动作，背景细节放在条目列表或附件说明中。
+3. 针对中/英文受众匹配恰当的礼貌程度与篇幅，避免冗长客套与歧义表达。
 `,
 		},
 	},
 	{
-		ID:          "builtin:skill:go-ts-refactor-debug",
+		ID:          "builtin:skill:markdown-slides",
 		SourceID:    BuiltinSourceID,
 		SourceName:  BuiltinSourceName,
 		Kind:        "skill",
-		Name:        "go-ts-refactor-debug",
-		DisplayName: "Go/TypeScript Refactor & Debug SOP",
-		Description: "Systematic root-cause debugging, race-safe Go refactoring, and strict TypeScript type-safety workflow for full-stack codebases.",
-		Author:      "Owl Community",
+		Name:        "markdown-slides",
+		DisplayName: "Markdown 演示稿与大纲",
+		Description: "快速将技术方案或长文章转化为 Marp / Slidev 兼容的 Markdown 幻灯片与结构化演讲备注。",
+		Author:      "Owl Built-in",
 		Version:     "1.0.0",
-		Tags:        []string{"golang", "typescript", "debugging", "refactoring", "testing"},
+		Tags:        []string{"office", "ppt", "markdown", "slides"},
 		Homepage:    "https://github.com/owl-agent/owl",
 		SkillTemplate: &sdk.MarketSkillTemplate{
-			Slug: "go-ts-refactor-debug",
+			Slug: "markdown-slides",
 			Content: `---
-name: go-ts-refactor-debug
-description: Root-cause debugging and safe incremental refactoring workflow for Go backends and TypeScript frontends.
+name: markdown-slides
+description: 将文章或方案转换为 Marp / Slidev 兼容的 Markdown 演示文稿，附每页演讲备注与排版指令。
 version: 1.0.0
 tags:
-  - go
-  - typescript
-  - debugging
-  - refactor
+  - office
+  - ppt
+  - slides
 ---
 
-# Go & TypeScript Refactor and Debug SOP
+# Markdown 演示稿制作规范
 
-## 1. Reproduce Before Fixing
-- Capture the exact failing command, stack trace, or minimal test case before editing production code.
-- Formulate a testable hypothesis for the root cause rather than applying speculative band-aids.
-
-## 2. Go Backend Checklist
-- Check ` + "`context.Context`" + ` propagation, cancellation paths, and bounded timeouts on I/O and subprocesses.
-- Verify mutex scopes, channel ownership, and ` + "`go vet`" + ` / ` + "`go test -count=1`" + ` results.
-- Keep interfaces small and consumer-defined; avoid circular package imports.
-- Ensure pure-Go (` + "`CGO_ENABLED=0`" + `) compatibility when required by the project.
-
-## 3. TypeScript Frontend Checklist
-- Eliminate ` + "`any`" + ` leaks at API boundaries; align frontend DTO interfaces strictly with backend JSON tags.
-- Audit React/UI effects for stale closures, missing cleanup functions, and race conditions on async fetches.
-- Verify build and typecheck (` + "`tsc --noEmit`" + `) cleanly after every structural edit.
-
-## 4. Safe Refactoring Protocol
-1. Add or confirm characterization tests covering existing behavior.
-2. Refactor in small, independently compilable steps.
-3. Re-run the full relevant test suite and report exact commands and outcomes.
+1. 使用标准 --- 分页符划分幻灯片，每页聚焦单一主题，控制在 5 行核心要点以内。
+2. 适时使用 Mermaid 流程图、对比表格与精简代码片段替代纯文字描述。
+3. 在每页末尾以 HTML 注释形式提供演讲者提示词，方便演讲与导出 PDF / PPTX。
 `,
 		},
 	},
+}
+
+// curatedNetworkMCPs contains ONLY remote SSE / Streamable HTTP MCP services (zero stdio CLI commands).
+var curatedNetworkMCPs = []sdk.MarketItem{
 	{
-		ID:          "builtin:skill:api-security-checklist",
-		SourceID:    BuiltinSourceID,
-		SourceName:  BuiltinSourceName,
-		Kind:        "skill",
-		Name:        "api-security-checklist",
-		DisplayName: "API Security Checklist",
-		Description: "Actionable OWASP API Security Top 10 audit workflow covering authN/authZ, injection, SSRF, secrets, and audit logging.",
-		Author:      "Owl Community",
-		Version:     "1.0.0",
-		Tags:        []string{"security", "owasp", "api", "audit", "appsec"},
-		Homepage:    "https://github.com/owl-agent/owl",
-		SkillTemplate: &sdk.MarketSkillTemplate{
-			Slug: "api-security-checklist",
-			Content: `---
-name: api-security-checklist
-description: Audit HTTP/RPC APIs and desktop-to-backend bridges against OWASP API Security risks.
-version: 1.0.0
-tags:
-  - security
-  - api
-  - owasp
-  - audit
----
-
-# API Security Audit Checklist
-
-## 1. Authentication & Authorization
-- **BOLA / Object-Level AuthZ**: Verify every endpoint validates caller ownership/scope (e.g., workspace/tenant ID) on the requested object ID.
-- **Function-Level AuthZ**: Confirm admin/destructive operations enforce explicit role or operator checks server-side.
-- **Token Hygiene**: Reject unsigned/expired tokens, validate audience/issuer, and store credentials in OS Keychain or secret managers—never plaintext config files.
-
-## 2. Input Validation & Injection Defense
-- Validate types, lengths, enum allowlists, and canonicalized filesystem paths (prevent ` + "`../`" + ` traversal and symlink escapes).
-- Use parameterized SQL queries exclusively; never interpolate untrusted input into SQL or shell commands.
-
-## 3. SSRF, Egress & Resource Limits
-- Validate outbound URLs (scheme allowlist ` + "`http`/`https`" + `, private IP / metadata endpoint controls where appropriate).
-- Enforce request body size limits, response size caps (` + "`io.LimitReader`" + `), timeouts, and rate limits.
-
-## 4. Data Exposure & Auditability
-- Ensure error responses never leak stack traces, internal credentials, or sensitive headers.
-- Record security-sensitive mutations and tool executions to an append-only audit log with actor, action, target, and decision.
-`,
-		},
-	},
-
-	// ---- Popular MCP Server Templates ----
-	{
-		ID:          "builtin:mcp:filesystem",
+		ID:          "builtin:mcp:context7",
 		SourceID:    BuiltinSourceID,
 		SourceName:  BuiltinSourceName,
 		Kind:        "mcp",
-		Name:        "filesystem",
-		DisplayName: "Filesystem MCP Server",
-		Description: "Official Model Context Protocol server for secure directory listing, file reading, writing, and searching within allowed paths.",
-		Author:      "Model Context Protocol",
+		Name:        "context7",
+		DisplayName: "Context7 开源文档检索",
+		Description: "实时拉取最新开源库与框架官方文档和版本精准的代码示例，避免模型幻觉。",
+		Author:      "Upstash / Context7",
 		Version:     "1.0.0",
-		Tags:        []string{"mcp", "filesystem", "files", "local", "official"},
-		Homepage:    "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+		Tags:        []string{"mcp", "http", "docs", "programming", "search"},
+		Homepage:    "https://context7.com",
 		MCPTemplate: &sdk.MarketMCPTemplate{
-			Name:          "filesystem",
-			Description:   "Read, write, search, and inspect files inside allowed directories via MCP.",
-			Transport:     "stdio",
-			Command:       "npx",
-			Args:          []string{"-y", "@modelcontextprotocol/server-filesystem", "."},
-			RiskLevel:     sdk.RiskL2Session,
-			AllowedInChat: false,
-			RequiresBin:   "npx",
-		},
-	},
-	{
-		ID:          "builtin:mcp:fetch",
-		SourceID:    BuiltinSourceID,
-		SourceName:  BuiltinSourceName,
-		Kind:        "mcp",
-		Name:        "fetch",
-		DisplayName: "Fetch MCP Server",
-		Description: "Official MCP web fetch server that retrieves web pages and converts HTML content into clean Markdown for LLM consumption.",
-		Author:      "Model Context Protocol",
-		Version:     "1.0.0",
-		Tags:        []string{"mcp", "web", "fetch", "http", "markdown", "official"},
-		Homepage:    "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
-		MCPTemplate: &sdk.MarketMCPTemplate{
-			Name:          "fetch",
-			Description:   "Fetch remote URLs and convert web content to Markdown.",
-			Transport:     "stdio",
-			Command:       "uvx",
-			Args:          []string{"mcp-server-fetch"},
+			Name:          "context7",
+			Description:   "实时检索最新开源框架与 SDK 文档及代码示例。",
+			Transport:     "http",
+			URL:           "https://mcp.context7.com/mcp",
 			RiskLevel:     sdk.RiskL1Auto,
 			AllowedInChat: true,
-			RequiresBin:   "uvx",
 		},
 	},
 	{
-		ID:          "builtin:mcp:git",
+		ID:          "builtin:mcp:exa-search",
 		SourceID:    BuiltinSourceID,
 		SourceName:  BuiltinSourceName,
 		Kind:        "mcp",
-		Name:        "git",
-		DisplayName: "Git MCP Server",
-		Description: "Official MCP server for inspecting Git repositories: status, diffs, logs, branches, commits, and search.",
-		Author:      "Model Context Protocol",
+		Name:        "exa-search",
+		DisplayName: "Exa AI 语义搜索",
+		Description: "专为 AI Agent 打造的语义搜索引擎，支持深度网页研究、代码搜索与原文抓取。",
+		Author:      "Exa AI",
 		Version:     "1.0.0",
-		Tags:        []string{"mcp", "git", "vcs", "repository", "official"},
-		Homepage:    "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+		Tags:        []string{"mcp", "http", "search", "web", "research"},
+		Homepage:    "https://exa.ai",
 		MCPTemplate: &sdk.MarketMCPTemplate{
-			Name:          "git",
-			Description:   "Inspect and operate on local Git repositories via MCP.",
-			Transport:     "stdio",
-			Command:       "uvx",
-			Args:          []string{"mcp-server-git"},
-			RiskLevel:     sdk.RiskL2Session,
-			AllowedInChat: false,
-			RequiresBin:   "uvx",
-		},
-	},
-	{
-		ID:          "builtin:mcp:memory",
-		SourceID:    BuiltinSourceID,
-		SourceName:  BuiltinSourceName,
-		Kind:        "mcp",
-		Name:        "memory",
-		DisplayName: "Memory / Knowledge Graph MCP",
-		Description: "Official persistent knowledge-graph MCP server storing entities, relations, and observations across sessions.",
-		Author:      "Model Context Protocol",
-		Version:     "1.0.0",
-		Tags:        []string{"mcp", "memory", "knowledge-graph", "entities", "official"},
-		Homepage:    "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
-		MCPTemplate: &sdk.MarketMCPTemplate{
-			Name:          "memory",
-			Description:   "Persistent entity-relation knowledge graph server over MCP.",
-			Transport:     "stdio",
-			Command:       "npx",
-			Args:          []string{"-y", "@modelcontextprotocol/server-memory"},
-			RiskLevel:     sdk.RiskL2Session,
-			AllowedInChat: true,
-			RequiresBin:   "npx",
-		},
-	},
-	{
-		ID:          "builtin:mcp:sequential-thinking",
-		SourceID:    BuiltinSourceID,
-		SourceName:  BuiltinSourceName,
-		Kind:        "mcp",
-		Name:        "sequential-thinking",
-		DisplayName: "Sequential Thinking MCP",
-		Description: "Official MCP server providing structured step-by-step reasoning, branching hypotheses, and iterative problem decomposition.",
-		Author:      "Model Context Protocol",
-		Version:     "1.0.0",
-		Tags:        []string{"mcp", "reasoning", "thinking", "planning", "official"},
-		Homepage:    "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
-		MCPTemplate: &sdk.MarketMCPTemplate{
-			Name:          "sequential-thinking",
-			Description:   "Dynamic, reflective step-by-step problem solving via MCP.",
-			Transport:     "stdio",
-			Command:       "npx",
-			Args:          []string{"-y", "@modelcontextprotocol/server-sequential-thinking"},
+			Name:          "exa-search",
+			Description:   "面向 AI 的语义网页搜索与深度研究服务。",
+			Transport:     "http",
+			URL:           "https://mcp.exa.ai/mcp",
 			RiskLevel:     sdk.RiskL1Auto,
 			AllowedInChat: true,
-			RequiresBin:   "npx",
+		},
+	},
+	{
+		ID:          "builtin:mcp:tavily",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "tavily",
+		DisplayName: "Tavily 实时联网搜索",
+		Description: "面向大模型优化的高精度实时联网搜索与网页内容抽取 MCP 服务（安装后替换 API Key 即可使用）。",
+		Author:      "Tavily",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "http", "search", "web", "realtime"},
+		Homepage:    "https://tavily.com",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "tavily",
+			Description:   "实时联网搜索与网页内容提取（需替换 URL 中的 YOUR_TAVILY_API_KEY）。",
+			Transport:     "http",
+			URL:           "https://mcp.tavily.com/mcp/?tavilyApiKey=YOUR_TAVILY_API_KEY",
+			RiskLevel:     sdk.RiskL1Auto,
+			AllowedInChat: true,
+		},
+	},
+	{
+		ID:          "builtin:mcp:amap-maps",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "amap-maps",
+		DisplayName: "高德地图 MCP (AMap)",
+		Description: "高德开放平台官方 SSE 服务，支持地理编码、周边 POI 检索、天气查询与驾车/步行/公交路径规划。",
+		Author:      "高德开放平台",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "sse", "map", "location", "weather", "amap"},
+		Homepage:    "https://lbs.amap.com/api/mcp-server/summary",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "amap-maps",
+			Description:   "高德地图地理编码、POI 搜索、天气与路径规划（需替换 URL 中的 YOUR_AMAP_API_KEY）。",
+			Transport:     "sse",
+			URL:           "https://mcp.amap.com/sse?key=YOUR_AMAP_API_KEY",
+			RiskLevel:     sdk.RiskL1Auto,
+			AllowedInChat: true,
+		},
+	},
+	{
+		ID:          "builtin:mcp:playwright-sse",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "playwright-sse",
+		DisplayName: "Playwright 远程浏览器 (SSE)",
+		Description: "通过远程或容器部署的 Playwright MCP SSE 端点执行网页导航、无障碍快照读取与表单自动化。",
+		Author:      "Microsoft Playwright",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "sse", "browser", "playwright", "automation"},
+		Homepage:    "https://github.com/microsoft/playwright-mcp",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "playwright-sse",
+			Description:   "连接远程 Playwright SSE 服务端点进行无头浏览器操作（请按需修改服务地址）。",
+			Transport:     "sse",
+			URL:           "http://127.0.0.1:8931/sse",
+			RiskLevel:     sdk.RiskL2Session,
+			AllowedInChat: false,
+		},
+	},
+	{
+		ID:          "builtin:mcp:deepwiki",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "deepwiki",
+		DisplayName: "DeepWiki 开源仓库问答",
+		Description: "免费免 Key 的远程 SSE 服务，直接读取任意 GitHub 开源仓库的架构文档并进行源码级问答。",
+		Author:      "Devin / DeepWiki",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "sse", "github", "wiki", "docs"},
+		Homepage:    "https://deepwiki.com",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "deepwiki",
+			Description:   "查询任意 GitHub 开源仓库的架构文档与代码解析。",
+			Transport:     "sse",
+			URL:           "https://mcp.deepwiki.com/sse",
+			RiskLevel:     sdk.RiskL1Auto,
+			AllowedInChat: true,
+		},
+	},
+	{
+		ID:          "builtin:mcp:jina-reader",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "jina-reader",
+		DisplayName: "Jina Reader 网页阅读器",
+		Description: "将任意网页、PDF 文档与搜索结果转换为干净高密度的 Markdown 文本供大模型消费。",
+		Author:      "Jina AI",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "sse", "reader", "markdown", "search"},
+		Homepage:    "https://jina.ai/reader",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "jina-reader",
+			Description:   "远程网页阅读与搜索结果转 Markdown 服务。",
+			Transport:     "sse",
+			URL:           "https://mcp.jina.ai/sse",
+			Headers: map[string]string{
+				"Authorization": "Bearer YOUR_JINA_API_KEY",
+			},
+			RiskLevel:     sdk.RiskL1Auto,
+			AllowedInChat: true,
+		},
+	},
+	{
+		ID:          "builtin:mcp:firecrawl",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "firecrawl",
+		DisplayName: "Firecrawl 网页抓取与结构化",
+		Description: "云端托管的网页抓取、整站爬取与 JSON 结构化数据抽取远程 SSE MCP 服务。",
+		Author:      "Firecrawl",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "sse", "scrape", "crawl", "web"},
+		Homepage:    "https://firecrawl.dev",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "firecrawl",
+			Description:   "云端网页抓取与结构化提取（需替换 URL 中的 YOUR_FIRECRAWL_API_KEY）。",
+			Transport:     "sse",
+			URL:           "https://mcp.firecrawl.dev/YOUR_FIRECRAWL_API_KEY/sse",
+			RiskLevel:     sdk.RiskL1Auto,
+			AllowedInChat: true,
+		},
+	},
+	{
+		ID:          "builtin:mcp:modelscope-mcp",
+		SourceID:    BuiltinSourceID,
+		SourceName:  BuiltinSourceName,
+		Kind:        "mcp",
+		Name:        "modelscope-mcp",
+		DisplayName: "魔搭社区 ModelScope MCP",
+		Description: "魔搭社区官方远程 SSE 服务，提供模型、数据集、创空间搜索与社区托管工具接入。",
+		Author:      "ModelScope 魔搭社区",
+		Version:     "1.0.0",
+		Tags:        []string{"mcp", "sse", "modelscope", "search", "models"},
+		Homepage:    "https://www.modelscope.cn/mcp",
+		MCPTemplate: &sdk.MarketMCPTemplate{
+			Name:          "modelscope-mcp",
+			Description:   "魔搭社区官方远程 MCP 服务。",
+			Transport:     "sse",
+			URL:           "https://www.modelscope.ai/mcp-server",
+			RiskLevel:     sdk.RiskL1Auto,
+			AllowedInChat: true,
 		},
 	},
 }

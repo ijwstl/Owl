@@ -17,7 +17,10 @@ import type {
   LogFilter,
   MarketInstallResult,
   MarketItem,
+  MarketSearchResult,
   MarketSource,
+  MCPImportInput,
+  MCPImportResult,
   MCPServerConfig,
   MCPServerView,
   MemoryCandidate,
@@ -27,7 +30,6 @@ import type {
   ModelProviderConfig,
   ModelProviderView,
   ModelRoles,
-  PluginDemoItem,
   PluginKVEntry,
   PluginRecord,
   PluginSlotDescriptor,
@@ -51,9 +53,11 @@ import type {
   TerminalSessionMeta,
   ToolMetadata,
   UpdateScheduledTaskInput,
+  UploadedAttachment,
   UsageRange,
   UsageSummary,
   Workspace,
+  WorkspaceFileEntry,
   WorkspacePath,
 } from '../types/owl';
 
@@ -462,6 +466,45 @@ export const owlApi = {
     });
   },
 
+  async searchWorkspaceFiles(
+    workspaceId: string,
+    q?: string,
+    limit = 30
+  ): Promise<WorkspaceFileEntry[]> {
+    const res = await requestJson<WorkspaceFileEntry[] | { items?: WorkspaceFileEntry[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/files${qs({
+        q: q ?? '',
+        limit,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  uploadAttachment(input: {
+    session_id?: string;
+    filename: string;
+    mime_type?: string;
+    data_base64: string;
+  }): Promise<UploadedAttachment> {
+    return requestJson<UploadedAttachment>('/api/v1/attachments', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  attachmentFileUrl(
+    path: string,
+    opts?: { sessionId?: string; workspaceId?: string }
+  ): string {
+    return apiUrl(
+      `/api/v1/attachments/file${qs({
+        path,
+        session_id: opts?.sessionId,
+        workspace_id: opts?.workspaceId,
+      })}`
+    );
+  },
+
   // Sessions
   async listSessions(filter?: {
     workspace_id?: string;
@@ -577,6 +620,7 @@ export const owlApi = {
     input: { content: string; source_channel?: string }
   ): Promise<{
     handled?: boolean;
+    handled_as_cmd?: boolean;
     reply_text?: string;
     session_id?: string;
     export_format?: string;
@@ -1149,6 +1193,13 @@ export const owlApi = {
     });
   },
 
+  importMCPServers(input: MCPImportInput): Promise<MCPImportResult> {
+    return requestJson<MCPImportResult>('/api/v1/mcp/import', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   // Phase 2: Unified Tools Registry
   async listTools(params?: {
     scope?: 'global' | 'workspace';
@@ -1215,6 +1266,36 @@ export const owlApi = {
       })}`
     );
     return unwrapList(res);
+  },
+
+  async searchMarketPage(params?: {
+    q?: string;
+    kind?: '' | 'skill' | 'mcp';
+    source_id?: string;
+    tag?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<MarketSearchResult> {
+    const res = await requestJson<MarketSearchResult>(
+      `/api/v1/market/search${qs({
+        q: params?.q,
+        kind: params?.kind,
+        source_id: params?.source_id,
+        tag: params?.tag,
+        page: params?.page,
+        page_size: params?.page_size,
+      })}`
+    );
+    return {
+      items: Array.isArray(res?.items) ? res.items : [],
+      total: typeof res?.total === 'number' ? res.total : 0,
+      page: typeof res?.page === 'number' && res.page > 0 ? res.page : params?.page ?? 1,
+      page_size:
+        typeof res?.page_size === 'number' && res.page_size > 0
+          ? res.page_size
+          : params?.page_size ?? 12,
+      has_more: Boolean(res?.has_more),
+    };
   },
 
   installMarketItem(input: {
@@ -1358,13 +1439,6 @@ export const owlApi = {
     return unwrapList(res);
   },
 
-  async listPluginDemos(): Promise<PluginDemoItem[]> {
-    const res = await requestJson<PluginDemoItem[] | { items?: PluginDemoItem[] }>(
-      '/api/v1/plugins/demos'
-    );
-    return unwrapList(res);
-  },
-
   installPluginFromDir(path: string): Promise<PluginRecord> {
     return requestJson<PluginRecord>('/api/v1/plugins/install-dir', {
       method: 'POST',
@@ -1376,13 +1450,6 @@ export const owlApi = {
     return requestJson<PluginRecord>('/api/v1/plugins/install-zip', {
       method: 'POST',
       body: JSON.stringify({ zip_base64: zipBase64 }),
-    });
-  },
-
-  installPluginDemo(demoId: string): Promise<PluginRecord> {
-    return requestJson<PluginRecord>('/api/v1/plugins/install-demo', {
-      method: 'POST',
-      body: JSON.stringify({ demo_id: demoId }),
     });
   },
 
@@ -1472,6 +1539,8 @@ const SSE_NAMED_EVENTS = [
   'plugin.updated',
   'plugin.toast',
   'slots.updated',
+  'market.updated',
+  'window.files_dropped',
 ] as const;
 
 export interface EventStreamCallbacks {

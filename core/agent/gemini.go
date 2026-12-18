@@ -602,9 +602,15 @@ type geminiContent struct {
 	Parts []geminiPart `json:"parts"`
 }
 
+type geminiInlineData struct {
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
 type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
+	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
 }
@@ -691,7 +697,26 @@ func buildGeminiGenerateRequest(req sdk.ChatRequest) geminiGenerateRequest {
 			}
 
 		case "user":
-			appendParts("user", []geminiPart{{Text: m.Content}})
+			parts := make([]geminiPart, 0, 1+len(m.Images))
+			for _, img := range m.Images {
+				if strings.TrimSpace(img.Base64) == "" {
+					continue
+				}
+				mime := strings.TrimSpace(img.MIMEType)
+				if mime == "" {
+					mime = "image/png"
+				}
+				parts = append(parts, geminiPart{
+					InlineData: &geminiInlineData{
+						MIMEType: mime,
+						Data:     img.Base64,
+					},
+				})
+			}
+			if m.Content != "" || len(parts) == 0 {
+				parts = append(parts, geminiPart{Text: m.Content})
+			}
+			appendParts("user", parts)
 
 		case "assistant":
 			parts := make([]geminiPart, 0, 1+len(m.ToolCalls))

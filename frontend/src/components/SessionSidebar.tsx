@@ -19,6 +19,7 @@ import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import type { MemoryStorageMode, Session, SessionSearchHit } from '../types/owl';
 import { basename, formatCompactTime } from '../utils/format';
+import { stripMessageRefTags } from '../utils/messageRefs';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Switch } from './ui/switch';
@@ -604,7 +605,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                       </div>
                       {hit.snippet && (
                         <p className="text-xs text-ink-muted line-clamp-2 leading-relaxed">
-                          {hit.snippet}
+                          {stripMessageRefTags(hit.snippet) || hit.snippet}
                         </p>
                       )}
                     </div>

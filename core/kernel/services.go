@@ -531,14 +531,23 @@ func (s *SessionService) SendMessage(ctx context.Context, sessionID, content str
 	}
 
 	externalChatID := "desktop:default"
+	var targetSess *sdk.Session
 	if sessionID != "" {
-		if _, err := s.k.Sessions.GetSession(ctx, sessionID); err != nil {
+		loaded, err := s.k.Sessions.GetSession(ctx, sessionID)
+		if err != nil {
 			return nil, err
 		}
+		targetSess = loaded
 		externalChatID = "desktop:" + sessionID
 		if err := s.k.Gateway.BindChannel(ctx, session.DefaultChannelDesktop, externalChatID, sessionID, "local"); err != nil {
 			return nil, err
 		}
+	}
+
+	// If the user directly typed `/<skill-key> [prompt]` (and it's not a built-in slash command),
+	// resolve active session skills so manual `/skill` typing works identically to selecting a skill chip.
+	if rewritten, ok := s.maybeRewriteSlashSkill(ctx, targetSess, content); ok {
+		content = rewritten
 	}
 
 	evt := sdk.ChannelEvent{
@@ -610,6 +619,57 @@ func (s *SessionService) SendMessage(ctx context.Context, sessionID, content str
 		SessionID:    resolvedSessionID,
 		HandledAsCmd: false,
 	}, nil
+}
+
+func (s *SessionService) maybeRewriteSlashSkill(ctx context.Context, sess *sdk.Session, raw string) (string, bool) {
+	if s.k.Skills == nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "/") || len(trimmed) < 2 {
+		return "", false
+	}
+	// Split first token (whitespace or newline).
+	idx := strings.IndexAny(trimmed, " \t\r\n")
+	var token, rest string
+	if idx < 0 {
+		token = trimmed[1:]
+	} else {
+		token = trimmed[1:idx]
+		rest = strings.TrimSpace(trimmed[idx+1:])
+	}
+	cmdLower := strings.ToLower(strings.TrimSpace(token))
+	if cmdLower == "" {
+		return "", false
+	}
+	// Never shadow built-in slash commands.
+	switch cmdLower {
+	case "help", "new", "sessions", "switch", "bind", "export", "compact", "cancel", "status":
+		return "", false
+	}
+
+	mode := sdk.SessionModeChat
+	var ws *sdk.Workspace
+	if sess != nil {
+		mode = sess.Mode
+		if sess.Mode == sdk.SessionModeTask && strings.TrimSpace(sess.WorkspaceID) != "" && s.k.Workspaces != nil {
+			if loaded, err := s.k.Workspaces.Get(ctx, sess.WorkspaceID); err == nil {
+				ws = loaded
+			}
+		}
+	}
+	rec, err := s.k.Skills.ResolveForSession(ctx, token, mode, ws)
+	if err != nil || rec == nil {
+		return "", false
+	}
+	label := rec.Key
+	if strings.TrimSpace(rec.Name) != "" && rec.Name != rec.Key {
+		label = rec.Key + " | " + rec.Name
+	}
+	if rest == "" {
+		return fmt.Sprintf("[Skill: %s]\n\n请按照该技能的指引协助我处理当前任务。", label), true
+	}
+	return fmt.Sprintf("[Skill: %s]\n\n%s", label, rest), true
 }
 
 func (s *SessionService) Cancel(ctx context.Context, sessionID string) error {
@@ -1578,10 +1638,6 @@ func (s *PluginService) ActiveThemes() []plugin.ActiveTheme {
 	return s.k.Plugins.ActiveThemes()
 }
 
-func (s *PluginService) ListDemoCatalog() []plugin.DemoCatalogItem {
-	return plugin.ListDemoCatalog()
-}
-
 func (s *PluginService) InstallFromDirectory(ctx context.Context, srcDir string) (*plugin.PluginRecord, error) {
 	if s.k.Plugins == nil {
 		return nil, errors.New("plugin manager not initialized")
@@ -1594,13 +1650,6 @@ func (s *PluginService) InstallFromZip(ctx context.Context, zipBytes []byte) (*p
 		return nil, errors.New("plugin manager not initialized")
 	}
 	return s.k.Plugins.InstallFromZip(defaultCtx(ctx), zipBytes)
-}
-
-func (s *PluginService) InstallDemo(ctx context.Context, demoID string) (*plugin.PluginRecord, error) {
-	if s.k.Plugins == nil {
-		return nil, errors.New("plugin manager not initialized")
-	}
-	return s.k.Plugins.InstallDemo(defaultCtx(ctx), demoID)
 }
 
 func (s *PluginService) Enable(ctx context.Context, id string) (*plugin.PluginRecord, error) {

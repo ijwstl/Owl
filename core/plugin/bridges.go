@@ -195,3 +195,168 @@ func (h *subprocessHook) OnAfterToolCall(ctx context.Context, result *sdk.ToolRe
 		"is_error":     result.IsError,
 	})
 }
+
+// subprocessMarketProvider adapts a subprocess plugin with `market:provide` permission into
+// a first-class sdk.MarketCatalogProvider over JSON-RPC 2.0 (`market.search` & `market.get_item`).
+type subprocessMarketProvider struct {
+	pluginID   string
+	marketID   string
+	marketName string
+	kinds      map[string]bool
+	client     *SubprocessClient
+}
+
+var _ sdk.MarketCatalogProvider = (*subprocessMarketProvider)(nil)
+
+func newSubprocessMarketProvider(pluginID string, decl *MarketDecl, client *SubprocessClient) *subprocessMarketProvider {
+	marketID := pluginID
+	marketName := pluginID
+	var kindSet map[string]bool
+	if decl != nil {
+		if strings.TrimSpace(decl.ID) != "" {
+			marketID = strings.TrimSpace(decl.ID)
+		}
+		if strings.TrimSpace(decl.Name) != "" {
+			marketName = strings.TrimSpace(decl.Name)
+		}
+		if len(decl.Kinds) > 0 {
+			kindSet = make(map[string]bool, len(decl.Kinds))
+			for _, k := range decl.Kinds {
+				kindSet[strings.ToLower(strings.TrimSpace(k))] = true
+			}
+		}
+	}
+	return &subprocessMarketProvider{
+		pluginID:   pluginID,
+		marketID:   marketID,
+		marketName: marketName,
+		kinds:      kindSet,
+		client:     client,
+	}
+}
+
+func (p *subprocessMarketProvider) ID() string   { return p.marketID }
+func (p *subprocessMarketProvider) Name() string { return p.marketName }
+
+func (p *subprocessMarketProvider) SearchPage(ctx context.Context, q sdk.MarketQuery) (*sdk.MarketSearchResult, error) {
+	if p.client == nil {
+		return nil, fmt.Errorf("market plugin %s is not running", p.pluginID)
+	}
+	kind := strings.ToLower(strings.TrimSpace(q.Kind))
+	if kind != "" && len(p.kinds) > 0 && !p.kinds[kind] {
+		return &sdk.MarketSearchResult{
+			Items:    []sdk.MarketItem{},
+			Total:    0,
+			Page:     q.Page,
+			PageSize: q.PageSize,
+			HasMore:  false,
+		}, nil
+	}
+
+	page := q.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := q.PageSize
+	if pageSize <= 0 {
+		pageSize = 12
+	}
+
+	var rpcRes sdk.MarketSearchResult
+	if err := p.client.Call(ctx, "market.search", map[string]any{
+		"query":     strings.TrimSpace(q.Query),
+		"kind":      kind,
+		"tag":       strings.TrimSpace(q.Tag),
+		"page":      page,
+		"page_size": pageSize,
+	}, &rpcRes); err != nil {
+		return nil, err
+	}
+
+	outItems := make([]sdk.MarketItem, 0, len(rpcRes.Items))
+	for _, it := range rpcRes.Items {
+		norm, ok := normalizeMarketPluginItem(it, p.marketID, p.marketName)
+		if !ok {
+			continue
+		}
+		outItems = append(outItems, norm)
+	}
+	rpcRes.Items = outItems
+	if rpcRes.Page <= 0 {
+		rpcRes.Page = page
+	}
+	if rpcRes.PageSize <= 0 {
+		rpcRes.PageSize = pageSize
+	}
+	if rpcRes.Total < len(outItems) {
+		rpcRes.Total = len(outItems)
+	}
+	return &rpcRes, nil
+}
+
+func (p *subprocessMarketProvider) GetItem(ctx context.Context, itemID string) (*sdk.MarketItem, error) {
+	if p.client == nil {
+		return nil, fmt.Errorf("market plugin %s is not running", p.pluginID)
+	}
+	var raw json.RawMessage
+	if err := p.client.Call(ctx, "market.get_item", map[string]any{
+		"item_id": strings.TrimSpace(itemID),
+	}, &raw); err != nil {
+		return nil, err
+	}
+
+	// Accept either { "item": { ... } } envelope or flat MarketItem JSON.
+	var env struct {
+		Item *sdk.MarketItem `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &env); err == nil && env.Item != nil {
+		norm, ok := normalizeMarketPluginItem(*env.Item, p.marketID, p.marketName)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid market item %s", sdk.ErrNotFound, itemID)
+		}
+		return &norm, nil
+	}
+
+	var flat sdk.MarketItem
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		return nil, fmt.Errorf("market plugin %s: invalid get_item response: %w", p.pluginID, err)
+	}
+	norm, ok := normalizeMarketPluginItem(flat, p.marketID, p.marketName)
+	if !ok {
+		return nil, fmt.Errorf("%w: market item %s", sdk.ErrNotFound, itemID)
+	}
+	return &norm, nil
+}
+
+func normalizeMarketPluginItem(item sdk.MarketItem, sourceID, sourceName string) (sdk.MarketItem, bool) {
+	item.Kind = strings.ToLower(strings.TrimSpace(item.Kind))
+	if item.Kind != "skill" && item.Kind != "mcp" {
+		return sdk.MarketItem{}, false
+	}
+	item.Name = strings.TrimSpace(item.Name)
+	item.DisplayName = strings.TrimSpace(item.DisplayName)
+	if item.Name == "" {
+		if item.SkillTemplate != nil && strings.TrimSpace(item.SkillTemplate.Slug) != "" {
+			item.Name = strings.TrimSpace(item.SkillTemplate.Slug)
+		} else if item.MCPTemplate != nil && strings.TrimSpace(item.MCPTemplate.Name) != "" {
+			item.Name = strings.TrimSpace(item.MCPTemplate.Name)
+		} else if item.DisplayName != "" {
+			item.Name = item.DisplayName
+		}
+	}
+	if item.Name == "" {
+		return sdk.MarketItem{}, false
+	}
+	if item.DisplayName == "" {
+		item.DisplayName = item.Name
+	}
+	item.SourceID = sourceID
+	if strings.TrimSpace(item.SourceName) == "" {
+		item.SourceName = sourceName
+	}
+	item.ID = strings.TrimSpace(item.ID)
+	if item.ID == "" {
+		item.ID = fmt.Sprintf("%s:%s:%s", sourceID, item.Kind, item.Name)
+	}
+	return item, true
+}
