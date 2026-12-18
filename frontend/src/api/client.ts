@@ -1,4 +1,5 @@
 import type {
+  ActivePluginSlot,
   AppInfo,
   ApprovalRecord,
   AuditEvent,
@@ -25,6 +26,9 @@ import type {
   ModelProviderConfig,
   ModelProviderView,
   ModelRoles,
+  PluginDemoItem,
+  PluginKVEntry,
+  PluginRecord,
   PluginSlotDescriptor,
   ProviderTestResult,
   RemoteModelMeta,
@@ -1307,6 +1311,115 @@ export const owlApi = {
       method: 'DELETE',
     });
   },
+
+  // Unified Plugin System (Phase 3)
+  async listPlugins(): Promise<PluginRecord[]> {
+    const res = await requestJson<PluginRecord[] | { items?: PluginRecord[] }>('/api/v1/plugins');
+    return unwrapList(res);
+  },
+
+  async listActivePluginSlots(): Promise<ActivePluginSlot[]> {
+    const res = await requestJson<ActivePluginSlot[] | { items?: ActivePluginSlot[] }>(
+      '/api/v1/plugins/active-slots'
+    );
+    return unwrapList(res);
+  },
+
+  async listPluginDemos(): Promise<PluginDemoItem[]> {
+    const res = await requestJson<PluginDemoItem[] | { items?: PluginDemoItem[] }>(
+      '/api/v1/plugins/demos'
+    );
+    return unwrapList(res);
+  },
+
+  installPluginFromDir(path: string): Promise<PluginRecord> {
+    return requestJson<PluginRecord>('/api/v1/plugins/install-dir', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+  },
+
+  installPluginFromZip(zipBase64: string): Promise<PluginRecord> {
+    return requestJson<PluginRecord>('/api/v1/plugins/install-zip', {
+      method: 'POST',
+      body: JSON.stringify({ zip_base64: zipBase64 }),
+    });
+  },
+
+  installPluginDemo(demoId: string): Promise<PluginRecord> {
+    return requestJson<PluginRecord>('/api/v1/plugins/install-demo', {
+      method: 'POST',
+      body: JSON.stringify({ demo_id: demoId }),
+    });
+  },
+
+  enablePlugin(id: string): Promise<PluginRecord> {
+    return requestJson<PluginRecord>(`/api/v1/plugins/${encodeURIComponent(id)}/enable`, {
+      method: 'POST',
+    });
+  },
+
+  disablePlugin(id: string): Promise<PluginRecord> {
+    return requestJson<PluginRecord>(`/api/v1/plugins/${encodeURIComponent(id)}/disable`, {
+      method: 'POST',
+    });
+  },
+
+  restartPlugin(id: string): Promise<PluginRecord> {
+    return requestJson<PluginRecord>(`/api/v1/plugins/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+    });
+  },
+
+  uninstallPlugin(id: string): Promise<void> {
+    return requestJson<void>(`/api/v1/plugins/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  updatePluginConfig(id: string, config: Record<string, unknown>): Promise<PluginRecord> {
+    return requestJson<PluginRecord>(`/api/v1/plugins/${encodeURIComponent(id)}/config`, {
+      method: 'PATCH',
+      body: JSON.stringify({ config }),
+    });
+  },
+
+  async invokePluginCommand(
+    id: string,
+    command: string,
+    payload?: Record<string, unknown>
+  ): Promise<unknown> {
+    const res = await requestJson<{ ok: boolean; result?: unknown }>(
+      `/api/v1/plugins/${encodeURIComponent(id)}/command`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ command, payload }),
+      }
+    );
+    return res?.result;
+  },
+
+  async callPluginSDK(
+    id: string,
+    method: string,
+    params?: Record<string, unknown>
+  ): Promise<unknown> {
+    const res = await requestJson<{ ok: boolean; result?: unknown }>(
+      `/api/v1/plugins/${encodeURIComponent(id)}/sdk`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ method, params }),
+      }
+    );
+    return res?.result;
+  },
+
+  async listPluginKV(id: string): Promise<PluginKVEntry[]> {
+    const res = await requestJson<PluginKVEntry[] | { items?: PluginKVEntry[] }>(
+      `/api/v1/plugins/${encodeURIComponent(id)}/kv`
+    );
+    return unwrapList(res);
+  },
 };
 
 // ---- Auto-reconnecting Real-time SSE Client ----
@@ -1323,6 +1436,9 @@ const SSE_NAMED_EVENTS = [
   'schedule.updated',
   'terminal.output',
   'terminal.status',
+  'plugin.updated',
+  'plugin.toast',
+  'slots.updated',
 ] as const;
 
 export interface EventStreamCallbacks {

@@ -243,8 +243,44 @@
 
 ---
 
-## 下一阶段预览（Phase 3：IM 双向协同、企业 SSO / 凭证代理与外部插件运行时）
+## Phase 3（M3.1 – M3.3）：统一插件体系落地（PluginScope、双向 JSON-RPC 2.0 运行时与动态三层 UI 插槽）
 
-* 飞书（WebSocket 长连接）/ Slack 双向通道适配器与 `/sessions` `/new` `/bind` `/approve` 协同卡片
-* 企业 SSO / OIDC 认证与自定义 `CredentialResolver` 动态凭证接入
-* 外部子进程插件运行时（JSON-RPC 2.0 + `PluginScope` 生命周期与安全回滚）与自定义微应用插槽打包分发
+### M3.1 插件清单、权限模型、隔离存储与 `PluginScope` 可逆回收（`core/plugin/` + `005_plugins.sql`）
+
+* **数据库迁移与隔离存储**（[005_plugins.sql](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/migrations/005_plugins.sql)、[kv.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/kv.go)）：
+  * 新增 `plugins` 表持久化记录已安装插件的清单、运行类型（`builtin` / `frontend` / `subprocess`）、权限声明、配置 JSON、启停状态与运行错误信息；全面激活 `plugin_kv` 表作为按 `plugin_id` 强隔离的插件持久化键值存储（卸载时自动彻底清理）。
+* **清单校验与最小权限白名单**（[manifest.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/manifest.go)、[installer.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/installer.go)）：
+  * 定义标准 `plugin.json` Schema，内置 8 项最小权限声明校验（`storage:kv`、`ui:toast`、`ui:modal`、`ui:slots`、`session:read`、`session:send`、`tools:register`、`hooks:register`），禁止路径穿越与未授权工具/钩子声明；
+  * 支持从本地目录与 `.zip` 归档包热安装（内置 Zip-Slip 穿越拦截、文件数与 32 MB 体积防护）。
+* **`PluginScope` 严格 LIFO 零残留回收**（[scope.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/scope.go)、[manager.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/manager.go)）：
+  * 落地 `sdk.PluginScope`，插件注册的每一项 Agent `Tool`、`LifecycleHook`、动态/静态 UI Slot 与外部子进程句柄均绑定 `DisposeFunc`；停用、卸载、重启或连续崩溃隔离时按逆序一键回滚，确保前端与内核零残留。
+
+### M3.2 外部子进程插件运行时（双向 stdio JSON-RPC 2.0 网关）
+
+* **跨平台双向 JSON-RPC 2.0 引擎**（[jsonrpc.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/jsonrpc.go)、[bridges.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/bridges.go)、[proc_unix.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/proc_unix.go)、[proc_windows.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/proc_windows.go)）：
+  * 纯 Go（`CGO_ENABLED=0`）全双工 NDJSON 通信：宿主调用插件 `plugin.init` / `plugin.ping` / `plugin.shutdown` / `tool.execute` / `hook.invoke` / `ui.command`；插件按权限白名单回调宿主 `host.kv.*`、`host.ui.toast`、`host.ui.registerSlot` / `unregisterSlot`、`host.session.list`、`host.log`，每次调用均校验权限并统一写入 `audit_logs`；
+  * 内置子进程崩溃检测与指数退避自动重启（60 秒内超过 3 次自动隔离为 `error` 状态并释放 `PluginScope`），Unix/Windows 分别通过进程组 `SIGKILL` 与 `taskkill /T /F` 彻底回收子进程树。
+
+### M3.3 全 App 动态三层 UI 插槽、`AgentSDK` 宿主网关与两大内置示例插件
+
+* **受控静态资源与 REST/SSE 网关**（[routes_plugins.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/routes_plugins.go)、[api_http.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/api_http.go)、[services.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/services.go)、[bus.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/bus.go)）：
+  * 暴露完整 `/api/v1/plugins/*` 生命周期、安装、命令触发、KV 检查与 `/api/v1/plugins/:id/sdk` 宿主审计网关；停用插件后 `/plugins/{id}/*` 静态资源立即返回 `403 Forbidden`；新增 `plugin.updated`、`plugin.toast`、`slots.updated` SSE 热同步事件。
+* **前端三层动态挂载与升级版「统一插件中心」**（[registry.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/slots/registry.ts)、[SlotHost.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/slots/SlotHost.tsx)、[DetailsPanel.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/DetailsPanel.tsx)、[PluginsView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/PluginsView.tsx)）：
+  * `SlotRegistry.syncRemotePluginSlots` 实时同步服务端活跃插槽，支持 `sidebar.apps`、`details.tabs`（右侧栏动态 Keep-Alive 插件页签）、`conversation.header.actions` 与 `statusbar.items` 热挂载与停用瞬间清空；
+  * `SandboxedIframeView` 在不开启 `allow-same-origin` 的纯不透明沙箱（`sandbox="allow-scripts allow-forms"` + `connect-src 'none'`）下运行插件页面，通过 `postMessage` 完整桥接 `AgentSDK.ui.*` / `AgentSDK.storage.*` / `AgentSDK.session.*` / `AgentSDK.plugin.command`；
+  * 升级 [PluginsView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/PluginsView.tsx) 为三页签「统一插件中心」（已安装插件管理 + 权限与 `plugin_kv` 实时检查 / 内置示例与本地目录·ZIP 安装 / UI 扩展位全景）。
+* **两大一键体验示例插件**（[demos.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/demos.go)、[cmd/owl/main.go](file:///Users/wangqi/CodeProject/AIProject/Owl/cmd/owl/main.go)）：
+  1. **Scratchpad Micro-App（`demo.scratchpad-app`）**：纯前端沙箱微应用，同时挂载 `sidebar.apps` 与右侧 `details.tabs`，演示严格 CSP 下通过 `AgentSDK.storage` 读写 SQLite `plugin_kv` 及读取会话列表；
+  2. **JSON-RPC Inspector（`demo.jsonrpc-inspector`）**：跨平台真实外部子进程插件（`--plugin-demo-inspector`），双向 JSON-RPC 2.0 动态注册 Agent 工具 `plugin_text_metrics`、生命周期 Hook、状态栏胶囊、会话顶栏自检按钮及右侧栏实时监控面板，停用/卸载一键全量回收。
+* **Phase 3 整体验证结果**：
+  * 新增 [plugin_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/plugin/plugin_test.go) 与端到端 [plugin_e2e_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/plugin_e2e_test.go)；
+  * 前端：`tsc -b && vite build` **0 错误**（1.21s），视觉红线检查通过；
+  * 后端：`CGO_ENABLED=0 go vet`（macOS / Windows / Linux）**0 警告**；全部 **22 个 Go 包** `CGO_ENABLED=0 go test -count=1` 全绿；9 个并发核心包 `go test -race` 零竞态通过；
+  * 五端二进制已重新编译更新：[bin/owl](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl)（24 MB）、[bin/owl-headless](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-headless)（16 MB）、[bin/owl-linux-amd64](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-linux-amd64)（17 MB）、[bin/owl-windows-amd64.exe](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-windows-amd64.exe)（26 MB）、[bin/owl-windows-amd64-headless.exe](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-windows-amd64-headless.exe)（17 MB）。
+
+---
+
+## 下一阶段预览（Phase 3.4 & Phase 4：飞书实时协同与企业认证白标）
+
+* **M3.4 飞书 WebSocket 长连接双向协同通道插件**：复用 `core/channel/` 网关与斜杠指令，支持跨端实时流式同步与高危操作本机操作人强身份绑定审批卡片
+* **Phase 4 企业 SSO / OIDC 认证与自定义 `CredentialResolver` 动态凭证代理**、`brand.config.json` 企业锁定交付样板

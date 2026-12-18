@@ -12,7 +12,13 @@ export type AppView =
   | 'analytics'
   | 'plugins'
   | 'settings';
-export type RightPanelTab = 'jobs' | 'terminal' | 'prompt' | 'capabilities' | 'workspace';
+export type RightPanelTab =
+  | 'jobs'
+  | 'terminal'
+  | 'prompt'
+  | 'capabilities'
+  | 'workspace'
+  | (string & {});
 
 // ---- App & Config ----
 
@@ -488,6 +494,84 @@ export interface TerminalOutputPayload {
   chunk: string;
 }
 
+// ---- Phase 3: Unified Plugin System ----
+
+export interface PluginDeclarativeSlotSpec {
+  kind: 'button' | 'badge' | 'card' | 'status';
+  label: string;
+  description?: string;
+  icon?: string;
+  tone?: 'neutral' | 'accent' | 'success' | 'warn' | 'danger';
+  command?: string;
+  meta?: Record<string, string>;
+}
+
+export interface PluginIframeSlotSpec {
+  title: string;
+  icon?: string;
+  entry?: string;
+  url?: string;
+  keep_alive?: boolean;
+  height?: number;
+}
+
+export interface ActivePluginSlot {
+  id: string;
+  plugin_id: string;
+  slot: string;
+  tier: 'declarative' | 'iframe';
+  key?: string;
+  order?: number;
+  title?: string;
+  declarative?: PluginDeclarativeSlotSpec;
+  iframe?: PluginIframeSlotSpec;
+}
+
+export interface PluginRecord {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  runtime_kind: 'builtin' | 'frontend' | 'subprocess' | string;
+  install_path?: string;
+  permissions: string[];
+  config?: Record<string, unknown>;
+  enabled: boolean;
+  builtin?: boolean;
+  status: 'stopped' | 'starting' | 'running' | 'error' | string;
+  last_error?: string;
+  pid?: number;
+  restart_count?: number;
+  registered_tools: string[];
+  registered_hooks: string[];
+  active_slots: ActivePluginSlot[];
+  installed_at: number;
+  updated_at: number;
+}
+
+export interface PluginDemoItem {
+  id: string;
+  name: string;
+  runtime_kind: 'frontend' | 'subprocess' | string;
+  description: string;
+  permissions: string[];
+  highlights: string[];
+}
+
+export interface PluginKVEntry {
+  key: string;
+  value: unknown;
+  updated_at: number;
+}
+
+export interface PluginToastPayload {
+  plugin_id: string;
+  level: 'info' | 'success' | 'warn' | 'error' | string;
+  title: string;
+  description?: string;
+}
+
 // ---- Tiered Memory & Prompt Composer ----
 
 export interface MemoryFileResponse {
@@ -625,7 +709,10 @@ export type BusEventType =
   | 'session.updated'
   | 'schedule.updated'
   | 'terminal.output'
-  | 'terminal.status';
+  | 'terminal.status'
+  | 'plugin.updated'
+  | 'plugin.toast'
+  | 'slots.updated';
 
 export interface BusEvent {
   type: BusEventType | string;

@@ -1,219 +1,290 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Puzzle,
-  Layers,
-  ShieldCheck,
-  RefreshCw,
-  Play,
-  Trash2,
-  Box,
+  Activity,
+  AlertCircle,
   AppWindow,
+  Box,
+  ChevronDown,
+  ChevronRight,
   Code2,
+  Cpu,
+  Database,
+  Download,
+  ExternalLink,
+  FolderPlus,
+  Layers,
+  Play,
+  Puzzle,
+  RefreshCw,
+  RotateCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wrench,
 } from 'lucide-react';
+import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import {
   SLOT_LABELS,
   SLOT_SHAPES,
-  slotRegistry,
   useAllSlotRegistrations,
   type SlotID,
   type SlotTier,
 } from '../slots/registry';
-import { SandboxedIframeView } from '../slots/SlotHost';
+import type { PluginKVEntry, PluginRecord } from '../types/owl';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
+import { Switch } from '../components/ui/switch';
+import { Input } from '../components/ui/input';
 
-const DEMO_PLUGIN_ID = 'demo.sandbox-microapp';
+type PluginCenterTab = 'installed' | 'demos' | 'slots';
 
-const SANDBOX_MICROAPP_SRCDOC = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<style>
-  :root {
-    --bg: #0d0e11; --card: #15161b; --border: rgba(255,255,255,0.1);
-    --fg: #f2f3f5; --muted: #a1a1aa; --btn-bg: #f4f4f5; --btn-fg: #0f1014;
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  [data-theme="light"] {
-    --bg: #ffffff; --card: #f9f9fa; --border: rgba(24,24,27,0.1);
-    --fg: #18181b; --muted: #52525b; --btn-bg: #18181b; --btn-fg: #fafafa;
-  }
-  body {
-    margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-    background: var(--bg); color: var(--fg); font-size: 14px;
-  }
-  .card {
-    background: var(--card); border: 1px solid var(--border);
-    border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px;
-  }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  button {
-    background: var(--btn-bg); color: var(--btn-fg); border: 0; border-radius: 8px;
-    padding: 7px 14px; font-size: 13px; cursor: pointer; font-weight: 500;
-  }
-  button.outline {
-    background: transparent; color: var(--fg); border: 1px solid var(--border);
-  }
-  input {
-    background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-    border-radius: 8px; padding: 6px 10px; font-size: 13px; width: 220px;
-  }
-  .muted { color: var(--muted); font-size: 12.5px; }
-  .pill { font-family: monospace; font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="row" style="justify-content: space-between;">
-      <strong>Sandboxed Micro-App Preview</strong>
-      <span class="pill" id="theme-badge">theme: dark</span>
-    </div>
-    <div class="muted">
-      Isolated iframe view communicating via <code>AgentSDK.ui</code> postMessage bridge with Keep-Alive state preservation.
-    </div>
-    <div class="row">
-      <input id="draft" placeholder="Type here to verify Keep-Alive state…" />
-    </div>
-    <div class="row">
-      <button id="btn-toast">Show Host Toast</button>
-      <button class="outline" id="btn-modal">Show Host Modal</button>
-      <span class="muted" id="modal-result"></span>
-    </div>
-  </div>
-  <script>
-    let seq = 1;
-    const pending = new Map();
-    function callHost(method, params) {
-      return new Promise((resolve, reject) => {
-        const id = 'sdk_' + (seq++);
-        pending.set(id, { resolve, reject });
-        window.parent.postMessage({ channel: 'owl:agent-sdk', id, method, params }, '*');
-      });
-    }
-    window.addEventListener('message', (e) => {
-      const msg = e.data;
-      if (!msg || msg.channel !== 'owl:agent-sdk') return;
-      if (msg.type === 'theme.changed' && msg.payload && msg.payload.theme) {
-        document.documentElement.setAttribute('data-theme', msg.payload.theme);
-        document.getElementById('theme-badge').textContent = 'theme: ' + msg.payload.theme;
-        return;
-      }
-      if (msg.id && pending.has(msg.id)) {
-        const p = pending.get(msg.id);
-        pending.delete(msg.id);
-        if (msg.error) p.reject(new Error(msg.error));
-        else p.resolve(msg.result);
-      }
-    });
-    document.getElementById('btn-toast').onclick = () => {
-      callHost('ui.showToast', {
-        level: 'success',
-        title: 'Sandboxed Micro-App Toast',
-        description: 'Delivered cleanly via AgentSDK.ui host bridge.'
-      });
-    };
-    document.getElementById('btn-modal').onclick = async () => {
-      const res = await callHost('ui.showModal', {
-        title: 'Micro-App Confirmation',
-        body: 'Rendered by the Owl host above the iframe boundary.',
-        confirmLabel: 'Confirm',
-        cancelLabel: 'Cancel'
-      });
-      document.getElementById('modal-result').textContent =
-        res && res.confirmed ? 'Confirmed ✓' : 'Cancelled';
-    };
-    callHost('ui.getTheme', {}).then((res) => {
-      if (res && res.theme) {
-        document.documentElement.setAttribute('data-theme', res.theme);
-        document.getElementById('theme-badge').textContent = 'theme: ' + res.theme;
-      }
-    });
-  </script>
-</body>
-</html>`;
+  return btoa(binary);
+}
 
 export const PluginsView: React.FC = () => {
   const { t } = useTranslation();
-  const pluginSlots = useOwlStore((s) => s.pluginSlots);
+  const plugins = useOwlStore((s) => s.plugins);
+  const pluginDemos = useOwlStore((s) => s.pluginDemos);
   const activePluginAppId = useOwlStore((s) => s.activePluginAppId);
   const setActivePluginAppId = useOwlStore((s) => s.setActivePluginAppId);
-  const refreshPluginSlots = useOwlStore((s) => s.refreshPluginSlots);
+  const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
+  const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
+  const refreshPlugins = useOwlStore((s) => s.refreshPlugins);
   const pushToast = useOwlStore((s) => s.pushToast);
+  const openModal = useOwlStore((s) => s.openModal);
 
   const localSlots = useAllSlotRegistrations();
+  const [activeTab, setActiveTab] = useState<PluginCenterTab>('installed');
   const [tierFilter, setTierFilter] = useState<'all' | SlotTier>('all');
-  const [demoMounted, setDemoMounted] = useState(() =>
-    slotRegistry.getAllRegistrations().some((r) => r.pluginId === DEMO_PLUGIN_ID)
-  );
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [installingDir, setInstallingDir] = useState(false);
+  const [installingZip, setInstallingZip] = useState(false);
+  const [manualDirPath, setManualDirPath] = useState('');
+  const [expandedPluginId, setExpandedPluginId] = useState<string | null>(null);
+  const [kvByPlugin, setKvByPlugin] = useState<Record<string, PluginKVEntry[]>>({});
 
-  const mergedSlots = useMemo(() => {
-    const seen = new Set(localSlots.map((s) => s.id));
-    const remoteMapped = pluginSlots
-      .filter((p) => !seen.has(p.id))
-      .map((p) => ({
-        id: p.id,
-        pluginId: p.plugin_id,
-        slot: p.slot as SlotID,
-        tier: p.tier,
-        order: p.order,
-        title: p.title || p.label || p.id,
-        iframe:
-          p.tier === 'iframe' && p.url
-            ? { title: p.title || p.id, url: p.url, keepAlive: p.keep_alive }
-            : undefined,
-      }));
-    const all = [...localSlots, ...remoteMapped];
-    return tierFilter === 'all' ? all : all.filter((item) => item.tier === tierFilter);
-  }, [localSlots, pluginSlots, tierFilter]);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
 
-  const iframeRegs = useMemo(
-    () => localSlots.filter((r) => r.tier === 'iframe' && r.iframe),
-    [localSlots]
-  );
+  useEffect(() => {
+    void refreshPlugins();
+  }, [refreshPlugins]);
 
-  const handleMountDemo = () => {
-    if (demoMounted) return;
-    slotRegistry.register({
-      id: `${DEMO_PLUGIN_ID}.status`,
-      pluginId: DEMO_PLUGIN_ID,
-      slot: 'statusbar.items',
-      tier: 'declarative',
-      order: 50,
-      declarative: {
-        kind: 'status',
-        label: 'Sandbox Demo',
-        icon: 'sparkles',
-        tone: 'neutral',
-        command: 'demo.ping',
-      },
-    });
-    slotRegistry.register({
-      id: `${DEMO_PLUGIN_ID}.app`,
-      pluginId: DEMO_PLUGIN_ID,
-      slot: 'sidebar.apps',
-      tier: 'iframe',
-      key: `${DEMO_PLUGIN_ID}.app`,
-      order: 90,
-      title: 'Sandbox Demo',
-      iframe: {
-        title: 'Sandbox Demo',
-        srcDoc: SANDBOX_MICROAPP_SRCDOC,
-        keepAlive: true,
-        height: 240,
-      },
-    });
-    setDemoMounted(true);
-    pushToast({ level: 'success', title: t('plugins.openDemo') });
+  const installedIdSet = useMemo(() => new Set(plugins.map((p) => p.id)), [plugins]);
+
+  const filteredSlots = useMemo(() => {
+    return tierFilter === 'all'
+      ? localSlots
+      : localSlots.filter((item) => item.tier === tierFilter);
+  }, [localSlots, tierFilter]);
+
+  const loadPluginKV = async (pluginId: string) => {
+    try {
+      const items = await owlApi.listPluginKV(pluginId);
+      setKvByPlugin((prev) => ({ ...prev, [pluginId]: items }));
+    } catch {
+      // ignore
+    }
   };
 
-  const handleDisposeDemo = () => {
-    slotRegistry.disposePlugin(DEMO_PLUGIN_ID);
-    setDemoMounted(false);
-    if (activePluginAppId?.startsWith(DEMO_PLUGIN_ID)) {
-      setActivePluginAppId(null);
+  const handleToggleExpand = (pluginId: string) => {
+    if (expandedPluginId === pluginId) {
+      setExpandedPluginId(null);
+    } else {
+      setExpandedPluginId(pluginId);
+      void loadPluginKV(pluginId);
     }
-    pushToast({ level: 'info', title: t('plugins.closeDemo') });
+  };
+
+  const handleToggleEnable = async (p: PluginRecord, enabled: boolean) => {
+    setBusyId(p.id);
+    try {
+      if (enabled) {
+        await owlApi.enablePlugin(p.id);
+        pushToast({
+          level: 'success',
+          title: t('plugins.enabledToast', { name: p.name }),
+        });
+      } else {
+        await owlApi.disablePlugin(p.id);
+        if (activePluginAppId?.startsWith(p.id)) {
+          setActivePluginAppId(null);
+        }
+        pushToast({
+          level: 'info',
+          title: t('plugins.disabledToast', { name: p.name }),
+        });
+      }
+      await refreshPlugins();
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('plugins.actionFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRestart = async (p: PluginRecord) => {
+    setBusyId(p.id);
+    try {
+      await owlApi.restartPlugin(p.id);
+      await refreshPlugins();
+      pushToast({
+        level: 'success',
+        title: t('plugins.restartedToast', { name: p.name }),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('plugins.actionFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleUninstall = (p: PluginRecord) => {
+    openModal({
+      title: t('plugins.uninstallConfirmTitle', { name: p.name }),
+      body: t('plugins.uninstallConfirmBody'),
+      danger: true,
+      confirmLabel: t('plugins.uninstallBtn'),
+      cancelLabel: t('common.cancel'),
+      onConfirm: () => {
+        setBusyId(p.id);
+        void owlApi
+          .uninstallPlugin(p.id)
+          .then(async () => {
+            if (activePluginAppId?.startsWith(p.id)) {
+              setActivePluginAppId(null);
+            }
+            await refreshPlugins();
+            pushToast({
+              level: 'info',
+              title: t('plugins.uninstalledToast', { name: p.name }),
+            });
+          })
+          .catch((err) => {
+            pushToast({
+              level: 'error',
+              title: t('plugins.actionFailed'),
+              description: err instanceof Error ? err.message : String(err),
+            });
+          })
+          .finally(() => setBusyId(null));
+      },
+    });
+  };
+
+  const handleInstallDemo = async (demoId: string, name: string) => {
+    setBusyId(demoId);
+    try {
+      await owlApi.installPluginDemo(demoId);
+      await refreshPlugins();
+      setActiveTab('installed');
+      pushToast({
+        level: 'success',
+        title: t('plugins.installedToast', { name }),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('plugins.installFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePickAndInstallDir = async () => {
+    setInstallingDir(true);
+    try {
+      const dirs = await owlApi.pickDirectories({
+        title: t('plugins.installFolderBtn'),
+        multiple: false,
+      });
+      if (!dirs.length) return;
+      const rec = await owlApi.installPluginFromDir(dirs[0]);
+      await refreshPlugins();
+      setActiveTab('installed');
+      pushToast({
+        level: 'success',
+        title: t('plugins.installedToast', { name: rec.name }),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('plugins.installFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setInstallingDir(false);
+    }
+  };
+
+  const handleInstallManualDir = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = manualDirPath.trim();
+    if (!trimmed) return;
+    setInstallingDir(true);
+    try {
+      const rec = await owlApi.installPluginFromDir(trimmed);
+      setManualDirPath('');
+      await refreshPlugins();
+      setActiveTab('installed');
+      pushToast({
+        level: 'success',
+        title: t('plugins.installedToast', { name: rec.name }),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('plugins.installFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setInstallingDir(false);
+    }
+  };
+
+  const handleZipFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setInstallingZip(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      const rec = await owlApi.installPluginFromZip(b64);
+      await refreshPlugins();
+      setActiveTab('installed');
+      pushToast({
+        level: 'success',
+        title: t('plugins.installedToast', { name: rec.name }),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('plugins.installFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setInstallingZip(false);
+    }
   };
 
   const tierMeta = (tier: SlotTier) => {
@@ -240,10 +311,19 @@ export const PluginsView: React.FC = () => {
 
   return (
     <div className="flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden">
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept=".zip"
+        className="hidden"
+        onChange={(e) => void handleZipFileSelected(e)}
+      />
+
+      {/* Top Header */}
       <header className="shrink-0 border-b border-hairline bg-panel/50 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-hairline bg-elevated text-ink">
-            <Puzzle className="h-4.5 w-4.5" />
+            <Puzzle className="h-4 w-4" />
           </div>
           <div>
             <h1 className="text-base font-semibold text-ink">{t('plugins.title')}</h1>
@@ -251,159 +331,539 @@ export const PluginsView: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {!demoMounted ? (
-            <Button onClick={handleMountDemo}>
-              <Play className="h-4 w-4" />
-              {t('plugins.openDemo')}
-            </Button>
-          ) : (
-            <Button variant="destructive" onClick={handleDisposeDemo}>
-              <Trash2 className="h-4 w-4" />
-              {t('plugins.closeDemo')}
-            </Button>
-          )}
-          <Button variant="secondary" onClick={() => void refreshPluginSlots()}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={installingDir}
+            onClick={() => void handlePickAndInstallDir()}
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span>{t('plugins.installFolderBtn')}</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={installingZip}
+            onClick={() => zipInputRef.current?.click()}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{t('plugins.installZipBtn')}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => void refreshPlugins()}
+            title={t('common.refresh')}
+          >
             <RefreshCw className="h-4 w-4" />
-            {t('common.refresh')}
           </Button>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-6 space-y-6">
+      {/* Top Segmented Navigation (Recessed groove + active elevated shadow) */}
+      <div className="shrink-0 border-b border-hairline bg-panel/30 px-6 py-2.5 flex items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 rounded-xl border border-hairline bg-elevated p-1">
+          {(
+            [
+              {
+                id: 'installed' as const,
+                label: t('plugins.tabInstalled'),
+                count: plugins.length,
+                icon: <Puzzle className="h-3.5 w-3.5" />,
+              },
+              {
+                id: 'demos' as const,
+                label: t('plugins.tabDemos'),
+                count: pluginDemos.length,
+                icon: <Sparkles className="h-3.5 w-3.5" />,
+              },
+              {
+                id: 'slots' as const,
+                label: t('plugins.tabSlots'),
+                count: localSlots.length,
+                icon: <Layers className="h-3.5 w-3.5" />,
+              },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                  active
+                    ? 'bg-panel text-ink shadow-sm border border-hairline'
+                    : 'text-ink-secondary hover:text-ink border border-transparent'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto max-w-5xl space-y-6">
-          {/* Keep-Alive Sandboxed Micro-App Host Preview */}
-          {iframeRegs.length > 0 && (
-            <section className="rounded-xl border border-hairline bg-panel/50 overflow-hidden">
-              <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                  <span className="text-sm font-medium text-ink">
-                    {t('plugins.sandboxDemoTitle')}
-                  </span>
+          {/* TAB 1: Installed Runtime Plugins */}
+          {activeTab === 'installed' && (
+            <>
+              {plugins.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-hairline-strong bg-panel/40 px-6 py-14 text-center space-y-3">
+                  <Puzzle className="h-10 w-10 mx-auto text-ink-muted opacity-35" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-ink">{t('plugins.noPlugins')}</p>
+                    <p className="text-xs text-ink-muted max-w-md mx-auto">
+                      {t('plugins.emptyHint')}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    <Button size="sm" onClick={() => setActiveTab('demos')}>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{t('plugins.exploreDemosBtn')}</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handlePickAndInstallDir()}
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      <span>{t('plugins.installFolderBtn')}</span>
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  {iframeRegs.map((reg) => {
-                    const selected =
-                      activePluginAppId === reg.id ||
-                      (!activePluginAppId && iframeRegs[0].id === reg.id);
+              ) : (
+                <div className="space-y-3">
+                  {plugins.map((p) => {
+                    const isBusy = busyId === p.id;
+                    const expanded = expandedPluginId === p.id;
+                    const sidebarAppSlot = p.active_slots.find(
+                      (sl) => sl.slot === 'sidebar.apps' && sl.tier === 'iframe'
+                    );
+                    const detailSlot = p.active_slots.find((sl) => sl.slot === 'details.tabs');
+                    const statusDot =
+                      p.status === 'running'
+                        ? 'bg-emerald-500'
+                        : p.status === 'error'
+                        ? 'bg-rose-500'
+                        : p.status === 'starting'
+                        ? 'bg-amber-400 animate-pulse'
+                        : 'bg-zinc-500';
+
                     return (
-                      <button
-                        key={reg.id}
-                        type="button"
-                        onClick={() => setActivePluginAppId(reg.id)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                          selected
-                            ? 'bg-active text-ink'
-                            : 'text-ink-secondary hover:bg-hover'
-                        }`}
+                      <div
+                        key={p.id}
+                        className="rounded-xl border border-hairline bg-elevated overflow-hidden"
                       >
-                        {reg.iframe?.title ?? reg.id}
-                      </button>
+                        <div className="p-4 flex flex-wrap items-start justify-between gap-4">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`h-2 w-2 rounded-full shrink-0 ${statusDot}`} />
+                              <h3 className="text-sm font-semibold text-ink">{p.name}</h3>
+                              <span className="font-mono text-[11px] text-ink-muted">
+                                v{p.version}
+                              </span>
+                              <Badge
+                                variant={
+                                  p.runtime_kind === 'subprocess'
+                                    ? 'default'
+                                    : p.runtime_kind === 'frontend'
+                                    ? 'warning'
+                                    : 'secondary'
+                                }
+                                className="text-[10px]"
+                              >
+                                {p.runtime_kind === 'subprocess' ? (
+                                  <Cpu className="h-2.5 w-2.5 mr-1" />
+                                ) : (
+                                  <AppWindow className="h-2.5 w-2.5 mr-1" />
+                                )}
+                                {p.runtime_kind === 'subprocess'
+                                  ? t('plugins.runtimeSubprocess')
+                                  : p.runtime_kind === 'frontend'
+                                  ? t('plugins.runtimeFrontend')
+                                  : t('plugins.tierNative')}
+                              </Badge>
+                              {p.pid && p.pid > 0 && p.status === 'running' ? (
+                                <Badge variant="outline" className="font-mono text-[10px]">
+                                  PID {p.pid}
+                                </Badge>
+                              ) : null}
+                            </div>
+
+                            {p.description && (
+                              <p className="text-xs text-ink-secondary leading-relaxed">
+                                {p.description}
+                              </p>
+                            )}
+
+                            {p.last_error && (
+                              <div className="flex items-start gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-400">
+                                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                                <span className="font-mono break-all">{p.last_error}</span>
+                              </div>
+                            )}
+
+                            {/* Capability & Permission summary badges */}
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {p.registered_tools.map((tn) => (
+                                <span
+                                  key={tn}
+                                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-600 dark:text-sky-300"
+                                >
+                                  <Wrench className="h-2.5 w-2.5" />
+                                  {tn}
+                                </span>
+                              ))}
+                              {p.registered_hooks.map((hn) => (
+                                <span
+                                  key={hn}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-600 dark:text-emerald-300"
+                                >
+                                  <Activity className="h-2.5 w-2.5" />
+                                  hook:{hn}
+                                </span>
+                              ))}
+                              {p.active_slots.map((sl) => (
+                                <span
+                                  key={sl.id}
+                                  className="inline-flex items-center gap-1 rounded-md border border-hairline bg-panel px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary"
+                                >
+                                  <Layers className="h-2.5 w-2.5" />
+                                  {sl.slot}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Controls */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            {sidebarAppSlot && p.enabled && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setActivePluginAppId(sidebarAppSlot.id)}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                <span>{t('plugins.openInWorkspace')}</span>
+                              </Button>
+                            )}
+                            {!sidebarAppSlot && detailSlot && p.enabled && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => {
+                                  setActiveAppView('workbench');
+                                  setRightPanelTab(`plugin:${detailSlot.id}`);
+                                }}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                <span>{t('plugins.openSidePanel')}</span>
+                              </Button>
+                            )}
+                            {p.runtime_kind === 'subprocess' && p.enabled && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                disabled={isBusy}
+                                onClick={() => void handleRestart(p)}
+                                title={t('plugins.restartBtn')}
+                                className="h-7 w-7"
+                              >
+                                <RotateCw
+                                  className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`}
+                                />
+                              </Button>
+                            )}
+                            <Switch
+                              checked={p.enabled}
+                              disabled={isBusy}
+                              onCheckedChange={(checked) => void handleToggleEnable(p, checked)}
+                            />
+                            {!p.builtin && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                disabled={isBusy}
+                                onClick={() => handleUninstall(p)}
+                                title={t('plugins.uninstallBtn')}
+                                className="h-7 w-7 text-ink-muted hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Expandable Permissions & SQLite KV Inspector */}
+                        <div className="border-t border-hairline/70 bg-panel/50 px-4 py-2">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleExpand(p.id)}
+                            className="flex w-full items-center justify-between text-xs text-ink-muted hover:text-ink transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {expanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              <span>
+                                {t('plugins.permissionsAndKV', {
+                                  count: p.permissions.length,
+                                })}
+                              </span>
+                            </span>
+                            <span className="font-mono text-[11px]">{p.id}</span>
+                          </button>
+
+                          {expanded && (
+                            <div className="mt-3 space-y-3 pb-1">
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-medium text-ink-muted">
+                                  {t('plugins.declaredPermissions')}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {p.permissions.length === 0 ? (
+                                    <span className="text-xs text-ink-muted">—</span>
+                                  ) : (
+                                    p.permissions.map((perm) => (
+                                      <Badge
+                                        key={perm}
+                                        variant="outline"
+                                        className="font-mono text-[10px]"
+                                      >
+                                        {perm}
+                                      </Badge>
+                                    ))
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted">
+                                    <Database className="h-3 w-3" />
+                                    {t('plugins.isolatedKVTitle')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void loadPluginKV(p.id)}
+                                    className="text-[11px] text-ink-muted hover:text-ink"
+                                  >
+                                    {t('common.refresh')}
+                                  </button>
+                                </div>
+                                <div className="owl-code-surface rounded-lg border border-zinc-800 bg-[#14161a] p-2.5 font-mono text-[11px] text-zinc-300 max-h-40 overflow-auto">
+                                  {(kvByPlugin[p.id] ?? []).length === 0 ? (
+                                    <span className="text-zinc-500">{t('plugins.kvEmpty')}</span>
+                                  ) : (
+                                    <pre className="m-0 whitespace-pre-wrap break-all">
+                                      {JSON.stringify(kvByPlugin[p.id], null, 2)}
+                                    </pre>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
+              )}
+            </>
+          )}
+
+          {/* TAB 2: Built-in Phase 3 Showcase Demos & Local Path Install */}
+          {activeTab === 'demos' && (
+            <div className="space-y-6">
+              <div className="grid gap-4 md:grid-cols-2">
+                {pluginDemos.map((demo) => {
+                  const alreadyInstalled = installedIdSet.has(demo.id);
+                  const isBusy = busyId === demo.id;
+                  return (
+                    <div
+                      key={demo.id}
+                      className="rounded-xl border border-hairline bg-elevated p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <h3 className="text-sm font-semibold text-ink">{demo.name}</h3>
+                              <Badge
+                                variant={
+                                  demo.runtime_kind === 'subprocess' ? 'default' : 'warning'
+                                }
+                                className="text-[10px]"
+                              >
+                                {demo.runtime_kind === 'subprocess'
+                                  ? t('plugins.runtimeSubprocess')
+                                  : t('plugins.runtimeFrontend')}
+                              </Badge>
+                            </div>
+                            <p className="font-mono text-[11px] text-ink-muted">{demo.id}</p>
+                          </div>
+                        </div>
+
+                        <p className="text-xs text-ink-secondary leading-relaxed">
+                          {demo.description}
+                        </p>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {demo.highlights.map((hl) => (
+                            <span
+                              key={hl}
+                              className="rounded-md border border-hairline bg-panel px-2 py-0.5 font-mono text-[10px] text-ink-secondary"
+                            >
+                              {hl}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-hairline pt-3">
+                        <span className="text-[11px] text-ink-muted">
+                          {t('plugins.permissionsAndKV', { count: demo.permissions.length })}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant={alreadyInstalled ? 'secondary' : 'default'}
+                          disabled={isBusy}
+                          onClick={() => void handleInstallDemo(demo.id, demo.name)}
+                        >
+                          {alreadyInstalled ? (
+                            <>
+                              <RotateCw className="h-3.5 w-3.5" />
+                              <span>{t('plugins.reinstallBtn')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3.5 w-3.5" />
+                              <span>{t('plugins.installDemoBtn')}</span>
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div className="p-3 h-64">
-                {iframeRegs.map((reg) => {
-                  const visible =
-                    activePluginAppId === reg.id ||
-                    (!activePluginAppId && iframeRegs[0].id === reg.id);
-                  return <SandboxedIframeView key={reg.id} reg={reg} visible={visible} />;
+
+              {/* Manual Local Directory Install Card */}
+              <div className="rounded-xl border border-hairline bg-elevated p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Download className="h-4 w-4 text-ink" />
+                  <h3 className="text-sm font-semibold text-ink">
+                    {t('plugins.manualInstallTitle')}
+                  </h3>
+                </div>
+                <p className="text-xs text-ink-secondary">{t('plugins.manualInstallDesc')}</p>
+                <form onSubmit={(e) => void handleInstallManualDir(e)} className="flex gap-2">
+                  <Input
+                    value={manualDirPath}
+                    onChange={(e) => setManualDirPath(e.target.value)}
+                    placeholder={t('plugins.manualInstallPlaceholder')}
+                    className="font-mono text-xs flex-1"
+                  />
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    size="sm"
+                    disabled={installingDir || !manualDirPath.trim()}
+                  >
+                    {t('plugins.installBtn')}
+                  </Button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: Live 3-Tier UI Slot Architecture Inspector */}
+          {activeTab === 'slots' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-ink-muted" />
+                  <h2 className="text-sm font-semibold text-ink">
+                    {t('plugins.registeredSlots')} ({filteredSlots.length})
+                  </h2>
+                </div>
+
+                <div className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-1 text-xs">
+                  {(
+                    [
+                      { id: 'all', label: t('common.all') },
+                      { id: 'native', label: t('plugins.tierNative') },
+                      { id: 'declarative', label: t('plugins.tierDeclarative') },
+                      { id: 'iframe', label: t('plugins.tierIframe') },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setTierFilter(tab.id)}
+                      className={`rounded-md px-2.5 py-1 transition-all ${
+                        tierFilter === tab.id
+                          ? 'bg-panel text-ink font-medium shadow-sm'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                {filteredSlots.map((item) => {
+                  const meta = tierMeta(item.tier);
+                  const shape = SLOT_SHAPES[item.slot as SlotID] ?? 'list';
+                  const slotLabel = SLOT_LABELS[item.slot as SlotID] ?? item.slot;
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-hairline bg-elevated p-4 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-medium text-ink truncate">
+                            {item.title || item.id}
+                          </h3>
+                          <p className="font-mono text-xs text-ink-muted truncate">
+                            {item.pluginId}
+                          </p>
+                        </div>
+                        <Badge variant={meta.variant} className="gap-1 shrink-0">
+                          {meta.icon}
+                          {meta.label}
+                        </Badge>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-hairline pt-2 text-xs text-ink-muted">
+                        <span className="truncate" title={slotLabel}>
+                          {t('plugins.slotLocation')}:{' '}
+                          <code className="font-mono text-ink-secondary">{item.slot}</code>
+                        </span>
+                        <span className="font-mono shrink-0">{shape}</span>
+                      </div>
+                    </div>
+                  );
                 })}
               </div>
             </section>
           )}
-
-          {/* Registered Slots */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers className="h-4 w-4 text-ink-secondary" />
-                <h2 className="text-sm font-semibold text-ink">
-                  {t('plugins.registeredSlots')} ({mergedSlots.length})
-                </h2>
-              </div>
-              <div className="inline-flex rounded-lg border border-hairline bg-panel p-0.5 text-xs">
-                {(['all', 'native', 'declarative', 'iframe'] as const).map((tier) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    onClick={() => setTierFilter(tier)}
-                    className={`rounded-md px-2.5 py-1 transition-colors ${
-                      tierFilter === tier
-                        ? 'bg-active text-ink font-medium'
-                        : 'text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    {tier === 'all'
-                      ? t('common.global')
-                      : tier === 'native'
-                      ? t('plugins.tierNative')
-                      : tier === 'declarative'
-                      ? t('plugins.tierDeclarative')
-                      : t('plugins.tierIframe')}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="overflow-hidden rounded-xl border border-hairline bg-elevated">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-hairline bg-panel/70 text-ink-muted">
-                    <th className="px-4 py-2.5 font-medium">{t('plugins.slotLocation')}</th>
-                    <th className="px-4 py-2.5 font-medium">Type</th>
-                    <th className="px-4 py-2.5 font-medium">Plugin</th>
-                    <th className="px-4 py-2.5 font-medium">Title</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {mergedSlots.map((item) => {
-                    const meta = tierMeta(item.tier);
-                    return (
-                      <tr
-                        key={item.id}
-                        className="border-b border-hairline last:border-0 hover:bg-hover/60"
-                      >
-                        <td className="px-4 py-3 font-mono text-ink">{item.slot}</td>
-                        <td className="px-4 py-3">
-                          <Badge variant={meta.variant}>
-                            {meta.icon}
-                            {meta.label}
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-ink-secondary">
-                          {item.pluginId}
-                        </td>
-                        <td className="px-4 py-3 text-ink">{item.title || item.id}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          {/* Core Slot Map */}
-          <section className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {(Object.keys(SLOT_LABELS) as SlotID[]).map((slotId) => (
-              <div
-                key={slotId}
-                className="rounded-xl border border-hairline bg-panel/50 p-3.5 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-medium text-ink truncate">
-                    {slotId}
-                  </span>
-                  <span className="rounded bg-elevated border border-hairline px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                    {SLOT_SHAPES[slotId]}
-                  </span>
-                </div>
-                <p className="text-xs text-ink-secondary">{SLOT_LABELS[slotId]}</p>
-              </div>
-            ))}
-          </section>
         </div>
       </div>
     </div>

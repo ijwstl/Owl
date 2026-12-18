@@ -1,5 +1,6 @@
 import type React from 'react';
 import { useSyncExternalStore } from 'react';
+import type { ActivePluginSlot } from '../types/owl';
 
 // Aligned with DESIGN.md §9.2: Three-tier UI Slot Architecture + PluginScope reversible DisposeFunc.
 
@@ -88,6 +89,7 @@ type Listener = () => void;
 class SlotRegistryImpl {
   private entries = new Map<string, SlotRegistration>();
   private pluginDisposers = new Map<string, Set<DisposeFunc>>();
+  private remotePluginIds = new Set<string>();
   private listeners = new Set<Listener>();
   private version = 0;
   private cachedAll: SlotRegistration[] = [];
@@ -146,6 +148,45 @@ class SlotRegistryImpl {
       } catch {
         // isolate cleanup failures
       }
+    }
+  }
+
+  /**
+   * Synchronizes backend-governed active runtime plugin slots (from /api/v1/plugins/active-slots
+   * and SSE slots.updated). Any disabled/uninstalled plugin is cleanly disposed with zero residue.
+   */
+  syncRemotePluginSlots(activeSlots: ActivePluginSlot[]): void {
+    // 1. Dispose all previously synced remote plugin slots cleanly.
+    const prevIds = Array.from(this.remotePluginIds);
+    this.remotePluginIds.clear();
+    for (const pid of prevIds) {
+      this.disposePlugin(pid);
+    }
+
+    // 2. Register fresh active slots from enabled running plugins.
+    for (const sl of activeSlots) {
+      const slotId = sl.slot as SlotID;
+      if (!SLOT_SHAPES[slotId]) continue;
+      this.remotePluginIds.add(sl.plugin_id);
+      this.register({
+        id: sl.id,
+        pluginId: sl.plugin_id,
+        slot: slotId,
+        tier: sl.tier,
+        key: sl.key || sl.id,
+        order: sl.order ?? 80,
+        title: sl.title || sl.declarative?.label || sl.iframe?.title || sl.id,
+        declarative: sl.declarative,
+        iframe: sl.iframe
+          ? {
+              title: sl.iframe.title || sl.title || sl.id,
+              icon: sl.iframe.icon,
+              url: sl.iframe.url,
+              keepAlive: sl.iframe.keep_alive ?? true,
+              height: sl.iframe.height,
+            }
+          : undefined,
+      });
     }
   }
 

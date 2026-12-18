@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import i18n, { getInitialLanguage, setAppLanguage } from '../i18n';
 import { owlApi, OwlApiError, saveTextFile } from '../api/client';
+import { slotRegistry } from '../slots/registry';
 import type {
+  ActivePluginSlot,
   AppInfo,
   AppView,
   ApprovalRecord,
@@ -16,7 +18,10 @@ import type {
   MemoryCandidate,
   ModalRequest,
   NotificationItem,
+  PluginDemoItem,
+  PluginRecord,
   PluginSlotDescriptor,
+  PluginToastPayload,
   RemoteModelMeta,
   RightPanelTab,
   Session,
@@ -155,6 +160,9 @@ export interface OwlState {
   promptPreview: ComposedPrompt | null;
   promptPreviewLoading: boolean;
   pluginSlots: PluginSlotDescriptor[];
+  plugins: PluginRecord[];
+  pluginDemos: PluginDemoItem[];
+  activePluginSlots: ActivePluginSlot[];
   providerModelsById: Record<string, RemoteModelMeta[]>;
   fetchingProviderModels: Record<string, boolean>;
   scheduleRevision: number;
@@ -187,6 +195,7 @@ export interface OwlState {
   refreshJobs: (sessionId?: string) => Promise<void>;
   refreshMemoryCandidates: () => Promise<void>;
   refreshPluginSlots: () => Promise<void>;
+  refreshPlugins: () => Promise<void>;
   fetchProviderModels: (providerId: string, force?: boolean) => Promise<RemoteModelMeta[]>;
   setProviderModelsCache: (providerId: string, models: RemoteModelMeta[]) => void;
   setSseConnected: (connected: boolean) => void;
@@ -302,6 +311,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   promptPreview: null,
   promptPreviewLoading: false,
   pluginSlots: [],
+  plugins: [],
+  pluginDemos: [],
+  activePluginSlots: [],
   providerModelsById: {},
   fetchingProviderModels: {},
   scheduleRevision: 0,
@@ -326,16 +338,30 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   bootstrap: async () => {
     set({ initializing: true, offlineError: null });
     try {
-      const [appInfo, config, workspaces, sessions, approvals, candidates, pluginSlots] =
-        await Promise.all([
-          owlApi.getAppInfo(),
-          owlApi.getConfig(),
-          owlApi.listWorkspaces(),
-          owlApi.listSessions(),
-          owlApi.listApprovals(),
-          owlApi.listMemoryCandidates('pending').catch(() => [] as MemoryCandidate[]),
-          owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
-        ]);
+      const [
+        appInfo,
+        config,
+        workspaces,
+        sessions,
+        approvals,
+        candidates,
+        pluginSlots,
+        plugins,
+        pluginDemos,
+        activePluginSlots,
+      ] = await Promise.all([
+        owlApi.getAppInfo(),
+        owlApi.getConfig(),
+        owlApi.listWorkspaces(),
+        owlApi.listSessions(),
+        owlApi.listApprovals(),
+        owlApi.listMemoryCandidates('pending').catch(() => [] as MemoryCandidate[]),
+        owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
+        owlApi.listPlugins().catch(() => [] as PluginRecord[]),
+        owlApi.listPluginDemos().catch(() => [] as PluginDemoItem[]),
+        owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
+      ]);
+      slotRegistry.syncRemotePluginSlots(activePluginSlots);
 
       const pendingApprovals = approvals.filter((a) => a.status === 'pending');
       const currentActive = get().activeSessionId;
@@ -367,6 +393,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         pendingApprovals,
         memoryCandidates: candidates,
         pluginSlots,
+        plugins,
+        pluginDemos,
+        activePluginSlots,
         activeSessionId: nextActive,
         language: nextLang,
         fontScale: nextScale,
@@ -482,8 +511,38 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   refreshPluginSlots: async () => {
     try {
-      const pluginSlots = await owlApi.listPluginSlots();
-      set({ pluginSlots });
+      const [pluginSlots, activePluginSlots] = await Promise.all([
+        owlApi.listPluginSlots(),
+        owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
+      ]);
+      slotRegistry.syncRemotePluginSlots(activePluginSlots);
+      set({ pluginSlots, activePluginSlots });
+    } catch {
+      // ignore
+    }
+  },
+
+  refreshPlugins: async () => {
+    try {
+      const [plugins, pluginDemos, activePluginSlots, pluginSlots] = await Promise.all([
+        owlApi.listPlugins(),
+        owlApi.listPluginDemos().catch(() => [] as PluginDemoItem[]),
+        owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
+        owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
+      ]);
+      slotRegistry.syncRemotePluginSlots(activePluginSlots);
+      set((s) => {
+        const stillMounted =
+          !s.activePluginAppId ||
+          activePluginSlots.some((sl) => sl.id === s.activePluginAppId);
+        return {
+          plugins,
+          pluginDemos,
+          activePluginSlots,
+          pluginSlots,
+          activePluginAppId: stillMounted ? s.activePluginAppId : null,
+        };
+      });
     } catch {
       // ignore
     }
@@ -822,6 +881,58 @@ export const useOwlStore = create<OwlState>((set, get) => ({
               terminals: nextList,
               activeTerminalId: s.activeTerminalId ?? meta.id,
             };
+          });
+        }
+        return;
+      }
+
+      case 'plugin.updated': {
+        const rec = parseJsonSafe<PluginRecord>(evt.payload);
+        if (rec && rec.id) {
+          set((s) => {
+            const exists = s.plugins.some((p) => p.id === rec.id);
+            const next = exists
+              ? s.plugins.map((p) => (p.id === rec.id ? rec : p))
+              : [...s.plugins, rec];
+            return { plugins: next };
+          });
+        } else {
+          void get().refreshPlugins();
+        }
+        return;
+      }
+
+      case 'slots.updated': {
+        const slots = parseJsonSafe<ActivePluginSlot[]>(evt.payload);
+        if (Array.isArray(slots)) {
+          slotRegistry.syncRemotePluginSlots(slots);
+          set((s) => {
+            const stillMounted =
+              !s.activePluginAppId ||
+              slots.some((sl) => sl.id === s.activePluginAppId);
+            return {
+              activePluginSlots: slots,
+              activePluginAppId: stillMounted ? s.activePluginAppId : null,
+            };
+          });
+        } else {
+          void get().refreshPlugins();
+        }
+        return;
+      }
+
+      case 'plugin.toast': {
+        const pt = parseJsonSafe<PluginToastPayload>(evt.payload);
+        if (pt && pt.title) {
+          const level =
+            pt.level === 'success' || pt.level === 'warn' || pt.level === 'error'
+              ? pt.level
+              : 'info';
+          get().pushToast({
+            level,
+            title: pt.title,
+            description: pt.description,
+            source: `plugin:${pt.plugin_id}`,
           });
         }
         return;

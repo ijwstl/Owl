@@ -30,9 +30,12 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
+  Puzzle,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
+import { useSlotEntries } from '../slots/registry';
+import { SandboxedIframeView, SlotHost } from '../slots/SlotHost';
 import type { MemoryStorageMode, RightPanelTab, SessionCapabilities } from '../types/owl';
 import { formatDurationMs } from '../utils/format';
 import { Button } from './ui/button';
@@ -101,6 +104,10 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const [editingWsMeta, setEditingWsMeta] = useState(false);
   const [wsNameDraft, setWsNameDraft] = useState('');
   const [wsDescDraft, setWsDescDraft] = useState('');
+
+  const pluginDetailSlots = useSlotEntries('details.tabs').filter(
+    (entry) => (entry.tier === 'iframe' && entry.iframe) || (entry.tier === 'declarative' && entry.declarative)
+  );
 
   // Draggable vertical split ratio between background jobs list (top) and log output (bottom)
   const [jobsSplitRatio, setJobsSplitRatio] = useState<number>(() => {
@@ -313,6 +320,11 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
       label: t('details.tabWorkspace'),
       icon: <FolderCog className="h-3.5 w-3.5" />,
     },
+    ...pluginDetailSlots.map((reg) => ({
+      id: `plugin:${reg.id}` as RightPanelTab,
+      label: reg.title || reg.iframe?.title || reg.declarative?.label || reg.pluginId,
+      icon: <Puzzle className="h-3.5 w-3.5 text-sky-400" />,
+    })),
   ];
 
   const handleCopyPrompt = () => {
@@ -1268,6 +1280,8 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] ${
                           tl.category === 'mcp'
                             ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
+                            : tl.category === 'plugin'
+                            ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400'
                             : 'border-hairline bg-elevated text-ink-secondary'
                         }`}
                       >
@@ -1283,6 +1297,31 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
             </>
           )}
         </div>
+
+        {/* Dynamic Keep-Alive Plugin Details Tabs (L2 Declarative & L3 Sandboxed iframe) */}
+        {pluginDetailSlots.map((reg) => {
+          const tabId = `plugin:${reg.id}`;
+          const active = rightPanelTab === tabId;
+          return (
+            <div
+              key={reg.id}
+              className={active ? 'flex h-full flex-col overflow-hidden' : 'hidden'}
+            >
+              {reg.tier === 'iframe' && reg.iframe ? (
+                <SandboxedIframeView reg={reg} visible={active} />
+              ) : (
+                <div className="h-full overflow-y-auto p-3.5">
+                  <SlotHost
+                    slotId="details.tabs"
+                    activeKey={reg.key}
+                    sessionId={activeSessionId}
+                    workspaceId={activeWorkspace?.id}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </aside>
   );
