@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/url"
 	"os"
 	"os/exec"
@@ -36,13 +37,16 @@ var (
 // ErrPreviewOutsideWorkspace is returned when a preview target falls outside configured workspaces.
 var ErrPreviewOutsideWorkspace = errors.New("workspace: file is outside configured workspaces")
 
-// FilePreviewResult returns syntax-ready metadata and text content for a workspace file preview.
+// FilePreviewResult returns syntax-ready metadata and text content (or media classification)
+// for a workspace file preview.
 type FilePreviewResult struct {
 	Path         string `json:"path"`
 	RelativePath string `json:"relative_path,omitempty"`
 	Name         string `json:"name"`
 	Ext          string `json:"ext"`
 	Language     string `json:"language"`
+	MediaKind    string `json:"media_kind,omitempty"` // "text" | "image" | "video" | "binary"
+	MIMEType     string `json:"mime_type,omitempty"`
 	Content      string `json:"content"`
 	TotalLines   int    `json:"total_lines"`
 	SizeBytes    int64  `json:"size_bytes"`
@@ -334,6 +338,46 @@ func detectPreviewLanguage(name string) string {
 	}
 }
 
+func detectPreviewMedia(ext string) (mediaKind, mimeType string) {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".png":
+		return "image", "image/png"
+	case ".jpg", ".jpeg":
+		return "image", "image/jpeg"
+	case ".gif":
+		return "image", "image/gif"
+	case ".webp":
+		return "image", "image/webp"
+	case ".bmp":
+		return "image", "image/bmp"
+	case ".ico":
+		return "image", "image/x-icon"
+	case ".avif":
+		return "image", "image/avif"
+	case ".svg":
+		return "image", "image/svg+xml"
+	case ".mp4", ".m4v":
+		return "video", "video/mp4"
+	case ".mov":
+		return "video", "video/quicktime"
+	case ".webm":
+		return "video", "video/webm"
+	case ".ogv":
+		return "video", "video/ogg"
+	case ".mkv":
+		return "video", "video/x-matroska"
+	case ".avi":
+		return "video", "video/x-msvideo"
+	default:
+		if ext != "" {
+			if m := mime.TypeByExtension(ext); m != "" {
+				return "", m
+			}
+		}
+		return "", ""
+	}
+}
+
 func trimTrailingIncompleteUTF8(b []byte) []byte {
 	for i := 0; i < 4 && len(b) > 0; i++ {
 		if utf8.Valid(b) {
@@ -355,6 +399,35 @@ func (s *WorkspaceService) PreviewFile(ctx context.Context, rawPath, sessionID, 
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return nil, err
+	}
+
+	relPath := ""
+	if matchedRoot != "" {
+		if rel, rerr := filepath.Rel(matchedRoot, resolved); rerr == nil && !strings.HasPrefix(rel, "..") {
+			relPath = filepath.ToSlash(rel)
+		}
+	}
+
+	name := filepath.Base(resolved)
+	ext := strings.ToLower(filepath.Ext(name))
+	mediaKind, mimeType := detectPreviewMedia(ext)
+
+	// Raster images and videos are streamed directly via /api/v1/workspaces/file-raw
+	// (with native HTTP Range support for video seeking), so skip reading text bytes.
+	if (mediaKind == "image" && ext != ".svg") || mediaKind == "video" {
+		return &FilePreviewResult{
+			Path:         resolved,
+			RelativePath: relPath,
+			Name:         name,
+			Ext:          ext,
+			Language:     mediaKind,
+			MediaKind:    mediaKind,
+			MIMEType:     mimeType,
+			SizeBytes:    info.Size(),
+			IsBinary:     true,
+			StartLine:    startLine,
+			EndLine:      endLine,
+		}, nil
 	}
 
 	f, err := os.Open(resolved)
@@ -379,21 +452,22 @@ func (s *WorkspaceService) PreviewFile(ctx context.Context, rawPath, sessionID, 
 	}
 	isBinary := bytes.IndexByte(sample, 0) >= 0 || (len(sample) > 0 && !utf8.Valid(sample))
 
-	relPath := ""
-	if matchedRoot != "" {
-		if rel, rerr := filepath.Rel(matchedRoot, resolved); rerr == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
+	if mediaKind == "" {
+		if isBinary {
+			mediaKind = "binary"
+		} else {
+			mediaKind = "text"
 		}
 	}
 
-	name := filepath.Base(resolved)
-	ext := strings.ToLower(filepath.Ext(name))
 	res := &FilePreviewResult{
 		Path:         resolved,
 		RelativePath: relPath,
 		Name:         name,
 		Ext:          ext,
 		Language:     detectPreviewLanguage(name),
+		MediaKind:    mediaKind,
+		MIMEType:     mimeType,
 		SizeBytes:    info.Size(),
 		Truncated:    truncated,
 		IsBinary:     isBinary,
@@ -410,6 +484,19 @@ func (s *WorkspaceService) PreviewFile(ctx context.Context, rawPath, sessionID, 
 		}
 	}
 	return res, nil
+}
+
+// ResolvePreviewFile validates rawPath against configured workspaces (and DataDir) and returns
+// its canonical path and MIME type for safe raw streaming (images, videos, etc.).
+func (s *WorkspaceService) ResolvePreviewFile(ctx context.Context, rawPath, sessionID, workspaceID string) (absPath, mimeType string, err error) {
+	ctx = defaultCtx(ctx)
+	resolved, _, _, _, err := s.resolvePreviewTarget(ctx, rawPath, sessionID, workspaceID)
+	if err != nil {
+		return "", "", err
+	}
+	ext := strings.ToLower(filepath.Ext(resolved))
+	_, detectedMime := detectPreviewMedia(ext)
+	return resolved, detectedMime, nil
 }
 
 // RevealFile opens the host OS file manager focused on the resolved workspace file.
@@ -588,4 +675,165 @@ func (s *WorkspaceService) SearchFiles(ctx context.Context, workspaceID, query s
 		out = append(out, c.entry)
 	}
 	return out, nil
+}
+
+const maxTreeDirEntries = 500
+
+// WorkspaceTreeEntry represents a single immediate child node inside a workspace directory
+// for the VS Code-style project file explorer.
+type WorkspaceTreeEntry struct {
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path"`
+	Name         string `json:"name"`
+	IsDir        bool   `json:"is_dir"`
+	SizeBytes    int64  `json:"size_bytes,omitempty"`
+	Readonly     bool   `json:"readonly,omitempty"`
+}
+
+// ListDirectory lists immediate child files and subdirectories for a mounted directory inside workspaceID.
+// When rawDir is empty and the workspace has a single root path, it lists that root's children;
+// when rawDir is empty and the workspace has multiple roots, it returns each mounted root as a directory entry.
+func (s *WorkspaceService) ListDirectory(ctx context.Context, workspaceID, rawDir string) ([]WorkspaceTreeEntry, error) {
+	ctx = defaultCtx(ctx)
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" || s.k.Workspaces == nil {
+		return []WorkspaceTreeEntry{}, nil
+	}
+	ws, err := s.k.Workspaces.Get(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	if len(ws.Paths) == 0 {
+		return []WorkspaceTreeEntry{}, nil
+	}
+
+	type rootInfo struct {
+		canon    string
+		name     string
+		readonly bool
+	}
+	roots := make([]rootInfo, 0, len(ws.Paths))
+	for _, wp := range ws.Paths {
+		canon, cerr := workspace.CanonicalizePath(wp.Path)
+		if cerr != nil {
+			continue
+		}
+		roots = append(roots, rootInfo{
+			canon:    canon,
+			name:     filepath.Base(canon),
+			readonly: wp.Readonly,
+		})
+	}
+	if len(roots) == 0 {
+		return []WorkspaceTreeEntry{}, nil
+	}
+
+	targetDir := strings.TrimSpace(rawDir)
+	if targetDir == "" {
+		if len(roots) > 1 {
+			out := make([]WorkspaceTreeEntry, 0, len(roots))
+			for _, r := range roots {
+				out = append(out, WorkspaceTreeEntry{
+					Path:         r.canon,
+					RelativePath: r.name,
+					Name:         r.name,
+					IsDir:        true,
+					Readonly:     r.readonly,
+				})
+			}
+			return out, nil
+		}
+		targetDir = roots[0].canon
+	}
+
+	canonDir, err := workspace.CanonicalizePath(targetDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var matchedRoot *rootInfo
+	for i := range roots {
+		if workspace.IsWithinDir(canonDir, roots[i].canon) {
+			matchedRoot = &roots[i]
+			break
+		}
+	}
+	if matchedRoot == nil {
+		return nil, ErrPreviewOutsideWorkspace
+	}
+
+	info, err := os.Stat(canonDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s", sdk.ErrNotFound, targetDir)
+		}
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("workspace: path is not a directory: %s", targetDir)
+	}
+
+	dirEntries, err := os.ReadDir(canonDir)
+	if err != nil {
+		return nil, err
+	}
+
+	multiRoot := len(roots) > 1
+	items := make([]WorkspaceTreeEntry, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		name := de.Name()
+		if name == ".DS_Store" || name == "Thumbs.db" {
+			continue
+		}
+		childPath := filepath.Join(canonDir, name)
+		isDir := de.IsDir()
+		var sizeBytes int64
+		if de.Type()&os.ModeSymlink != 0 {
+			if st, serr := os.Stat(childPath); serr == nil {
+				isDir = st.IsDir()
+				if !isDir {
+					sizeBytes = st.Size()
+				}
+			}
+		} else if !isDir {
+			if fi, ferr := de.Info(); ferr == nil {
+				sizeBytes = fi.Size()
+			}
+		}
+
+		rel, rerr := filepath.Rel(matchedRoot.canon, childPath)
+		if rerr != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		if multiRoot {
+			relSlash = matchedRoot.name + "/" + relSlash
+		}
+
+		items = append(items, WorkspaceTreeEntry{
+			Path:         childPath,
+			RelativePath: relSlash,
+			Name:         name,
+			IsDir:        isDir,
+			SizeBytes:    sizeBytes,
+			Readonly:     matchedRoot.readonly,
+		})
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsDir != items[j].IsDir {
+			return items[i].IsDir
+		}
+		li := strings.ToLower(items[i].Name)
+		lj := strings.ToLower(items[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return items[i].Name < items[j].Name
+	})
+
+	if len(items) > maxTreeDirEntries {
+		items = items[:maxTreeDirEntries]
+	}
+	return items, nil
 }

@@ -1114,16 +1114,17 @@ export const ModelsSettingsTab: React.FC = () => {
                   key={p.id}
                   className="rounded-xl border border-hairline bg-elevated overflow-hidden"
                 >
-                  {/* Provider Header */}
-                  <div className="p-4 space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                  {/* Provider Header (2-tier structured hierarchy: Row 1 title + fixed right actions, Row 2 metadata & URL) */}
+                  <div className="p-4 space-y-2.5">
+                    {/* Row 1: Expand Chevron + Truncated Provider Name + Protocol Pill | Fixed Right Action Toolbar */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <button
                           type="button"
                           onClick={() =>
                             setExpandedProviders((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
                           }
-                          className="mt-0.5 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                          className="shrink-0 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
                           title={t('settings.models.toggleModelsList')}
                         >
                           {isExpanded ? (
@@ -1132,38 +1133,24 @@ export const ModelsSettingsTab: React.FC = () => {
                             <ChevronRight className="h-4 w-4" />
                           )}
                         </button>
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-ink">{p.name || p.id}</span>
-                            <Badge variant="default" className="font-mono text-[11px]">
-                              {p.protocol}
-                            </Badge>
-                            {p.default_model && (
-                              <Badge variant="secondary" className="font-mono text-[11px]">
-                                <Star className="h-2.5 w-2.5 mr-1 text-amber-400" />
-                                {p.default_model}
-                              </Badge>
-                            )}
-                            <Badge variant="outline" className="font-mono text-[11px]">
-                              {t('settings.models.configuredCount', {
-                                configured: configured.length,
-                                remote: remoteModels.length,
-                              })}
-                            </Badge>
-                            {isLocked && (
-                              <Badge variant="warning">
-                                <Lock className="h-3 w-3" />
-                                {t('common.locked')}
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="font-mono text-xs text-ink-muted break-all">
-                            {p.base_url}
-                          </div>
-                        </div>
+                        <span
+                          className="text-sm font-semibold text-ink truncate"
+                          title={p.name || p.id}
+                        >
+                          {p.name || p.id}
+                        </span>
+                        <Badge variant="default" className="shrink-0 font-mono text-[10.5px]">
+                          {p.protocol}
+                        </Badge>
+                        {isLocked && (
+                          <Badge variant="warning" className="shrink-0">
+                            <Lock className="h-3 w-3" />
+                            {t('common.locked')}
+                          </Badge>
+                        )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
                         <Switch
                           disabled={isLocked || mutatingProviderId === p.id}
                           checked={p.enabled}
@@ -1177,30 +1164,35 @@ export const ModelsSettingsTab: React.FC = () => {
                             setExpandedProviders((prev) => ({ ...prev, [p.id]: true }));
                             void fetchSavedProviderModels(p.id, false);
                           }}
+                          className="whitespace-nowrap"
                         >
                           <RefreshCw
-                            className={`h-3.5 w-3.5 ${
+                            className={`h-3.5 w-3.5 shrink-0 ${
                               fetchingProviderId === p.id ? 'animate-spin' : ''
                             }`}
                           />
-                          {t('settings.models.fetchModelsBtn')}
+                          <span>{t('settings.models.fetchModelsBtn')}</span>
                         </Button>
                         <Button
                           variant="secondary"
                           size="sm"
                           disabled={testingId === p.id}
                           onClick={() => void handleTest(p.id)}
+                          className="whitespace-nowrap"
                         >
-                          <Zap className="h-3.5 w-3.5 text-amber-400" />
-                          {testingId === p.id
-                            ? t('settings.models.testing')
-                            : t('settings.models.testConnection')}
+                          <Zap className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          <span>
+                            {testingId === p.id
+                              ? t('settings.models.testing')
+                              : t('settings.models.testConnection')}
+                          </span>
                         </Button>
                         <Button
                           variant="secondary"
                           size="sm"
                           disabled={isLocked}
                           onClick={() => openEditProviderDialog(p)}
+                          className="whitespace-nowrap"
                         >
                           {t('common.edit')}
                         </Button>
@@ -1209,12 +1201,40 @@ export const ModelsSettingsTab: React.FC = () => {
                           size="icon"
                           disabled={isLocked}
                           onClick={() => void handleDeleteProvider(p.id)}
-                          className="text-ink-muted hover:text-rose-400"
+                          className="h-8 w-8 text-ink-muted hover:text-rose-400"
                           title={t('common.delete')}
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>
+                    </div>
+
+                    {/* Row 2: Default Model, Model Counts, and Endpoint URL */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-8">
+                      {p.default_model && (
+                        <Badge
+                          variant="secondary"
+                          className="max-w-[260px] font-mono text-[11px]"
+                          title={p.default_model}
+                        >
+                          <Star className="h-2.5 w-2.5 mr-1 shrink-0 text-amber-400" />
+                          <span className="truncate">{p.default_model}</span>
+                        </Badge>
+                      )}
+                      <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
+                        {t('settings.models.configuredCount', {
+                          configured: configured.length,
+                          remote: remoteModels.length,
+                        })}
+                      </Badge>
+                      {p.base_url && (
+                        <span
+                          className="min-w-0 flex-1 font-mono text-xs text-ink-muted truncate"
+                          title={p.base_url}
+                        >
+                          {p.base_url}
+                        </span>
+                      )}
                     </div>
 
                     {/* Masked Keychain Row */}

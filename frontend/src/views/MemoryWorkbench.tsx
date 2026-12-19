@@ -25,6 +25,7 @@ import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
 import { Switch } from '../components/ui/switch';
 import { SimpleSelect } from '../components/ui/select';
+import { DatePicker } from '../components/ui/date-picker';
 
 type MemorySubTab = 'inbox' | 'agents' | 'core' | 'daily';
 
@@ -499,7 +500,7 @@ export const MemoryWorkbench: React.FC = () => {
       <div className="flex-1 min-h-0 overflow-y-auto p-6">
         {/* TAB: Review Inbox */}
         {tab === 'inbox' && (
-          <div className="mx-auto max-w-4xl space-y-4">
+          <div className="owl-view-enter mx-auto max-w-4xl space-y-4">
             <div className="flex items-center justify-between">
               <p className="text-sm text-ink-secondary">{t('memory.subtitle')}</p>
               <Button
@@ -656,7 +657,7 @@ export const MemoryWorkbench: React.FC = () => {
 
         {/* TAB: Global Instructions (AGENTS.md) */}
         {tab === 'agents' && (
-          <div className="mx-auto max-w-4xl h-full flex flex-col gap-3.5">
+          <div className="owl-view-enter mx-auto max-w-4xl h-full flex flex-col gap-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
                 <p className="text-sm text-ink-secondary">{t('memory.instructionsHint')}</p>
@@ -689,7 +690,7 @@ export const MemoryWorkbench: React.FC = () => {
 
         {/* TAB: Long-Term Memory (MEMORY.md) */}
         {tab === 'core' && (
-          <div className="mx-auto max-w-4xl h-full flex flex-col gap-3.5">
+          <div className="owl-view-enter mx-auto max-w-4xl h-full flex flex-col gap-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex rounded-lg border border-hairline bg-panel p-0.5 text-xs">
@@ -783,7 +784,7 @@ export const MemoryWorkbench: React.FC = () => {
 
         {/* TAB: Daily Notes */}
         {tab === 'daily' && (
-          <div className="mx-auto max-w-4xl space-y-4">
+          <div className="owl-view-enter mx-auto max-w-4xl space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <div className="inline-flex rounded-lg border border-hairline bg-panel p-0.5 text-xs">
                 <button
@@ -825,11 +826,10 @@ export const MemoryWorkbench: React.FC = () => {
                 />
               )}
 
-              <Input
-                type="date"
+              <DatePicker
                 value={dailyDate}
-                onChange={(e) => setDailyDate(e.target.value)}
-                className="w-44 h-9 font-mono text-xs"
+                onChange={setDailyDate}
+                className="w-44 h-9"
               />
             </div>
 

@@ -51,6 +51,21 @@ const KNOWN_FILE_EXTS = new Set([
   'txt',
   'mod',
   'sum',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'ico',
+  'avif',
+  'mp4',
+  'm4v',
+  'mov',
+  'webm',
+  'ogv',
+  'mkv',
+  'avi',
 ]);
 
 const EXACT_FILENAMES = new Set(['makefile', 'gnumakefile', 'dockerfile', 'go.mod', 'go.sum']);
@@ -147,7 +162,7 @@ const InlineFileChip: React.FC<InlineFileChipProps> = React.memo(({ fileRef, lab
         });
       }}
       title={fileRef.path}
-      className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-transparent bg-sky-500/[0.08] px-1.5 py-0.5 align-baseline font-mono text-[0.86em] leading-snug text-sky-700 hover:border-sky-500/35 hover:bg-sky-500/[0.15] dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:border-sky-400/35 dark:hover:bg-sky-400/[0.18] transition-colors cursor-pointer"
+      className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-blue-600/30 bg-blue-600/[0.15] px-1.5 py-0.5 align-baseline font-mono text-[0.86em] font-medium leading-snug text-blue-900 hover:border-blue-700/50 hover:bg-blue-600/[0.24] dark:border-sky-400/35 dark:bg-sky-500/[0.24] dark:text-sky-100 dark:hover:border-sky-300/55 dark:hover:bg-sky-500/[0.34] transition-colors cursor-pointer"
     >
       <FileTypeIcon filename={fileRef.path} className="h-3.5 w-3.5" />
       <span className="truncate">{label}</span>
@@ -554,7 +569,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     }
 
     return (
-      <div className="owl-prose space-y-3 text-[0.98rem] leading-[1.72] text-ink break-words cursor-text">
+      <div className="owl-prose space-y-2.5 text-[0.96rem] leading-[1.68] text-ink break-words cursor-text">
         {rendered}
         {streaming && <span className="owl-stream-cursor" />}
       </div>

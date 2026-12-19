@@ -473,6 +473,8 @@ export interface FilePreviewResult {
   name: string;
   ext: string;
   language: string;
+  media_kind?: 'text' | 'image' | 'video' | 'binary' | string;
+  mime_type?: string;
   content: string;
   total_lines: number;
   size_bytes: number;
@@ -1170,4 +1172,49 @@ export interface UsageSummary {
   by_provider: ProviderUsageStat[];
   daily: DailyUsagePoint[];
   by_workspace: WorkspaceUsageStat[];
+}
+
+export interface WorkspaceTreeEntry {
+  path: string;
+  relative_path: string;
+  name: string;
+  is_dir: boolean;
+  size_bytes?: number;
+  readonly?: boolean;
+}
+
+export interface TerminalCompletionResult {
+  prefix: string;
+  completed: string;
+  candidates: string[];
+}
+
+export interface TraySessionItem {
+  id: string;
+  title: string;
+  status: string;
+  workspace_name?: string;
+  updated_at: number;
+}
+
+export interface TraySnapshot {
+  app_name: string;
+  today_tokens: number;
+  today_prompt_tokens: number;
+  today_output_tokens: number;
+  total_tokens: number;
+  today_requests: number;
+  cache_hit_rate: number;
+  avg_tokens_per_sec: number;
+  total_sessions: number;
+  running_sessions: number;
+  pending_approvals: number;
+  enabled_schedules: number;
+  running_jobs: number;
+  connected_mcp_count: number;
+  total_mcp_count: number;
+  enabled_skills_count: number;
+  workspace_count: number;
+  daily_trend?: DailyUsagePoint[];
+  recent_sessions?: TraySessionItem[];
 }

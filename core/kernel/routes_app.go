@@ -133,5 +133,23 @@ func registerAppRoutes(v1 *gin.RouterGroup, svc *Services) {
 			svc.App.ToggleWindowMaximize()
 			c.JSON(http.StatusOK, gin.H{"ok": true})
 		})
+
+		sys.POST("/tray-action", func(c *gin.Context) {
+			var body struct {
+				Action string `json:"action"`
+				Target string `json:"target,omitempty"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			svc.App.DispatchTrayAction(body.Action, body.Target)
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		sys.POST("/open-devtools", func(c *gin.Context) {
+			opened := svc.App.OpenDevTools()
+			c.JSON(http.StatusOK, gin.H{"ok": true, "opened": opened})
+		})
 	}
 }

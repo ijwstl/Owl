@@ -15,7 +15,7 @@ export const ContextMenuContent = React.forwardRef<
     <ContextMenuPrimitive.Content
       ref={ref}
       className={cn(
-        'z-50 min-w-[11rem] overflow-hidden rounded-lg border border-hairline-strong bg-panel p-1 text-ink shadow-xl',
+        'z-50 min-w-[11rem] overflow-hidden rounded-lg border border-hairline-strong bg-panel p-1 text-ink shadow-xl owl-popover-anim',
         className
       )}
       {...props}

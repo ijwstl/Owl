@@ -178,7 +178,7 @@ export const App: React.FC = () => {
 
       {/* Offline recovery banner (shown gracefully in standalone Vite dev mode if Go backend isn't running) */}
       {!backendOnline && offlineError && (
-        <div className="flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">
+        <div className="flex items-center justify-between gap-3 border-b border-amber-500/35 bg-amber-500/12 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
           <div className="flex items-center gap-2">
             <WifiOff className="h-3.5 w-3.5 shrink-0" />
             <span>{offlineError}</span>
@@ -186,7 +186,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={() => void bootstrap()}
-            className="inline-flex items-center gap-1 rounded border border-amber-400/30 px-2.5 py-0.5 text-xs hover:bg-amber-500/20"
+            className="inline-flex items-center gap-1 rounded border border-amber-600/35 px-2.5 py-0.5 text-xs hover:bg-amber-500/20 dark:border-amber-400/30"
           >
             <RefreshCw className="h-3 w-3" />
             {t('common.retryConnection')}
@@ -198,12 +198,12 @@ export const App: React.FC = () => {
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <AppRail />
 
-        {/* Primary viewport with Keep-Alive mounting for instant switching */}
+        {/* Primary viewport with Keep-Alive mounting & unified entrance motion */}
         <div className="relative flex flex-1 min-w-0 overflow-hidden">
           {/* 1. Workbench: Resizable SessionSidebar + ChatWorkspace + Resizable DetailsPanel */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'workbench' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'workbench' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <SessionSidebar width={sidebarWidth} />
@@ -228,7 +228,7 @@ export const App: React.FC = () => {
           {/* 2. Memory Workbench */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'memory' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'memory' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <MemoryWorkbench />
@@ -237,7 +237,7 @@ export const App: React.FC = () => {
           {/* 3. Unified Skills, MCP & Tools Hub */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'skills' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'skills' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <SkillsAndToolsView />
@@ -246,7 +246,7 @@ export const App: React.FC = () => {
           {/* 4. Scheduled Tasks (Manual & Agent-Managed) */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'schedules' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'schedules' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <SchedulesView />
@@ -255,7 +255,7 @@ export const App: React.FC = () => {
           {/* 5. Built-in Model & Token Usage Analytics */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'analytics' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'analytics' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <AnalyticsView />
@@ -264,27 +264,27 @@ export const App: React.FC = () => {
           {/* 6. Plugins & UI Slot Registry */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'plugins' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'plugins' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <PluginsView />
           </div>
 
-          {/* 4. Settings & Diagnostics Center */}
+          {/* 7. Settings & Diagnostics Center */}
           <div
             className={`flex flex-1 min-w-0 overflow-hidden ${
-              activeAppView === 'settings' && !activePluginAppId ? '' : 'hidden'
+              activeAppView === 'settings' && !activePluginAppId ? 'owl-view-enter' : 'hidden'
             }`}
           >
             <SettingsView />
           </div>
 
-          {/* 5. Keep-Alive L3 Sandboxed iframe micro-apps mounted into sidebar.apps */}
+          {/* 8. Keep-Alive L3 Sandboxed iframe micro-apps mounted into sidebar.apps */}
           {sidebarPluginApps.map((reg) => (
             <div
               key={reg.id}
               className={`flex flex-1 min-w-0 overflow-hidden ${
-                activePluginAppId === reg.id ? '' : 'hidden'
+                activePluginAppId === reg.id ? 'owl-view-enter' : 'hidden'
               }`}
             >
               <SandboxedIframeView reg={reg} visible={activePluginAppId === reg.id} />

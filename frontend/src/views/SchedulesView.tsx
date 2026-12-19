@@ -33,6 +33,7 @@ import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
 import { Switch } from '../components/ui/switch';
 import { SimpleSelect } from '../components/ui/select';
+import { DateTimePicker } from '../components/ui/date-picker';
 import {
   Dialog,
   DialogContent,
@@ -666,12 +667,9 @@ export const SchedulesView: React.FC = () => {
                   <label className="text-xs font-medium text-ink-secondary">
                     {t('schedules.fieldRunAt')}
                   </label>
-                  <Input
-                    type="datetime-local"
-                    required
+                  <DateTimePicker
                     value={draftRunAtLocal}
-                    onChange={(e) => setDraftRunAtLocal(e.target.value)}
-                    className="font-mono"
+                    onChange={setDraftRunAtLocal}
                   />
                 </div>
               )}

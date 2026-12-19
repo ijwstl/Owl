@@ -388,6 +388,114 @@ func (m *Manager) Interrupt(id string) error {
 	return sess.proc.Interrupt()
 }
 
+// CompletionResult returns path/file completion candidates for non-PTY fallback shells (e.g. Windows pipes).
+type CompletionResult struct {
+	Prefix     string   `json:"prefix"`
+	Completed  string   `json:"completed"`
+	Candidates []string `json:"candidates"`
+}
+
+// Complete resolves filename/directory completions relative to a terminal's working directory
+// for the last whitespace-delimited token in line.
+func (m *Manager) Complete(id, line string) (*CompletionResult, error) {
+	m.mu.RLock()
+	sess, ok := m.sessions[strings.TrimSpace(id)]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: terminal %s", sdk.ErrNotFound, id)
+	}
+
+	sess.mu.Lock()
+	cwd := sess.cwd
+	sess.mu.Unlock()
+
+	// Extract the trailing token to complete.
+	tokenStart := strings.LastIndexAny(line, " \t") + 1
+	token := line[tokenStart:]
+	dirPart := ""
+	basePrefix := token
+	sepIdx := strings.LastIndexAny(token, `/\`)
+	if sepIdx >= 0 {
+		dirPart = token[:sepIdx+1]
+		basePrefix = token[sepIdx+1:]
+	}
+
+	searchDir := cwd
+	if dirPart != "" {
+		expanded := dirPart
+		if strings.HasPrefix(expanded, "~/") {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				expanded = filepath.Join(home, expanded[2:])
+			}
+		}
+		if filepath.IsAbs(expanded) {
+			searchDir = expanded
+		} else {
+			searchDir = filepath.Join(cwd, expanded)
+		}
+	}
+
+	entries, err := os.ReadDir(searchDir)
+	if err != nil {
+		return &CompletionResult{Prefix: token, Completed: token, Candidates: []string{}}, nil
+	}
+
+	lowerPrefix := strings.ToLower(basePrefix)
+	matches := make([]string, 0, 16)
+	for _, de := range entries {
+		name := de.Name()
+		if basePrefix == "" && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(name), lowerPrefix) {
+			continue
+		}
+		cand := dirPart + name
+		if de.IsDir() {
+			if runtime.GOOS == "windows" && strings.Contains(dirPart, `\`) {
+				cand += `\`
+			} else {
+				cand += "/"
+			}
+		}
+		matches = append(matches, cand)
+	}
+	sort.Strings(matches)
+	if len(matches) > 64 {
+		matches = matches[:64]
+	}
+
+	completed := token
+	if len(matches) == 1 {
+		completed = matches[0]
+	} else if len(matches) > 1 {
+		completed = longestCommonPrefix(matches)
+	}
+	return &CompletionResult{
+		Prefix:     token,
+		Completed:  completed,
+		Candidates: matches,
+	}, nil
+}
+
+func longestCommonPrefix(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	prefix := items[0]
+	for _, s := range items[1:] {
+		i := 0
+		for i < len(prefix) && i < len(s) && prefix[i] == s[i] {
+			i++
+		}
+		prefix = prefix[:i]
+		if prefix == "" {
+			return ""
+		}
+	}
+	return prefix
+}
+
 // Clear empties the retained output ring buffer for a terminal tab.
 func (m *Manager) Clear(id string) error {
 	m.mu.RLock()

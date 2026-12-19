@@ -358,18 +358,94 @@ func (m *Manager) SetPathReadonly(ctx context.Context, workspaceID, pathID strin
 	return nil
 }
 
-// Delete deletes a Workspace and cascades removal of its attached paths.
+// Delete deletes a Workspace and atomically removes its sessions, workspace-scoped
+// memory/skills/tools/schedules, and mounted path records to preserve database consistency.
 func (m *Manager) Delete(ctx context.Context, id string) error {
-	res, err := m.db.Writer().ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: workspace %s", sdk.ErrNotFound, id)
+	}
+
+	tx, err := m.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("workspace: begin delete tx for %s: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM workspaces WHERE id = ?`, id).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: workspace %s", sdk.ErrNotFound, id)
+		}
+		return fmt.Errorf("workspace: lookup workspace %s: %w", id, err)
+	}
+
+	// Collect all sessions belonging to this workspace (including any subagents referencing them)
+	// so non-FK references like scheduled_tasks.session_id can also be cleaned up atomically.
+	sessRows, err := tx.QueryContext(ctx, `SELECT id FROM sessions WHERE workspace_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("workspace: list sessions for delete %s: %w", id, err)
+	}
+	var sessionIDs []string
+	for sessRows.Next() {
+		var sid string
+		if scanErr := sessRows.Scan(&sid); scanErr != nil {
+			_ = sessRows.Close()
+			return fmt.Errorf("workspace: scan session id for delete %s: %w", id, scanErr)
+		}
+		sessionIDs = append(sessionIDs, sid)
+	}
+	if err := sessRows.Err(); err != nil {
+		_ = sessRows.Close()
+		return fmt.Errorf("workspace: iterate sessions for delete %s: %w", id, err)
+	}
+	_ = sessRows.Close()
+
+	// Remove workspace-scoped scheduled tasks (ON DELETE CASCADE removes scheduled_task_runs)
+	// and detach any global scheduled task pointing at a deleted session.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM scheduled_tasks WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete scheduled_tasks for %s: %w", id, err)
+	}
+	for _, sid := range sessionIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE scheduled_tasks SET session_id = '' WHERE session_id = ?`, sid); err != nil {
+			return fmt.Errorf("workspace: detach scheduled_tasks session %s: %w", sid, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE scheduled_tasks SET last_session_id = '' WHERE last_session_id = ?`, sid); err != nil {
+			return fmt.Errorf("workspace: detach scheduled_tasks last_session %s: %w", sid, err)
+		}
+	}
+
+	// Delete all sessions owned by this workspace. With PRAGMA foreign_keys = ON, SQLite
+	// automatically cascades child subagent sessions, session_events, channel_bindings,
+	// approvals, session_l2_grants, and background_jobs.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete sessions for %s: %w", id, err)
+	}
+
+	// Delete non-FK workspace-scoped records (memory_chunks trigger automatically cleans memory_chunks_fts).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_chunks WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete memory_chunks for %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_candidates WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete memory_candidates for %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM skill_states WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete skill_states for %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tool_states WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete tool_states for %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM skill_provenance WHERE workspace_id = ?`, id); err != nil {
+		return fmt.Errorf("workspace: delete skill_provenance for %s: %w", id, err)
+	}
+
+	// Delete the workspace row itself (ON DELETE CASCADE removes workspace_paths and mcp_servers).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("workspace: delete workspace %s: %w", id, err)
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("workspace: delete rows affected: %w", err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("%w: workspace %s", sdk.ErrNotFound, id)
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("workspace: commit delete tx for %s: %w", id, err)
 	}
 	return nil
 }

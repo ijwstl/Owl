@@ -10,9 +10,8 @@ import {
   Settings,
   Sun,
   Moon,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
+import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { useSlotEntries } from '../slots/registry';
 import type { AppView } from '../types/owl';
@@ -29,6 +28,8 @@ const DEFAULT_NAV_ORDER: PrimaryNavId[] = [
 
 const NAV_ORDER_STORAGE_KEY = 'owl.appRailOrder.v2';
 const LONG_PRESS_MS = 220;
+const DEVTOOLS_CLICK_THRESHOLD = 5;
+const DEVTOOLS_CLICK_WINDOW_MS = 1600;
 
 function readPersistedNavOrder(): PrimaryNavId[] {
   try {
@@ -64,8 +65,7 @@ export const AppRail: React.FC = () => {
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const theme = useOwlStore((s) => s.theme);
   const toggleTheme = useOwlStore((s) => s.toggleTheme);
-  const sseConnected = useOwlStore((s) => s.sseConnected);
-  const backendOnline = useOwlStore((s) => s.backendOnline);
+  const pushToast = useOwlStore((s) => s.pushToast);
 
   const [navOrder, setNavOrder] = useState<PrimaryNavId[]>(() => readPersistedNavOrder());
   const [draggingId, setDraggingId] = useState<PrimaryNavId | null>(null);
@@ -75,6 +75,7 @@ export const AppRail: React.FC = () => {
   const pressOriginRef = useRef<{ x: number; y: number; id: PrimaryNavId } | null>(null);
   const suppressNextClickRef = useRef(false);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const logoClickTimesRef = useRef<number[]>([]);
 
   const sidebarSlots = useSlotEntries('sidebar.apps').filter(
     (entry) => entry.tier === 'iframe' && entry.iframe
@@ -228,18 +229,39 @@ export const AppRail: React.FC = () => {
     cancelLongPress();
   };
 
+  const handleLogoClick = () => {
+    setActiveAppView('workbench');
+    const now = Date.now();
+    const recent = logoClickTimesRef.current.filter((ts) => now - ts <= DEVTOOLS_CLICK_WINDOW_MS);
+    recent.push(now);
+    logoClickTimesRef.current = recent;
+    if (recent.length >= DEVTOOLS_CLICK_THRESHOLD) {
+      logoClickTimesRef.current = [];
+      void owlApi
+        .openDevTools()
+        .then((res) => {
+          if (res.opened) {
+            pushToast({ level: 'info', title: t('nav.devToolsOpened') });
+          } else {
+            pushToast({ level: 'info', title: t('nav.devToolsUnavailable') });
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
   const analyticsActive = activeAppView === 'analytics' && !activePluginAppId;
   const settingsActive = activeAppView === 'settings' && !activePluginAppId;
 
   return (
     <aside className="flex h-full w-14 shrink-0 flex-col items-center justify-between border-r border-hairline bg-rail py-3 select-none">
       <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
-        {/* Owl Brand Icon */}
+        {/* Owl Brand Icon (rapid 5x click opens WebView DevTools) */}
         <button
           type="button"
-          onClick={() => setActiveAppView('workbench')}
+          onClick={handleLogoClick}
           title={`${appInfo?.app_name ?? 'Owl'} ${appInfo?.app_version ?? ''}`}
-          className="mb-2 flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl shadow-sm ring-1 ring-black/10 dark:ring-white/15 hover:opacity-90 transition-opacity"
+          className="mb-2 flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl shadow-sm ring-1 ring-black/10 dark:ring-white/15 hover:opacity-90 active:scale-95 transition-all"
         >
           <img
             src="/owl-icon.png"
@@ -272,18 +294,18 @@ export const AppRail: React.FC = () => {
               }}
               title={`${item.label} (${t('nav.longPressReorderHint')})`}
               aria-label={item.label}
-              className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-all ${
+              className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-all duration-150 active:scale-95 ${
                 isDragging
                   ? 'scale-105 bg-active text-ink ring-2 ring-ink/50 shadow-lg cursor-grabbing z-10'
                   : isDropTarget
                   ? 'bg-hover text-ink ring-1 ring-hairline-strong'
                   : active
-                  ? 'bg-active text-ink'
+                  ? 'bg-active text-ink shadow-xs'
                   : 'text-ink-muted hover:text-ink hover:bg-hover'
               }`}
             >
               {active && !isDragging && (
-                <span className="absolute -left-1.5 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-ink" />
+                <span className="owl-nav-indicator absolute -left-1.5 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-ink" />
               )}
               {item.icon}
               {item.badge !== undefined && (
@@ -324,34 +346,15 @@ export const AppRail: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom utilities: connection status, Dark/Light mode toggle, Analytics (between Dark mode & Settings), and Settings */}
+      {/* Bottom utilities: Dark/Light mode toggle, Analytics (between Dark mode & Settings), and Settings */}
       <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
-        <div
-          title={
-            !backendOnline
-              ? t('common.offline')
-              : sseConnected
-              ? t('common.online')
-              : t('common.reconnecting')
-          }
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted"
-        >
-          {backendOnline && sseConnected ? (
-            <Wifi className="h-3.5 w-3.5 text-emerald-500" />
-          ) : backendOnline ? (
-            <Wifi className="h-3.5 w-3.5 text-amber-400 animate-pulse" />
-          ) : (
-            <WifiOff className="h-3.5 w-3.5 text-rose-400" />
-          )}
-        </div>
-
         {/* Theme toggle (Dark / Light mode) */}
         <button
           type="button"
           onClick={toggleTheme}
           title={theme === 'dark' ? t('nav.switchToLight') : t('nav.switchToDark')}
           aria-label={theme === 'dark' ? t('nav.switchToLight') : t('nav.switchToDark')}
-          className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors"
+          className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-all duration-150 active:scale-95"
         >
           {theme === 'dark' ? (
             <Sun className="h-[18px] w-[18px]" />
@@ -366,14 +369,14 @@ export const AppRail: React.FC = () => {
           onClick={() => setActiveAppView('analytics')}
           title={t('nav.analytics')}
           aria-label={t('nav.analytics')}
-          className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
+          className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-all duration-150 active:scale-95 ${
             analyticsActive
               ? 'bg-active text-ink'
               : 'text-ink-muted hover:text-ink hover:bg-hover'
           }`}
         >
           {analyticsActive && (
-            <span className="absolute -left-1.5 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-ink" />
+            <span className="owl-nav-indicator absolute -left-1.5 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-ink" />
           )}
           <BarChart3 className="h-[19px] w-[19px]" />
         </button>
@@ -384,14 +387,14 @@ export const AppRail: React.FC = () => {
           onClick={() => setActiveAppView('settings')}
           title={t('nav.settings')}
           aria-label={t('nav.settings')}
-          className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
+          className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition-all duration-150 active:scale-95 ${
             settingsActive
               ? 'bg-active text-ink'
               : 'text-ink-muted hover:text-ink hover:bg-hover'
           }`}
         >
           {settingsActive && (
-            <span className="absolute -left-1.5 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-ink" />
+            <span className="owl-nav-indicator absolute -left-1.5 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full bg-ink" />
           )}
           <Settings className="h-[19px] w-[19px]" />
         </button>

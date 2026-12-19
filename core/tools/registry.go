@@ -82,6 +82,25 @@ func (r *Registry) AttachDB(ctx context.Context, db *storage.DB) error {
 	return nil
 }
 
+// ClearWorkspaceOverrides removes in-memory disable overrides for a deleted workspace.
+func (r *Registry) ClearWorkspaceOverrides(workspaceID string) {
+	if r == nil {
+		return
+	}
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return
+	}
+	prefix := "workspace|" + workspaceID + "|"
+	r.mu.Lock()
+	for k := range r.disabled {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.disabled, k)
+		}
+	}
+	r.mu.Unlock()
+}
+
 func toolStateKey(scope, workspaceID, name string) string {
 	scope = strings.TrimSpace(scope)
 	if scope != "workspace" {

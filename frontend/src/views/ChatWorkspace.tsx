@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowDown,
@@ -34,6 +34,7 @@ import {
   X,
   Upload,
   Minimize2,
+  Loader2,
 } from 'lucide-react';
 import { owlApi, saveTextFile } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -246,6 +247,76 @@ const LiveStreamingReply: React.FC<{
 
 LiveStreamingReply.displayName = 'LiveStreamingReply';
 
+const USER_MSG_COLLAPSE_MAX_PX = 154;
+
+interface CollapsibleUserMessageTextProps {
+  text: string;
+  highlightQuery: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onOverflowChange: (overflowing: boolean) => void;
+  expandLabel: string;
+}
+
+const CollapsibleUserMessageText: React.FC<CollapsibleUserMessageTextProps> = React.memo(
+  ({ text, highlightQuery, expanded, onToggleExpand, onOverflowChange, expandLabel }) => {
+    const contentRef = useRef<HTMLDivElement>(null);
+    const [overflowing, setOverflowing] = useState(false);
+
+    useLayoutEffect(() => {
+      const el = contentRef.current;
+      if (!el) return;
+      const measure = () => {
+        const next = el.scrollHeight > USER_MSG_COLLAPSE_MAX_PX + 12;
+        setOverflowing((prev) => {
+          if (prev !== next) onOverflowChange(next);
+          return next;
+        });
+      };
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [text, onOverflowChange]);
+
+    // Auto-reveal when active search query matches inside this message
+    const matchesSearch = Boolean(
+      highlightQuery && text.toLowerCase().includes(highlightQuery.toLowerCase())
+    );
+    const isCollapsed = overflowing && !expanded && !matchesSearch;
+
+    return (
+      <div className="relative">
+        <div
+          ref={contentRef}
+          style={isCollapsed ? { maxHeight: `${USER_MSG_COLLAPSE_MAX_PX}px` } : undefined}
+          className={`whitespace-pre-wrap break-words transition-[max-height] duration-200 ${
+            isCollapsed ? 'overflow-hidden' : ''
+          }`}
+        >
+          {highlightQuery ? highlightPlainText(text, highlightQuery) : text}
+        </div>
+        {isCollapsed && (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-label={expandLabel}
+            title={expandLabel}
+            className="group/fade absolute inset-x-0 bottom-0 flex h-14 items-end justify-center bg-gradient-to-t from-elevated via-elevated/85 to-transparent pb-0.5 cursor-pointer select-none focus:outline-none"
+          >
+            <span className="inline-flex items-center gap-1 rounded-full border border-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted opacity-0 group-hover:opacity-100 group-hover/fade:opacity-100 group-hover/fade:border-hairline group-hover/fade:bg-panel/90 group-hover/fade:text-ink transition-all duration-150">
+              <ChevronDown className="h-3 w-3" />
+              <span>{expandLabel}</span>
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  }
+);
+CollapsibleUserMessageText.displayName = 'CollapsibleUserMessageText';
+
 export const ChatWorkspace: React.FC = () => {
   const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
@@ -263,6 +334,7 @@ export const ChatWorkspace: React.FC = () => {
   const pendingSearchJump = useOwlStore((s) => s.pendingSearchJump);
   const commandNoticesBySession = useOwlStore((s) => s.commandNoticesBySession);
   const pendingDroppedFiles = useOwlStore((s) => s.pendingDroppedFiles);
+  const compactingBySession = useOwlStore((s) => s.compactingBySession);
 
   const createSession = useOwlStore((s) => s.createSession);
   const renameSession = useOwlStore((s) => s.renameSession);
@@ -302,6 +374,8 @@ export const ChatWorkspace: React.FC = () => {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
   const [expandedProcessIds, setExpandedProcessIds] = useState<Record<string, boolean>>({});
+  const [expandedUserMsgIds, setExpandedUserMsgIds] = useState<Record<string, boolean>>({});
+  const [overflowUserMsgIds, setOverflowUserMsgIds] = useState<Record<string, boolean>>({});
   const [recallPopoverEventId, setRecallPopoverEventId] = useState<string | null>(null);
   const [recallingEventId, setRecallingEventId] = useState<string | null>(null);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
@@ -735,6 +809,8 @@ export const ChatWorkspace: React.FC = () => {
     setSelectedSkills([]);
     setMenuDismissedAtKey(null);
     setExpandedProcessIds({});
+    setExpandedUserMsgIds({});
+    setOverflowUserMsgIds({});
     setRecallPopoverEventId(null);
   }, [activeSessionId]);
 
@@ -792,9 +868,13 @@ export const ChatWorkspace: React.FC = () => {
     );
   };
 
-  // Consume native OS drag-and-drop file paths pushed by Wails desktop window.
+  // Consume native OS drag-and-drop file paths pushed by Wails desktop window (or attached from File Tree).
   useEffect(() => {
-    if (activeAppView !== 'workbench' || !activeSessionId || pendingDroppedFiles.length === 0) {
+    if (activeAppView !== 'workbench' || pendingDroppedFiles.length === 0) {
+      return;
+    }
+    if (!activeSessionId) {
+      void createSession({ mode: 'chat' });
       return;
     }
     const items = consumePendingDroppedFiles();
@@ -808,7 +888,14 @@ export const ChatWorkspace: React.FC = () => {
         isImage: it.is_image,
       }))
     );
-  }, [activeAppView, activeSessionId, pendingDroppedFiles, consumePendingDroppedFiles, appendAttachmentItems]);
+  }, [
+    activeAppView,
+    activeSessionId,
+    pendingDroppedFiles,
+    createSession,
+    consumePendingDroppedFiles,
+    appendAttachmentItems,
+  ]);
 
   const readFileAsBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -898,21 +985,28 @@ export const ChatWorkspace: React.FC = () => {
     }
   };
 
+  const hasDragFiles = (dt: DataTransfer | null | undefined): boolean => {
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    const types = Array.from(dt.types ?? []);
+    return types.includes('Files') || types.includes('public.file-url');
+  };
+
   const handleDragEnter = (e: React.DragEvent<HTMLElement>) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!hasDragFiles(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current += 1;
     setIsDragOver(true);
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!hasDragFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
   };
 
   const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!hasDragFiles(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) {
@@ -921,13 +1015,31 @@ export const ChatWorkspace: React.FC = () => {
   };
 
   const handleDrop = (e: React.DragEvent<HTMLElement>) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!hasDragFiles(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragOver(false);
-    const dropped = Array.from(e.dataTransfer.files || []);
+    const dropped: File[] = [];
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      dropped.push(...Array.from(e.dataTransfer.files));
+    } else if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      for (const item of Array.from(e.dataTransfer.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) dropped.push(f);
+        }
+      }
+    }
     if (dropped.length > 0) {
-      void uploadAndAttachFiles(dropped);
+      if (!activeSessionId) {
+        void createSession({ mode: 'chat' }).then((sess) => {
+          if (sess) {
+            void uploadAndAttachFiles(dropped);
+          }
+        });
+      } else {
+        void uploadAndAttachFiles(dropped);
+      }
     }
   };
 
@@ -1042,11 +1154,15 @@ export const ChatWorkspace: React.FC = () => {
     }
   };
 
+  const isCompacting = Boolean(activeSessionId && compactingBySession[activeSessionId]);
+  const isSubmitBusy = sending || isCompacting;
+
   const handleSend = async () => {
     if (
       !activeSessionId ||
       (!input.trim() && attachedPaths.length === 0 && selectedSkills.length === 0) ||
-      sending
+      sending ||
+      isCompacting
     ) {
       return;
     }
@@ -1103,6 +1219,10 @@ export const ChatWorkspace: React.FC = () => {
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isCompacting) {
+      if (e.key === 'Enter') e.preventDefault();
+      return;
+    }
     if (isIMEComposing(e)) {
       return;
     }
@@ -1157,10 +1277,27 @@ export const ChatWorkspace: React.FC = () => {
     setShowBindModal(false);
   };
 
-  // Empty State (no active conversation)
+  // Empty State (no active conversation — still supports OS drag-and-drop!)
   if (!activeSession) {
     return (
-      <main className="flex flex-1 flex-col items-center justify-center bg-canvas px-6 text-center select-none">
+      <main
+        data-file-drop-target="true"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className="relative flex flex-1 flex-col items-center justify-center bg-canvas px-6 text-center select-none"
+      >
+        <div
+          data-drag-active={isDragOver ? 'true' : 'false'}
+          className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-600/65 bg-canvas/90 backdrop-blur-sm select-none"
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-600/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+            <Upload className="h-6 w-6" />
+          </div>
+          <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
+          <p className="text-xs text-ink-muted">{t('chat.dropFilesHint')}</p>
+        </div>
         <div className="max-w-md space-y-5">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline-strong bg-elevated text-ink">
             <MessageSquare className="h-6 w-6" />
@@ -1203,9 +1340,9 @@ export const ChatWorkspace: React.FC = () => {
   const ctxPct = Math.round(ctxRatio * 100);
   const ctxColor =
     ctxRatio >= 0.9
-      ? 'text-rose-400'
+      ? 'text-rose-600 dark:text-rose-400'
       : ctxRatio >= (config?.runtime?.context_compact_ratio ?? 0.75)
-      ? 'text-amber-400'
+      ? 'text-amber-700 dark:text-amber-400'
       : 'text-ink-muted';
 
   return (
@@ -1217,16 +1354,17 @@ export const ChatWorkspace: React.FC = () => {
       onDrop={handleDrop}
       className="relative flex flex-1 min-w-0 flex-col bg-canvas"
     >
-      {/* Drag-and-Drop Overlay */}
-      {isDragOver && (
-        <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-500/65 bg-canvas/88 backdrop-blur-sm select-none">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/12 text-emerald-500">
-            <Upload className="h-6 w-6" />
-          </div>
-          <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
-          <p className="text-xs text-ink-muted">{t('chat.dropFilesHint')}</p>
+      {/* Unified Drag-and-Drop Overlay (activated by both Wails native .file-drop-target-active and HTML5 dragover) */}
+      <div
+        data-drag-active={isDragOver ? 'true' : 'false'}
+        className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-600/65 bg-canvas/90 backdrop-blur-sm select-none"
+      >
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-600/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+          <Upload className="h-6 w-6" />
         </div>
-      )}
+        <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
+        <p className="text-xs text-ink-muted">{t('chat.dropFilesHint')}</p>
+      </div>
       {/* Minimal Breadcrumb Header (Antigravity / Codex style) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 select-none">
         <div className="flex items-center gap-2 min-w-0 text-sm">
@@ -1476,9 +1614,9 @@ export const ChatWorkspace: React.FC = () => {
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto px-5 pr-10 py-7"
+          className="flex-1 overflow-y-auto px-5 pr-10 py-4"
         >
-          <div className="mx-auto max-w-[820px] space-y-5 owl-chat-column">
+          <div className="mx-auto max-w-[820px] space-y-3.5 owl-chat-column">
             {timelineItems.length === 0 && !streamRunId && sessionPendingApprovals.length === 0 && (
               <div className="py-20 text-center space-y-2.5 select-none">
                 <p className="text-base font-medium text-ink">
@@ -1664,69 +1802,17 @@ export const ChatWorkspace: React.FC = () => {
                     parsedMsg.skills.length > 0 || parsedMsg.attachments.length > 0;
                   const popoverOpen = recallPopoverEventId === ev.id;
                   const isRecalling = recallingEventId === ev.id;
+                  const isExpandedMsg = Boolean(expandedUserMsgIds[ev.id]);
+                  const isOverflowMsg = Boolean(overflowUserMsgIds[ev.id]);
                   return (
                     <div
                       key={ev.id}
                       data-event-id={ev.id}
                       data-user-event-id={ev.id}
-                      className="group flex items-center justify-end gap-1.5"
+                      className="group flex flex-col items-end gap-1"
                     >
-                      <Popover
-                        open={popoverOpen}
-                        onOpenChange={(open) => setRecallPopoverEventId(open ? ev.id : null)}
-                      >
-                        <PopoverTrigger asChild>
-                          <button
-                            type="button"
-                            title={t('chat.recallBtn')}
-                            aria-label={t('chat.recallBtn')}
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-all select-none ${
-                              popoverOpen
-                                ? 'opacity-100 border-hairline-strong bg-hover text-ink'
-                                : 'opacity-0 group-hover:opacity-100 focus:opacity-100 border-transparent text-ink-muted hover:border-hairline hover:bg-hover hover:text-ink'
-                            }`}
-                          >
-                            <Undo2 className="h-3.5 w-3.5" />
-                          </button>
-                        </PopoverTrigger>
-                        <PopoverContent
-                          align="end"
-                          side="top"
-                          className="w-64 p-3 space-y-2.5 select-none"
-                        >
-                          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                            <Undo2 className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                            <span>{t('chat.recallConfirmTitle')}</span>
-                          </div>
-                          <p className="text-[11px] leading-relaxed text-ink-secondary">
-                            {t('chat.recallConfirmDesc')}
-                          </p>
-                          <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setRecallPopoverEventId(null)}
-                              className="h-7 px-2.5 text-xs"
-                            >
-                              {t('common.cancel')}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="destructive"
-                              size="sm"
-                              disabled={isRecalling}
-                              onClick={() => void handleConfirmRecall(ev.id)}
-                              className="h-7 px-2.5 text-xs"
-                            >
-                              {isRecalling ? t('common.loading') : t('chat.recallConfirmAction')}
-                            </Button>
-                          </div>
-                        </PopoverContent>
-                      </Popover>
-
                       <div
-                        className={`max-w-[85%] rounded-2xl border border-hairline bg-elevated px-4 py-3 text-[0.98rem] leading-relaxed text-ink select-text cursor-text space-y-2 ${
+                        className={`max-w-[85%] rounded-2xl border border-hairline bg-elevated px-3.5 py-2.5 text-[0.96rem] leading-relaxed text-ink select-text cursor-text space-y-1.5 ${
                           isHighlightedCard ? 'ring-1 ring-amber-400/80' : ''
                         }`}
                       >
@@ -1826,12 +1912,115 @@ export const ChatWorkspace: React.FC = () => {
                           );
                         })()}
                         {parsedMsg.text && (
-                          <div className="whitespace-pre-wrap">
-                            {effectiveSearchQuery
-                              ? highlightPlainText(parsedMsg.text, effectiveSearchQuery)
-                              : parsedMsg.text}
-                          </div>
+                          <CollapsibleUserMessageText
+                            text={parsedMsg.text}
+                            highlightQuery={effectiveSearchQuery}
+                            expanded={isExpandedMsg}
+                            onToggleExpand={() =>
+                              setExpandedUserMsgIds((prev) => ({
+                                ...prev,
+                                [ev.id]: !prev[ev.id],
+                              }))
+                            }
+                            onOverflowChange={(overflowing) =>
+                              setOverflowUserMsgIds((prev) =>
+                                prev[ev.id] === overflowing
+                                  ? prev
+                                  : { ...prev, [ev.id]: overflowing }
+                              )
+                            }
+                            expandLabel={t('chat.expandMessage')}
+                          />
                         )}
+                      </div>
+
+                      {/* Bottom-right action strip beneath the user bubble: Collapse/Expand (when long) + Recall */}
+                      <div
+                        className={`flex items-center justify-end gap-1 px-1 select-none transition-opacity duration-150 ${
+                          popoverOpen || (isOverflowMsg && isExpandedMsg)
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                        }`}
+                      >
+                        {isOverflowMsg && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedUserMsgIds((prev) => ({
+                                ...prev,
+                                [ev.id]: !prev[ev.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                          >
+                            {isExpandedMsg ? (
+                              <>
+                                <ChevronUp className="h-3 w-3" />
+                                <span>{t('chat.collapseMessage')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="h-3 w-3" />
+                                <span>{t('chat.expandMessage')}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        <Popover
+                          open={popoverOpen}
+                          onOpenChange={(open) => setRecallPopoverEventId(open ? ev.id : null)}
+                        >
+                          <PopoverTrigger asChild>
+                            <button
+                              type="button"
+                              title={t('chat.recallBtn')}
+                              aria-label={t('chat.recallBtn')}
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors ${
+                                popoverOpen
+                                  ? 'bg-hover text-ink'
+                                  : 'text-ink-muted hover:bg-hover hover:text-ink'
+                              }`}
+                            >
+                              <Undo2 className="h-3 w-3" />
+                              <span>{t('chat.recallBtn')}</span>
+                            </button>
+                          </PopoverTrigger>
+                          <PopoverContent
+                            align="end"
+                            side="top"
+                            className="w-64 p-3 space-y-2.5 select-none"
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                              <Undo2 className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                              <span>{t('chat.recallConfirmTitle')}</span>
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-ink-secondary">
+                              {t('chat.recallConfirmDesc')}
+                            </p>
+                            <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setRecallPopoverEventId(null)}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                {t('common.cancel')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                size="sm"
+                                disabled={isRecalling}
+                                onClick={() => void handleConfirmRecall(ev.id)}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                {isRecalling ? t('common.loading') : t('chat.recallConfirmAction')}
+                              </Button>
+                            </div>
+                          </PopoverContent>
+                        </Popover>
                       </div>
                     </div>
                   );
@@ -2114,7 +2303,7 @@ export const ChatWorkspace: React.FC = () => {
                     </button>
 
                     {isExpanded && (
-                      <div className="ml-2 border-l border-hairline pl-3.5 space-y-3">
+                      <div className="owl-collapse-enter ml-2 border-l border-hairline pl-3.5 space-y-2">
                         {block.items.map((subItem) => renderTimelineItem(subItem))}
                       </div>
                     )}
@@ -2165,6 +2354,14 @@ export const ChatWorkspace: React.FC = () => {
               sessionId={activeSession.id}
               onContentUpdate={scheduleStickToBottom}
             />
+
+            {/* Context Compaction Loading Banner (locks new messages until complete) */}
+            {isCompacting && (
+              <div className="owl-collapse-enter flex items-center gap-2.5 rounded-xl border border-teal-600/30 bg-teal-500/10 px-3.5 py-2.5 text-xs text-teal-800 dark:border-teal-400/30 dark:text-teal-200 select-none">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-teal-600 dark:text-teal-400" />
+                <span className="font-medium">{t('chat.compactingNotice')}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -2517,11 +2714,16 @@ export const ChatWorkspace: React.FC = () => {
             </div>
 
             {/* Inner Elevated Input Card */}
-            <div className="rounded-xl border border-hairline bg-elevated focus-within:border-ink/35 transition-colors">
+            <div
+              className={`rounded-xl border border-hairline bg-elevated focus-within:border-ink/35 transition-colors ${
+                isCompacting ? 'opacity-75' : ''
+              }`}
+            >
               <textarea
                 ref={textareaRef}
                 rows={2}
                 value={input}
+                disabled={isCompacting}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}
@@ -2547,11 +2749,13 @@ export const ChatWorkspace: React.FC = () => {
                 onKeyDown={handleComposerKeyDown}
                 onPaste={handleComposerPaste}
                 placeholder={
-                  isRunning
+                  isCompacting
+                    ? t('chat.compactingPlaceholder')
+                    : isRunning
                     ? t('chat.composerPlaceholderBusy')
                     : t('chat.composerPlaceholder')
                 }
-                className="w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[0.96rem] leading-relaxed text-ink placeholder:text-ink-muted focus:outline-none max-h-56 select-text"
+                className="w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[0.96rem] leading-relaxed text-ink placeholder:text-ink-muted focus:outline-none max-h-56 select-text disabled:cursor-not-allowed"
               />
 
               {/* Embedded Composer Footer Toolbar */}
@@ -2562,8 +2766,9 @@ export const ChatWorkspace: React.FC = () => {
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
+                        disabled={isCompacting}
                         title={t('chat.attachHint')}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                       >
                         <Plus className="h-4 w-4" />
                       </button>
@@ -2626,8 +2831,8 @@ export const ChatWorkspace: React.FC = () => {
                     policy={activeSession.approval_policy}
                   />
 
-                  {/* Circular Send / Stop Button */}
-                  {isRunning ? (
+                  {/* Circular Send / Stop / Compacting Loading Button */}
+                  {isRunning && !isCompacting ? (
                     <button
                       type="button"
                       onClick={() => void cancelSession(activeSession.id)}
@@ -2641,17 +2846,21 @@ export const ChatWorkspace: React.FC = () => {
                     <button
                       type="button"
                       disabled={
+                        isSubmitBusy ||
                         (!input.trim() &&
                           attachedPaths.length === 0 &&
-                          selectedSkills.length === 0) ||
-                        sending
+                          selectedSkills.length === 0)
                       }
                       onClick={() => void handleSend()}
-                      title={t('chat.send')}
-                      aria-label={t('chat.send')}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-send text-white hover:brightness-110 disabled:opacity-35 disabled:cursor-not-allowed transition"
+                      title={isCompacting ? t('chat.compactingNotice') : t('chat.send')}
+                      aria-label={isCompacting ? t('chat.compactingNotice') : t('chat.send')}
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-send text-white hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed transition"
                     >
-                      <ArrowUp className="h-4 w-4 stroke-[2.25]" />
+                      {isSubmitBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ArrowUp className="h-4 w-4 stroke-[2.25]" />
+                      )}
                     </button>
                   )}
                 </div>

@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -130,9 +129,11 @@ func runDesktop(
 	})
 
 	// Sync native window background color with frontend light/dark theme so the macOS titlebar matches seamlessly.
+	// Keep trayWin transparent so its rounded-rectangle corners stay crisp in both themes.
+	var trayWin application.Window
 	k.SetWindowThemeHook(func(theme string) {
 		if strings.EqualFold(theme, "light") {
-			mainWin.SetBackgroundColour(application.NewRGB(246, 246, 247))
+			mainWin.SetBackgroundColour(application.NewRGB(238, 239, 242))
 		} else {
 			mainWin.SetBackgroundColour(application.NewRGB(16, 17, 20))
 		}
@@ -141,6 +142,11 @@ func runDesktop(
 	// Native double-click titlebar zoom/maximize (non-fullscreen).
 	k.SetWindowMaximizeHook(func() {
 		mainWin.ToggleMaximise()
+	})
+
+	// Open WebView DevTools on demand (triggered via rapid clicks on top-left Owl brand icon).
+	k.SetDevToolsHook(func() {
+		mainWin.OpenDevTools()
 	})
 
 	// Register Wails v3 native OS directory picker (Finder on macOS / GTK FileChooser on Linux).
@@ -247,10 +253,9 @@ func runDesktop(
 		mainWin.Hide()
 	})
 
-	// Configure cross-platform Wails v3 system tray:
-	// - macOS uses a pure monochrome template icon (automatically white on dark menu bar / black on light)
-	//   with NO text label beside it, matching native macOS menu bar conventions.
-	// - Clicking the icon opens a live-updating status & quick-action menu (today/total tokens, sessions, schedules).
+	// Configure cross-platform Wails v3 system tray with a custom Lemon-style popover panel:
+	// - macOS uses a pure monochrome template icon (auto white/black on menu bar) with no text label.
+	// - Both left-click and right-click toggle the frameless popover card anchored beneath the icon.
 	tray := app.SystemTray.New()
 	if runtime.GOOS == "darwin" {
 		if len(owl.EmbeddedTrayIcon) > 0 {
@@ -261,102 +266,85 @@ func runDesktop(
 	}
 	tray.SetTooltip(appName + " — Desktop AI Agent")
 
-	trayMenu := application.NewMenu()
-	tokenStatItem := trayMenu.Add("今日 Token: —  ·  累计: —").SetEnabled(false)
-	sessionStatItem := trayMenu.Add("会话: —  ·  运行中 0").SetEnabled(false)
-	scheduleStatItem := trayMenu.Add("定时任务: 0 个已启用").SetEnabled(false)
-	trayMenu.AddSeparator()
+	trayWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "tray",
+		Title:            appName,
+		Width:            340,
+		Height:           472,
+		Frameless:        true,
+		AlwaysOnTop:      true,
+		Hidden:           true,
+		DisableResize:    true,
+		HideOnEscape:     true,
+		HideOnFocusLost:  true,
+		URL:              "/?view=tray",
+		BackgroundColour: application.NewRGBA(0, 0, 0, 0),
+		Mac: application.MacWindow{
+			WindowClass:  application.MacWindowClassPanel,
+			Backdrop:     application.MacBackdropTransparent,
+			CornerRadius: 14,
+		},
+		Windows: application.WindowsWindow{
+			HiddenOnTaskbar: true,
+		},
+	})
 
-	showAndNavigate := func(target string) {
+	trayWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if quitting.Load() {
+			return
+		}
+		e.Cancel()
+		trayWin.Hide()
+	})
+
+	var lastTrayBlurUnixMs atomic.Int64
+	trayWin.OnWindowEvent(events.Common.WindowLostFocus, func(_ *application.WindowEvent) {
+		lastTrayBlurUnixMs.Store(time.Now().UnixMilli())
+	})
+
+	k.SetTrayActionHook(func(action, target string) {
+		trayWin.Hide()
+		if action == "quit" {
+			quitting.Store(true)
+			app.Quit()
+			return
+		}
 		mainWin.Show()
 		mainWin.Focus()
-		if target != "" {
-			app.Event.Emit("owl:navigate", target)
+		if k.Bus != nil && (action == "navigate" || action == "new_chat" || action == "open_session") {
+			k.Bus.Publish(session.BusEvent{
+				Type: session.BusEventAppNavigate,
+				Payload: map[string]string{
+					"action": action,
+					"target": target,
+				},
+			})
 		}
-	}
+	})
 
-	trayMenu.Add("打开 " + appName).OnClick(func(_ *application.Context) {
-		showAndNavigate("")
-	})
-	trayMenu.Add("新建对话").OnClick(func(_ *application.Context) {
-		showAndNavigate("new_chat")
-	})
-	trayMenu.Add("定时任务").OnClick(func(_ *application.Context) {
-		showAndNavigate("schedules")
-	})
-	trayMenu.Add("用量统计").OnClick(func(_ *application.Context) {
-		showAndNavigate("analytics")
-	})
-	trayMenu.AddSeparator()
-	trayMenu.Add("退出 " + appName).OnClick(func(_ *application.Context) {
-		quitting.Store(true)
-		app.Quit()
-	})
-	tray.SetMenu(trayMenu)
-
-	var appReady atomic.Bool
-	var trayRefreshMu sync.Mutex
-	var lastTrayRefresh time.Time
-	refreshTrayStats := func(force bool) {
-		if !appReady.Load() || quitting.Load() {
+	tray.AttachWindow(trayWin).WindowOffset(0)
+	toggleTrayPopover := func() {
+		if trayWin.IsVisible() {
+			trayWin.Hide()
 			return
 		}
-		trayRefreshMu.Lock()
-		if !force && time.Since(lastTrayRefresh) < 1200*time.Millisecond {
-			trayRefreshMu.Unlock()
+		// Prevent hide-on-blur followed immediately by re-show when clicking the tray icon to dismiss.
+		if time.Now().UnixMilli()-lastTrayBlurUnixMs.Load() < 240 {
 			return
 		}
-		lastTrayRefresh = time.Now()
-		trayRefreshMu.Unlock()
-
-		ctx, cancelSnap := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancelSnap()
-		snap, err := svcs.Analytics.GetTraySnapshot(ctx)
-		if err != nil || snap == nil {
+		if runtime.GOOS == "darwin" {
+			// Position before and after Show() so even on first initialization (when Wails lazily
+			// creates the native NSWindow), the panel snaps flush right beneath the macOS menu bar
+			// with zero unintended gap.
+			_ = tray.PositionWindow(trayWin, 0)
+			trayWin.Show().Focus()
+			_ = tray.PositionWindow(trayWin, 0)
 			return
 		}
-		tokenStatItem.SetLabel(fmt.Sprintf("今日 Token: %s  ·  累计: %s", formatCompactTokens(snap.TodayTokens), formatCompactTokens(snap.TotalTokens)))
-		sessLine := fmt.Sprintf("会话: %d  ·  运行中 %d", snap.TotalSessions, snap.RunningSessions)
-		if snap.PendingApprovals > 0 {
-			sessLine += fmt.Sprintf("  ·  待审批 %d", snap.PendingApprovals)
-		}
-		sessionStatItem.SetLabel(sessLine)
-		scheduleStatItem.SetLabel(fmt.Sprintf("定时任务: %d 个已启用", snap.EnabledSchedules))
-		trayMenu.Update()
+		tray.ShowWindow()
 	}
-
-	// Populate live stats as soon as the native event loop is ready and whenever key events arrive.
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
-		appReady.Store(true)
-		go refreshTrayStats(true)
-	})
-	if k.Bus != nil {
-		unsubTray := k.Bus.Subscribe("", func(evt session.BusEvent) {
-			switch evt.Type {
-			case session.BusEventEventAppended,
-				session.BusEventStatusChanged,
-				session.BusEventApprovalUpdated,
-				session.BusEventSessionUpdated,
-				"schedule.updated":
-				go refreshTrayStats(false)
-			}
-		})
-		prevUnsub := unsubBus
-		unsubBus = func() error {
-			_ = unsubTray()
-			if prevUnsub != nil {
-				return prevUnsub()
-			}
-			return nil
-		}
-	}
-
-	openFreshTrayMenu := func() {
-		refreshTrayStats(true)
-		tray.OpenMenu()
-	}
-	tray.OnClick(openFreshTrayMenu)
-	tray.OnRightClick(openFreshTrayMenu)
+	tray.OnClick(toggleTrayPopover)
+	tray.OnRightClick(toggleTrayPopover)
 
 	return app.Run()
 }
@@ -371,15 +359,4 @@ func cleanSelectedDirPath(raw string) string {
 		return trimmed
 	}
 	return strings.TrimRight(trimmed, "/\\")
-}
-
-func formatCompactTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
 }

@@ -281,8 +281,8 @@ export const SkillsAndToolsView: React.FC = () => {
   const [mcpTestResult, setMcpTestResult] = useState<MCPServerView | null>(null);
   const [savingMcp, setSavingMcp] = useState(false);
 
-  // MCP JSON Import dialog state
-  const [showMcpImportDialog, setShowMcpImportDialog] = useState(false);
+  // MCP Add modal mode ('form' | 'json') & JSON import state
+  const [mcpDialogMode, setMcpDialogMode] = useState<'form' | 'json'>('form');
   const [importScope, setImportScope] = useState<ExtensionScope>('global');
   const [importWsId, setImportWsId] = useState('');
   const [importConflict, setImportConflict] = useState<'skip' | 'overwrite'>('skip');
@@ -717,11 +717,13 @@ export const SkillsAndToolsView: React.FC = () => {
 
   // ---- MCP handlers ----
   const openAddMcpDialogFor = (targetScope: ExtensionScope = 'global', targetWsId?: string) => {
+    const resolvedWsId = targetScope === 'workspace' ? targetWsId || workspaces[0]?.id || '' : '';
     setEditingMcpId(null);
+    setMcpDialogMode('form');
     setMcpTestResult(null);
     setMcpDraft({
       scope: targetScope,
-      workspace_id: targetScope === 'workspace' ? targetWsId || workspaces[0]?.id || '' : '',
+      workspace_id: resolvedWsId,
       name: '',
       description: '',
       transport: 'sse',
@@ -734,19 +736,16 @@ export const SkillsAndToolsView: React.FC = () => {
       allowed_in_chat: true,
       enabled: true,
     });
-    setShowMcpDialog(true);
-  };
-
-  const openImportMcpDialogFor = (targetScope: ExtensionScope = 'global', targetWsId?: string) => {
     setImportScope(targetScope);
-    setImportWsId(targetScope === 'workspace' ? targetWsId || workspaces[0]?.id || '' : '');
+    setImportWsId(resolvedWsId);
     setImportConflict('skip');
     setImportJsonText('');
-    setShowMcpImportDialog(true);
+    setShowMcpDialog(true);
   };
 
   const openEditMcpDialog = (srv: MCPServerView) => {
     setEditingMcpId(srv.id);
+    setMcpDialogMode('form');
     setMcpTestResult(null);
     setMcpDraft({
       scope: srv.scope,
@@ -859,7 +858,7 @@ export const SkillsAndToolsView: React.FC = () => {
         conflict_strategy: importConflict,
         auto_connect: true,
       });
-      setShowMcpImportDialog(false);
+      setShowMcpDialog(false);
       setMcpGroupExpanded((prev) => ({
         ...prev,
         [importScope === 'global' ? 'global' : importWsId]: true,
@@ -1491,7 +1490,7 @@ export const SkillsAndToolsView: React.FC = () => {
       <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
         {/* TAB 1: COLLAPSIBLE GLOBAL + PROJECT PURE SKILL.md */}
         {tab === 'skills' && (
-          <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div className="owl-view-enter flex flex-1 min-h-0 overflow-hidden">
             {/* Left Collapsible Grouped Skill List */}
             <div className="w-[356px] shrink-0 border-r border-hairline flex flex-col bg-panel/30">
               <div className="flex items-center justify-between gap-2 border-b border-hairline px-4 py-3">
@@ -1749,23 +1748,15 @@ export const SkillsAndToolsView: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 2: COLLAPSIBLE GLOBAL + PROJECT MCP SERVERS + STANDARD JSON IMPORT */}
+        {/* TAB 2: COLLAPSIBLE GLOBAL + PROJECT MCP SERVERS */}
         {tab === 'mcp' && (
-          <div className="flex-1 overflow-y-auto p-6">
+          <div className="owl-view-enter flex-1 overflow-y-auto p-6">
             <div className="mx-auto max-w-4xl space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink-muted">
                   {t('skillsTools.allMcpCount', { count: allMcpServers.length })}
                 </span>
                 <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => openImportMcpDialogFor('global')}
-                  >
-                    <FileJson className="h-3.5 w-3.5" />
-                    <span>{t('skillsTools.importMcpJson')}</span>
-                  </Button>
                   <Button size="sm" onClick={() => openAddMcpDialogFor('global')}>
                     <Plus className="h-3.5 w-3.5" />
                     <span>{t('skillsTools.addMcp')}</span>
@@ -1817,16 +1808,6 @@ export const SkillsAndToolsView: React.FC = () => {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => openImportMcpDialogFor('global')}
-                              className="h-7 px-2 text-xs text-ink-secondary"
-                              title={t('skillsTools.importMcpJson')}
-                            >
-                              <FileJson className="h-3.5 w-3.5" />
-                              <span className="hidden sm:inline">JSON</span>
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
                               onClick={() => openAddMcpDialogFor('global')}
                               className="h-7 px-2 text-xs text-ink-secondary"
                               title={t('skillsTools.addMcp')}
@@ -1837,7 +1818,7 @@ export const SkillsAndToolsView: React.FC = () => {
                         </div>
 
                         {isExpanded && (
-                          <div className="border-t border-hairline p-3.5 space-y-2.5">
+                          <div className="owl-collapse-enter border-t border-hairline p-3.5 space-y-2.5">
                             {list.length === 0 ? (
                               <div className="rounded-lg border border-dashed border-hairline p-5 text-center space-y-2.5">
                                 <p className="text-xs text-ink-muted">{t('skillsTools.mcpEmpty')}</p>
@@ -1845,10 +1826,10 @@ export const SkillsAndToolsView: React.FC = () => {
                                   <Button
                                     size="sm"
                                     variant="secondary"
-                                    onClick={() => openImportMcpDialogFor('global')}
+                                    onClick={() => openAddMcpDialogFor('global')}
                                   >
-                                    <FileJson className="h-3.5 w-3.5" />
-                                    <span>{t('skillsTools.importMcpJson')}</span>
+                                    <Plus className="h-3.5 w-3.5" />
+                                    <span>{t('skillsTools.addMcp')}</span>
                                   </Button>
                                   <Button
                                     size="sm"
@@ -1911,16 +1892,6 @@ export const SkillsAndToolsView: React.FC = () => {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => openImportMcpDialogFor('workspace', ws.id)}
-                              className="h-7 px-2 text-xs text-ink-secondary"
-                              title={t('skillsTools.importMcpJson')}
-                            >
-                              <FileJson className="h-3.5 w-3.5" />
-                              <span className="hidden sm:inline">JSON</span>
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
                               onClick={() => openAddMcpDialogFor('workspace', ws.id)}
                               className="h-7 px-2 text-xs text-ink-secondary"
                               title={t('skillsTools.addMcp')}
@@ -1931,7 +1902,7 @@ export const SkillsAndToolsView: React.FC = () => {
                         </div>
 
                         {isExpanded && (
-                          <div className="border-t border-hairline p-3.5 space-y-2.5">
+                          <div className="owl-collapse-enter border-t border-hairline p-3.5 space-y-2.5">
                             {servers.length === 0 ? (
                               <p className="py-3 text-center text-xs text-ink-muted">
                                 {t('skillsTools.groupEmptyMcp')}
@@ -1952,7 +1923,7 @@ export const SkillsAndToolsView: React.FC = () => {
 
         {/* TAB 3: UNIFIED TOOLS CATALOG */}
         {tab === 'tools' && (
-          <div className="flex-1 overflow-y-auto p-6">
+          <div className="owl-view-enter flex-1 overflow-y-auto p-6">
             <div className="mx-auto max-w-4xl space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="relative flex-1 min-w-[220px] max-w-md">
@@ -2048,7 +2019,7 @@ export const SkillsAndToolsView: React.FC = () => {
 
         {/* TAB 4: PLUGGABLE MARKETPLACE (MULTI-SOURCE FILTER + PAGINATION + PROJECT PICKER) */}
         {tab === 'market' && (
-          <div className="flex-1 overflow-y-auto p-6">
+          <div className="owl-view-enter flex-1 overflow-y-auto p-6">
             <div className="mx-auto max-w-5xl space-y-4">
               {/* Row 1: Search + Kind + Manage Sources */}
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2448,44 +2419,6 @@ export const SkillsAndToolsView: React.FC = () => {
             </DialogHeader>
 
             <div className="space-y-3">
-              {!editingMcpId && (
-                <div className="space-y-1.5 rounded-xl border border-hairline bg-panel/45 p-3">
-                  <span className="block text-xs font-medium text-ink">
-                    {t('skillsTools.mcpNetworkPresetsLabel')}
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {NETWORK_MCP_PRESETS.map((preset) => (
-                      <button
-                        key={preset.key}
-                        type="button"
-                        onClick={() =>
-                          setMcpDraft((prev) => ({
-                            ...prev,
-                            name: preset.name,
-                            description: preset.description,
-                            transport: preset.transport,
-                            command: '',
-                            argsText: '',
-                            envText: '',
-                            url: preset.url,
-                            headersText: preset.headersText ?? '',
-                            risk_level: preset.risk_level,
-                            allowed_in_chat: preset.allowed_in_chat,
-                          }))
-                        }
-                        className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
-                          mcpDraft.url === preset.url && mcpDraft.name === preset.name
-                            ? 'border-hairline-strong bg-active text-ink font-medium'
-                            : 'border-hairline bg-elevated text-ink-secondary hover:bg-hover hover:text-ink'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="block text-xs text-ink-secondary">
@@ -2603,200 +2536,223 @@ export const SkillsAndToolsView: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Dialog: Import Standard MCP JSON (1.1) */}
-      <Dialog open={showMcpImportDialog} onOpenChange={setShowMcpImportDialog}>
+      {/* Unified Dialog: Add (Form Config | JSON Import) / Edit MCP Server */}
+      <Dialog open={showMcpDialog} onOpenChange={setShowMcpDialog}>
         <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
-          <form onSubmit={handleImportMcpJson} className="space-y-4">
-            <DialogHeader>
-              <DialogTitle>{t('skillsTools.importMcpJsonTitle')}</DialogTitle>
+          <DialogHeader>
+            <DialogTitle>
+              {editingMcpId ? t('skillsTools.editMcp') : t('skillsTools.addMcp')}
+            </DialogTitle>
+            {!editingMcpId && mcpDialogMode === 'json' && (
               <DialogDescription>{t('skillsTools.importMcpJsonDesc')}</DialogDescription>
-            </DialogHeader>
+            )}
+          </DialogHeader>
 
-            <div className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <label className="block text-xs text-ink-secondary">
-                    {t('skillsTools.targetScope')}
-                  </label>
-                  <SimpleSelect
-                    value={importScope}
-                    onValueChange={(v) => {
-                      const next = v as ExtensionScope;
-                      setImportScope(next);
-                      if (next === 'workspace' && !importWsId && workspaces[0]) {
-                        setImportWsId(workspaces[0].id);
-                      }
-                    }}
-                    options={[
-                      { value: 'global', label: t('skillsTools.scopeGlobal') },
-                      ...(workspaces.length > 0
-                        ? [{ value: 'workspace', label: t('skillsTools.scopeWorkspace') }]
-                        : []),
-                    ]}
-                  />
-                </div>
+          {/* Unified Mode Switcher inside Add MCP Dialog (Form Config vs JSON Import) */}
+          {!editingMcpId && (
+            <div className="inline-flex items-center gap-1 rounded-xl border border-hairline bg-rail p-1 w-fit mt-1">
+              <button
+                type="button"
+                onClick={() => setMcpDialogMode('form')}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
+                  mcpDialogMode === 'form'
+                    ? 'border-hairline-strong bg-elevated text-ink shadow-sm'
+                    : 'border-transparent text-ink-secondary hover:text-ink hover:bg-hover/70'
+                }`}
+              >
+                <Server className="h-3.5 w-3.5" />
+                <span>{t('skillsTools.mcpModeForm')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMcpDialogMode('json')}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
+                  mcpDialogMode === 'json'
+                    ? 'border-hairline-strong bg-elevated text-ink shadow-sm'
+                    : 'border-transparent text-ink-secondary hover:text-ink hover:bg-hover/70'
+                }`}
+              >
+                <FileJson className="h-3.5 w-3.5" />
+                <span>{t('skillsTools.mcpModeJson')}</span>
+              </button>
+            </div>
+          )}
 
-                {importScope === 'workspace' && (
+          {!editingMcpId && mcpDialogMode === 'json' ? (
+            <form onSubmit={handleImportMcpJson} className="owl-view-enter space-y-4 pt-1">
+              <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-3">
                   <div className="space-y-1">
                     <label className="block text-xs text-ink-secondary">
-                      {t('skillsTools.selectWorkspace')}
+                      {t('skillsTools.targetScope')}
                     </label>
                     <SimpleSelect
-                      value={importWsId}
-                      onValueChange={setImportWsId}
-                      options={workspaces.map((w) => ({ value: w.id, label: w.name }))}
+                      value={importScope}
+                      onValueChange={(v) => {
+                        const next = v as ExtensionScope;
+                        setImportScope(next);
+                        if (next === 'workspace' && !importWsId && workspaces[0]) {
+                          setImportWsId(workspaces[0].id);
+                        }
+                      }}
+                      options={[
+                        { value: 'global', label: t('skillsTools.scopeGlobal') },
+                        ...(workspaces.length > 0
+                          ? [{ value: 'workspace', label: t('skillsTools.scopeWorkspace') }]
+                          : []),
+                      ]}
                     />
                   </div>
-                )}
 
-                <div className="space-y-1">
-                  <label className="block text-xs text-ink-secondary">
-                    {t('skillsTools.mcpImportConflictLabel')}
-                  </label>
-                  <SimpleSelect
-                    value={importConflict}
-                    onValueChange={(v) => setImportConflict(v as 'skip' | 'overwrite')}
-                    options={[
-                      { value: 'skip', label: t('skillsTools.mcpImportConflictSkip') },
-                      { value: 'overwrite', label: t('skillsTools.mcpImportConflictOverwrite') },
-                    ]}
+                  {importScope === 'workspace' && (
+                    <div className="space-y-1">
+                      <label className="block text-xs text-ink-secondary">
+                        {t('skillsTools.selectWorkspace')}
+                      </label>
+                      <SimpleSelect
+                        value={importWsId}
+                        onValueChange={setImportWsId}
+                        options={workspaces.map((w) => ({ value: w.id, label: w.name }))}
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <label className="block text-xs text-ink-secondary">
+                      {t('skillsTools.mcpImportConflictLabel')}
+                    </label>
+                    <SimpleSelect
+                      value={importConflict}
+                      onValueChange={(v) => setImportConflict(v as 'skip' | 'overwrite')}
+                      options={[
+                        { value: 'skip', label: t('skillsTools.mcpImportConflictSkip') },
+                        { value: 'overwrite', label: t('skillsTools.mcpImportConflictOverwrite') },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-ink-secondary">
+                      {t('skillsTools.mcpImportJsonLabel')}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setImportJsonText(MCP_JSON_SAMPLE)}
+                        className="h-7 px-2 text-xs text-ink-muted"
+                      >
+                        {t('skillsTools.mcpImportFillSample')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => mcpJsonFileInputRef.current?.click()}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>{t('skillsTools.mcpImportLoadFile')}</span>
+                      </Button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={9}
+                    value={importJsonText}
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                    placeholder={MCP_JSON_SAMPLE}
+                    className="owl-code-surface w-full rounded-xl border border-zinc-800/90 bg-[#14161a] px-3.5 py-2.5 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
                   />
                 </div>
-              </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs text-ink-secondary">
-                    {t('skillsTools.mcpImportJsonLabel')}
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setImportJsonText(MCP_JSON_SAMPLE)}
-                      className="h-7 px-2 text-xs text-ink-muted"
-                    >
-                      {t('skillsTools.mcpImportFillSample')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => mcpJsonFileInputRef.current?.click()}
-                      className="h-7 px-2.5 text-xs"
-                    >
-                      <Upload className="h-3 w-3" />
-                      <span>{t('skillsTools.mcpImportLoadFile')}</span>
-                    </Button>
+                {importPreview.error && (
+                  <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+                    <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span className="break-all">{importPreview.error}</span>
                   </div>
-                </div>
-                <textarea
-                  rows={9}
-                  value={importJsonText}
-                  onChange={(e) => setImportJsonText(e.target.value)}
-                  placeholder={MCP_JSON_SAMPLE}
-                  className="owl-code-surface w-full rounded-xl border border-zinc-800/90 bg-[#14161a] px-3.5 py-2.5 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-                />
-              </div>
-
-              {/* Instant client-side parse preview */}
-              {importPreview.error && (
-                <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
-                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span className="break-all">{importPreview.error}</span>
-                </div>
-              )}
-
-              {!importPreview.error && importPreview.items.length > 0 && (
-                <div className="rounded-xl border border-hairline bg-panel/60 p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-ink">
-                      {t('skillsTools.mcpImportPreviewTitle', {
-                        count: importPreview.items.length,
-                      })}
-                    </span>
-                  </div>
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                    {importPreview.items.map((item) => (
-                      <div
-                        key={item.name}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-medium text-ink">{item.name}</span>
-                            <Badge variant="secondary" className="font-mono text-[10px]">
-                              {item.transport}
-                            </Badge>
-                            {!item.enabled && (
-                              <Badge variant="warning" className="text-[10px]">
-                                disabled
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="font-mono text-[11px] text-ink-muted truncate">
-                            {item.target}
-                          </p>
-                        </div>
-                        {(item.envCount > 0 || item.headerCount > 0) && (
-                          <span className="font-mono text-[10px] text-ink-muted shrink-0">
-                            {item.envCount > 0 ? `env:${item.envCount}` : ''}
-                            {item.headerCount > 0 ? ` hdr:${item.headerCount}` : ''}
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setShowMcpImportDialog(false)}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  importingMcp ||
-                  Boolean(importPreview.error) ||
-                  importPreview.items.length === 0 ||
-                  (importScope === 'workspace' && !importWsId)
-                }
-              >
-                {importingMcp ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Download className="h-3.5 w-3.5" />
                 )}
-                <span>
-                  {importingMcp
-                    ? t('common.loading')
-                    : t('skillsTools.mcpImportConfirm', {
-                        count: importPreview.items.length,
-                      })}
-                </span>
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
 
-      {/* Dialog: Add / Edit MCP Server */}
-      <Dialog open={showMcpDialog} onOpenChange={setShowMcpDialog}>
-        <DialogContent className="max-w-xl max-h-[88vh] overflow-y-auto">
-          <form onSubmit={handleSaveMcp} className="space-y-4">
-            <DialogHeader>
-              <DialogTitle>
-                {editingMcpId ? t('skillsTools.editMcp') : t('skillsTools.addMcp')}
-              </DialogTitle>
-            </DialogHeader>
+                {!importPreview.error && importPreview.items.length > 0 && (
+                  <div className="rounded-xl border border-hairline bg-panel/60 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-ink">
+                        {t('skillsTools.mcpImportPreviewTitle', {
+                          count: importPreview.items.length,
+                        })}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {importPreview.items.map((item) => (
+                        <div
+                          key={item.name}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-medium text-ink">{item.name}</span>
+                              <Badge variant="secondary" className="font-mono text-[10px]">
+                                {item.transport}
+                              </Badge>
+                              {!item.enabled && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  disabled
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="font-mono text-[11px] text-ink-muted truncate">
+                              {item.target}
+                            </p>
+                          </div>
+                          {(item.envCount > 0 || item.headerCount > 0) && (
+                            <span className="font-mono text-[10px] text-ink-muted shrink-0">
+                              {item.envCount > 0 ? `env:${item.envCount}` : ''}
+                              {item.headerCount > 0 ? ` hdr:${item.headerCount}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
 
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setShowMcpDialog(false)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={
+                    importingMcp ||
+                    Boolean(importPreview.error) ||
+                    importPreview.items.length === 0 ||
+                    (importScope === 'workspace' && !importWsId)
+                  }
+                >
+                  {importingMcp ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {importingMcp
+                      ? t('common.loading')
+                      : t('skillsTools.mcpImportConfirm', {
+                          count: importPreview.items.length,
+                        })}
+                  </span>
+                </Button>
+              </DialogFooter>
+            </form>
+          ) : (
+          <form onSubmit={handleSaveMcp} className="owl-view-enter space-y-4 pt-1">
             <div className="space-y-3">
               {!editingMcpId && (
                 <div className="space-y-1.5 rounded-xl border border-hairline bg-panel/45 p-3">
@@ -3091,6 +3047,7 @@ export const SkillsAndToolsView: React.FC = () => {
               </Button>
             </DialogFooter>
           </form>
+          )}
         </DialogContent>
       </Dialog>
 

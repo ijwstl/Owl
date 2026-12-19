@@ -412,8 +412,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         <ContextMenuTrigger asChild>
           <div
             onClick={() => void selectSession(sess.id)}
-            className={`group flex h-8 items-center gap-2 rounded-lg pr-2 text-[0.9rem] cursor-pointer transition-colors ${
-              indented ? 'pl-6' : 'pl-2.5'
+            className={`group flex h-[30px] items-center gap-1.5 rounded-lg pr-2 text-[0.875rem] cursor-pointer transition-colors duration-150 ${
+              indented ? 'pl-5' : 'pl-2.5'
             } ${
               active
                 ? 'bg-active text-ink font-medium'
@@ -504,7 +504,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       className="flex h-full shrink-0 flex-col border-r border-hairline bg-sidebar select-none"
     >
       {/* Top Search Bar (Titles + Conversation Content) ABOVE + New Conversation */}
-      <div className="px-3 pt-3 pb-2 space-y-2">
+      <div className="px-2.5 pt-2.5 pb-1.5 space-y-1.5">
         <div className="relative">
           {searching ? (
             <Loader2 className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-ink-muted" />
@@ -535,7 +535,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         <Button
           variant="secondary"
           onClick={() => void handleQuickNewConversation()}
-          className="w-full justify-start gap-2.5 rounded-xl h-10 px-3.5 text-sm font-medium bg-elevated hover:bg-hover border-hairline"
+          className="w-full justify-start gap-2 rounded-xl h-9 px-3 text-sm font-medium bg-elevated hover:bg-hover border-hairline"
         >
           <Plus className="h-4 w-4 text-ink-secondary" />
           <span>{t('sidebar.newConversation')}</span>
@@ -543,7 +543,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       </div>
 
       {/* Scrollable Search Results OR Projects -> Conversations Tree + Direct Chats */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-3">
         {query.trim() ? (
           <section className="space-y-1.5">
             {searching && searchHits === null ? (
@@ -617,8 +617,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         ) : (
           <>
         {/* Projects Section */}
-        <section className="space-y-1.5">
-          <div className="flex items-center justify-between px-2 py-1">
+        <section className="space-y-1">
+          <div className="flex items-center justify-between px-2 py-0.5">
             <span className="text-xs font-medium text-ink-muted tracking-wide">
               {t('sidebar.projects')}
             </span>
@@ -636,12 +636,12 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
             <button
               type="button"
               onClick={openNewProjectDialog}
-              className="w-full rounded-xl border border-dashed border-hairline px-3 py-4 text-center text-xs text-ink-muted hover:border-hairline-strong hover:text-ink-secondary transition-colors"
+              className="w-full rounded-xl border border-dashed border-hairline px-3 py-3 text-center text-xs text-ink-muted hover:border-hairline-strong hover:text-ink-secondary transition-colors"
             >
               {t('sidebar.noProjects')}
             </button>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-1">
               {filteredWorkspaces.map((ws) => {
                 const wsKey = `ws:${ws.id}`;
                 const collapsed = Boolean(collapsedGroups[wsKey]);
@@ -653,7 +653,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                       <ContextMenuTrigger asChild>
                         <div
                           onClick={() => toggleGroup(wsKey)}
-                          className="group flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors"
+                          className="group flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors duration-150"
                         >
                           {collapsed ? (
                             <Folder className="h-4 w-4 text-ink-muted shrink-0" />
@@ -714,12 +714,12 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                     </ContextMenu>
 
                     {!collapsed && (
-                      <div className="space-y-0.5">
+                      <div className="owl-collapse-enter space-y-0.5">
                         {wsSessions.length === 0 ? (
                           <button
                             type="button"
                             onClick={() => void handleNewProjectConversation(ws.id)}
-                            className="flex h-8 w-full items-center rounded-lg pl-6 pr-2.5 text-left text-xs text-ink-muted hover:bg-hover hover:text-ink-secondary transition-colors"
+                            className="flex h-7 w-full items-center rounded-lg pl-5 pr-2.5 text-left text-xs text-ink-muted hover:bg-hover hover:text-ink-secondary transition-colors"
                           >
                             + {t('sidebar.newTaskInProject')}
                           </button>
@@ -736,8 +736,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         </section>
 
         {/* Direct Chats Section (consistent header style with Projects) */}
-        <section className="space-y-1.5">
-          <div className="flex items-center justify-between px-2 py-1">
+        <section className="space-y-1">
+          <div className="flex items-center justify-between px-2 py-0.5">
             <span
               onClick={() => toggleGroup('chat')}
               className="text-xs font-medium text-ink-muted tracking-wide cursor-pointer hover:text-ink-secondary transition-colors"
@@ -755,7 +755,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
           </div>
 
           {!collapsedGroups['chat'] && (
-            <div className="space-y-0.5">
+            <div className="owl-collapse-enter space-y-0.5">
               {chatSessions.length === 0 ? (
                 <p className="px-2.5 py-2 text-xs text-ink-muted">{t('sidebar.noDirectChats')}</p>
               ) : (

@@ -103,6 +103,7 @@ type Scheduler struct {
 	runners     map[string]*sessionRunner
 	toolFilters map[string]ToolFilter
 	autoTitling map[string]struct{}
+	compacting  map[string]struct{}
 }
 
 // NewScheduler constructs a multi-session Scheduler and attaches EventBus/callback bridges
@@ -143,6 +144,7 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 		runners:        make(map[string]*sessionRunner),
 		toolFilters:    make(map[string]ToolFilter),
 		autoTitling:    make(map[string]struct{}),
+		compacting:     make(map[string]struct{}),
 	}
 
 	if s.jobMgr != nil {
@@ -289,6 +291,14 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 	sourceChannel := strings.TrimSpace(in.SourceChannel)
 	if sourceChannel == "" {
 		sourceChannel = DefaultChannelDesktop
+	}
+
+	// Reject new user turns while context compaction is actively summarizing this session.
+	s.mu.Lock()
+	_, isCompacting := s.compacting[sessionID]
+	s.mu.Unlock()
+	if isCompacting {
+		return nil, ErrSessionBusy
 	}
 
 	// Verify session exists before generating run ID and appending.

@@ -387,7 +387,7 @@ export const PluginsView: React.FC = () => {
         <div className="mx-auto max-w-5xl space-y-6">
           {/* TAB 1: Installed Runtime Plugins */}
           {activeTab === 'installed' && (
-            <>
+            <div className="owl-view-enter space-y-6">
               {plugins.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-hairline-strong bg-panel/40 px-6 py-14 text-center space-y-3">
                   <Puzzle className="h-10 w-10 mx-auto text-ink-muted opacity-35" />
@@ -726,12 +726,12 @@ export const PluginsView: React.FC = () => {
                   </Button>
                 </form>
               </div>
-            </>
+            </div>
           )}
 
           {/* TAB 2: Live 3-Tier UI Slot Architecture Inspector */}
           {activeTab === 'slots' && (
-            <section className="space-y-4">
+            <section className="owl-view-enter space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Layers className="h-4 w-4 text-ink-muted" />

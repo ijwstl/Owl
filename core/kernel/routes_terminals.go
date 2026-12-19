@@ -85,6 +85,22 @@ func registerTerminalRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, gin.H{"ok": true})
 		})
 
+		terms.POST("/:id/complete", func(c *gin.Context) {
+			var body struct {
+				Line string `json:"line"`
+			}
+			if err := bindJSON(c, &body, true); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Terminals.Complete(c.Param("id"), body.Line)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
 		terms.DELETE("/:id", func(c *gin.Context) {
 			if err := svc.Terminals.Close(c.Param("id")); err != nil {
 				respondServiceError(c, err)

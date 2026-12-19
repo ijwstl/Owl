@@ -55,6 +55,10 @@ const (
 
 	// BusEventWindowFilesDropped is published by the native desktop shell when OS files are dropped onto the window.
 	BusEventWindowFilesDropped = "window.files_dropped"
+
+	// BusEventAppNavigate requests the main desktop UI to switch view or open a specific session/action
+	// (e.g. from the macOS menu bar tray popover window).
+	BusEventAppNavigate = "app.navigate"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

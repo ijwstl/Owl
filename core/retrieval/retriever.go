@@ -112,6 +112,24 @@ func (r *SQLiteRetriever) WarmVectorCache(ctx context.Context) error {
 	return nil
 }
 
+// EvictWorkspace removes cached vectors belonging to a deleted workspace from RAM.
+func (r *SQLiteRetriever) EvictWorkspace(workspaceID string) {
+	if r == nil {
+		return
+	}
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return
+	}
+	r.mu.Lock()
+	for id, cv := range r.vecs {
+		if cv.workspaceID == workspaceID {
+			delete(r.vecs, id)
+		}
+	}
+	r.mu.Unlock()
+}
+
 // Index tokenizes and upserts a MemoryChunk into SQLite and updates the in-memory vector cache.
 // When an embedder is configured and chunk.Embedding is empty, Index automatically embeds
 // chunk.Content on a best-effort basis (embedding failures never abort BM25 persistence).

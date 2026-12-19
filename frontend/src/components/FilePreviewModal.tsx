@@ -3,11 +3,15 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   Check,
+  Code2,
   Copy,
+  Eye,
   FileWarning,
   FolderOpen,
   Loader2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -20,6 +24,18 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export const FilePreviewModal: React.FC = () => {
@@ -35,6 +51,13 @@ export const FilePreviewModal: React.FC = () => {
   const [data, setData] = useState<FilePreviewResult | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  // Media preview states (images & videos)
+  const [imageZoom, setImageZoom] = useState<'fit' | number>('fit');
+  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
+  const [videoMeta, setVideoMeta] = useState<{ w: number; h: number; duration: number } | null>(null);
+  const [mediaLoadError, setMediaLoadError] = useState(false);
+  const [svgViewMode, setSvgViewMode] = useState<'preview' | 'source'>('preview');
 
   const highlightLineRef = useRef<HTMLTableRowElement | null>(null);
 
@@ -53,6 +76,11 @@ export const FilePreviewModal: React.FC = () => {
       setData(null);
       setError(null);
       setLoading(false);
+      setImageZoom('fit');
+      setImageDims(null);
+      setVideoMeta(null);
+      setMediaLoadError(false);
+      setSvgViewMode('preview');
       return;
     }
 
@@ -60,6 +88,11 @@ export const FilePreviewModal: React.FC = () => {
     setLoading(true);
     setError(null);
     setData(null);
+    setImageZoom('fit');
+    setImageDims(null);
+    setVideoMeta(null);
+    setMediaLoadError(false);
+    setSvgViewMode('preview');
 
     void owlApi
       .previewFile({
@@ -88,16 +121,34 @@ export const FilePreviewModal: React.FC = () => {
   const effectiveStartLine = target?.startLine || data?.start_line || 0;
   const effectiveEndLine = target?.endLine || data?.end_line || effectiveStartLine;
 
+  const isSvgDual = Boolean(data && data.ext === '.svg' && !data.is_binary && data.content);
+  const isImagePreview = Boolean(
+    data && data.media_kind === 'image' && (!isSvgDual || svgViewMode === 'preview')
+  );
+  const isVideoPreview = Boolean(data && data.media_kind === 'video');
+  const showTextCode = Boolean(
+    data && !isImagePreview && !isVideoPreview && !data.is_binary
+  );
+
+  const rawMediaUrl = useMemo(() => {
+    if (!data?.path) return '';
+    return owlApi.rawFileUrl({
+      path: data.path,
+      session_id: resolvedSessionId,
+      workspace_id: resolvedWorkspaceId,
+    });
+  }, [data?.path, resolvedSessionId, resolvedWorkspaceId]);
+
   const lines = useMemo(() => {
-    if (!data || data.is_binary) return [];
+    if (!showTextCode || !data) return [];
     return data.content.split('\n');
-  }, [data]);
+  }, [showTextCode, data]);
 
   useEffect(() => {
-    if (!loading && data && effectiveStartLine > 0 && highlightLineRef.current) {
+    if (!loading && showTextCode && effectiveStartLine > 0 && highlightLineRef.current) {
       highlightLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [loading, data, effectiveStartLine]);
+  }, [loading, showTextCode, effectiveStartLine]);
 
   const handleCopyPath = () => {
     const p = data?.path || target?.path || '';
@@ -134,6 +185,13 @@ export const FilePreviewModal: React.FC = () => {
     }
   };
 
+  const adjustImageZoom = (delta: number) => {
+    setImageZoom((prev) => {
+      const base = prev === 'fit' ? 1 : prev;
+      return Math.min(4, Math.max(0.25, +(base + delta).toFixed(2)));
+    });
+  };
+
   const displayName =
     data?.name ||
     (target?.path || '')
@@ -143,6 +201,29 @@ export const FilePreviewModal: React.FC = () => {
       .pop() ||
     target?.path ||
     '';
+
+  const headerMetaText = useMemo(() => {
+    if (!data) return '';
+    if (isImagePreview) {
+      const parts: string[] = [];
+      if (imageDims) parts.push(`${imageDims.w} × ${imageDims.h}`);
+      parts.push(formatBytes(data.size_bytes));
+      return parts.join(' · ');
+    }
+    if (isVideoPreview) {
+      const parts: string[] = [];
+      if (videoMeta && videoMeta.w > 0 && videoMeta.h > 0) {
+        parts.push(`${videoMeta.w} × ${videoMeta.h}`);
+      }
+      if (videoMeta && videoMeta.duration > 0) {
+        parts.push(formatDuration(videoMeta.duration));
+      }
+      parts.push(formatBytes(data.size_bytes));
+      return parts.join(' · ');
+    }
+    if (data.is_binary) return formatBytes(data.size_bytes);
+    return `${data.total_lines} ${t('filePreview.lines')} · ${formatBytes(data.size_bytes)}`;
+  }, [data, isImagePreview, isVideoPreview, imageDims, videoMeta, t]);
 
   return (
     <Dialog open={Boolean(target)} onOpenChange={(open) => !open && closeFilePreview()}>
@@ -163,16 +244,18 @@ export const FilePreviewModal: React.FC = () => {
                 <span className="font-mono text-sm font-semibold text-ink truncate">
                   {displayName}
                 </span>
-                {effectiveStartLine > 0 && (
+                {showTextCode && effectiveStartLine > 0 && (
                   <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
                     {effectiveEndLine > effectiveStartLine
                       ? `L${effectiveStartLine}-${effectiveEndLine}`
                       : `L${effectiveStartLine}`}
                   </Badge>
                 )}
-                {data?.language && (
+                {(data?.mime_type || data?.language) && (
                   <Badge variant="secondary" className="font-mono text-[10px] px-1.5 py-0 lowercase">
-                    {data.language}
+                    {isImagePreview || isVideoPreview
+                      ? (data.ext || '').replace(/^\./, '') || data.media_kind
+                      : data.language}
                   </Badge>
                 )}
               </div>
@@ -186,13 +269,72 @@ export const FilePreviewModal: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {data && (
-              <span className="hidden sm:inline font-mono text-[11px] text-ink-muted mr-1">
-                {data.is_binary
-                  ? formatBytes(data.size_bytes)
-                  : `${data.total_lines} ${t('filePreview.lines')} · ${formatBytes(data.size_bytes)}`}
+            {headerMetaText && (
+              <span className="hidden sm:inline font-mono text-[11px] text-ink-muted mr-1 tabular-nums">
+                {headerMetaText}
               </span>
             )}
+
+            {/* SVG Image / Source switcher */}
+            {isSvgDual && (
+              <div className="inline-flex items-center rounded-md border border-hairline bg-panel p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSvgViewMode('preview')}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                    svgViewMode === 'preview'
+                      ? 'bg-active text-ink font-medium'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  <span>{t('filePreview.viewPreview')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSvgViewMode('source')}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                    svgViewMode === 'source'
+                      ? 'bg-active text-ink font-medium'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" />
+                  <span>{t('filePreview.viewSource')}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Image zoom toolbar */}
+            {isImagePreview && !mediaLoadError && (
+              <div className="inline-flex items-center gap-0.5 rounded-md border border-hairline bg-panel px-1 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => adjustImageZoom(-0.25)}
+                  title={t('filePreview.zoomOut')}
+                  className="rounded p-0.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImageZoom((z) => (z === 'fit' ? 1 : 'fit'))}
+                  title={imageZoom === 'fit' ? t('filePreview.zoomActual') : t('filePreview.zoomFit')}
+                  className="min-w-[42px] rounded px-1 py-0.5 font-mono text-[11px] text-ink-secondary hover:bg-hover hover:text-ink tabular-nums transition-colors"
+                >
+                  {imageZoom === 'fit' ? t('filePreview.zoomFit') : `${Math.round(imageZoom * 100)}%`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustImageZoom(0.25)}
+                  title={t('filePreview.zoomIn')}
+                  className="rounded p-0.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleCopyPath}
@@ -212,7 +354,7 @@ export const FilePreviewModal: React.FC = () => {
               )}
             </button>
 
-            {data && !data.is_binary && (
+            {showTextCode && data && (
               <button
                 type="button"
                 onClick={handleCopyCode}
@@ -255,15 +397,19 @@ export const FilePreviewModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Truncated banner */}
-        {data?.truncated && (
+        {/* Truncated banner (text files only) */}
+        {showTextCode && data?.truncated && (
           <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-300 shrink-0">
             {t('filePreview.truncatedNotice')}
           </div>
         )}
 
         {/* Body */}
-        <div className="owl-code-surface flex-1 overflow-auto bg-[#14161a] text-[#e6e8ec]">
+        <div
+          className={`owl-code-surface flex-1 overflow-auto text-[#e6e8ec] ${
+            isImagePreview ? 'owl-media-checkerboard' : 'bg-[#14161a]'
+          }`}
+        >
           {loading ? (
             <div className="flex h-full items-center justify-center gap-2 text-sm text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -275,6 +421,86 @@ export const FilePreviewModal: React.FC = () => {
               <p className="text-sm font-medium text-zinc-200">{t('filePreview.loadFailed')}</p>
               <p className="max-w-lg font-mono text-xs text-zinc-400 break-all">{error}</p>
             </div>
+          ) : isImagePreview ? (
+            mediaLoadError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                <FileWarning className="h-8 w-8 text-amber-400" />
+                <p className="text-sm font-medium text-zinc-200">{t('filePreview.imageLoadFailed')}</p>
+                <button
+                  type="button"
+                  onClick={() => void handleReveal()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>{t('filePreview.revealInFolder')}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex min-h-full min-w-full items-center justify-center p-6">
+                <img
+                  src={rawMediaUrl}
+                  alt={displayName}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                      setImageDims({ w: img.naturalWidth, h: img.naturalHeight });
+                    }
+                  }}
+                  onError={() => setMediaLoadError(true)}
+                  onClick={() => setImageZoom((z) => (z === 'fit' ? 1 : 'fit'))}
+                  style={
+                    imageZoom === 'fit'
+                      ? undefined
+                      : {
+                          width: imageDims ? `${Math.round(imageDims.w * imageZoom)}px` : `${Math.round(imageZoom * 100)}%`,
+                          maxWidth: 'none',
+                          maxHeight: 'none',
+                        }
+                  }
+                  className={`rounded-md shadow-2xl transition-all duration-150 ${
+                    imageZoom === 'fit'
+                      ? 'max-h-[calc(82vh-110px)] max-w-full object-contain cursor-zoom-in'
+                      : 'object-contain cursor-zoom-out'
+                  }`}
+                />
+              </div>
+            )
+          ) : isVideoPreview ? (
+            mediaLoadError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                <FileWarning className="h-8 w-8 text-amber-400" />
+                <p className="text-sm font-medium text-zinc-200">{t('filePreview.videoLoadFailed')}</p>
+                <p className="text-xs text-zinc-400">{t('filePreview.binaryDesc')}</p>
+                <button
+                  type="button"
+                  onClick={() => void handleReveal()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>{t('filePreview.revealInFolder')}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex h-full w-full items-center justify-center p-5 bg-[#0d0f12]">
+                <video
+                  key={rawMediaUrl}
+                  src={rawMediaUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    setVideoMeta({
+                      w: v.videoWidth || 0,
+                      h: v.videoHeight || 0,
+                      duration: v.duration || 0,
+                    });
+                  }}
+                  onError={() => setMediaLoadError(true)}
+                  className="max-h-full max-w-full rounded-lg bg-black shadow-2xl outline-none"
+                />
+              </div>
+            )
           ) : data?.is_binary ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
               <FileWarning className="h-8 w-8 text-amber-400" />

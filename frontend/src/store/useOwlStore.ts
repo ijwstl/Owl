@@ -201,6 +201,7 @@ export interface OwlState {
   skillsToolsTab: 'skills' | 'mcp' | 'tools' | 'market';
   commandNoticesBySession: Record<string, CommandNotice[]>;
   pendingDroppedFiles: DroppedFileItem[];
+  compactingBySession: Record<string, boolean>;
 
   // Workbench UI State
   activeAppView: AppView;
@@ -238,6 +239,7 @@ export interface OwlState {
   setSseConnected: (connected: boolean) => void;
   handleBusEvent: (evt: BusEvent) => void;
   flushQueuedDeltas: () => void;
+  attachDroppedFiles: (items: DroppedFileItem[]) => void;
   consumePendingDroppedFiles: () => DroppedFileItem[];
 
   // Actions: Sessions & Messaging
@@ -365,6 +367,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   skillsToolsTab: 'skills',
   commandNoticesBySession: {},
   pendingDroppedFiles: [],
+  compactingBySession: {},
 
   activeAppView: 'workbench',
   activePluginAppId: null,
@@ -508,7 +511,36 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   refreshSessions: async () => {
     try {
       const sessions = await owlApi.listSessions();
-      set({ sessions });
+      const validIds = new Set(sessions.map((item) => item.id));
+      let nextActiveToLoad: string | null = null;
+      set((s) => {
+        const nextEvents: Record<string, SessionEvent[]> = {};
+        for (const [sid, evs] of Object.entries(s.eventsBySession)) {
+          if (validIds.has(sid)) nextEvents[sid] = evs;
+        }
+        const nextStats: Record<string, SessionStats> = {};
+        for (const [sid, st] of Object.entries(s.sessionStatsById)) {
+          if (validIds.has(sid)) nextStats[sid] = st;
+        }
+        const nextApprovals = s.pendingApprovals.filter(
+          (a) => validIds.has(a.session_id) || (a.origin_session_id && validIds.has(a.origin_session_id))
+        );
+        let nextActive = s.activeSessionId;
+        if (nextActive && !validIds.has(nextActive)) {
+          nextActive = sessions[0]?.id ?? null;
+          nextActiveToLoad = nextActive;
+        }
+        return {
+          sessions,
+          eventsBySession: nextEvents,
+          sessionStatsById: nextStats,
+          pendingApprovals: nextApprovals,
+          activeSessionId: nextActive,
+        };
+      });
+      if (nextActiveToLoad) {
+        await get().selectSession(nextActiveToLoad);
+      }
     } catch {
       // ignore
     }
@@ -1030,9 +1062,40 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'app.navigate': {
+        const p = parseJsonSafe<{ action?: string; target?: string }>(evt.payload);
+        const action = p?.action ?? '';
+        const target = p?.target ?? '';
+        if (action === 'new_chat' || target === 'new_chat') {
+          get().setActiveAppView('workbench');
+          void get().createSession({ mode: 'chat' });
+        } else if (action === 'open_session' && target) {
+          get().setActiveAppView('workbench');
+          void get().selectSession(target);
+        } else if (
+          target === 'workbench' ||
+          target === 'memory' ||
+          target === 'skills' ||
+          target === 'schedules' ||
+          target === 'analytics' ||
+          target === 'plugins' ||
+          target === 'settings'
+        ) {
+          get().setActiveAppView(target);
+        }
+        return;
+      }
+
       default:
         break;
     }
+  },
+
+  attachDroppedFiles: (items: DroppedFileItem[]) => {
+    if (!items.length) return;
+    set((s) => ({
+      pendingDroppedFiles: [...s.pendingDroppedFiles, ...items],
+    }));
   },
 
   consumePendingDroppedFiles: () => {
@@ -1423,6 +1486,15 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   sendMessage: async (sessionId, content) => {
     const trimmed = content.trim();
     if (!trimmed) return;
+    if (get().compactingBySession[sessionId]) {
+      return;
+    }
+    const isCompactCmd = /^\/compact(?:\s|$)/i.test(trimmed);
+    if (isCompactCmd) {
+      set((s) => ({
+        compactingBySession: { ...s.compactingBySession, [sessionId]: true },
+      }));
+    }
     try {
       const res = await owlApi.sendMessage(sessionId, {
         content: trimmed,
@@ -1485,6 +1557,14 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         title: i18n.t('toasts.sendFailed'),
         description: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      if (isCompactCmd) {
+        set((s) => {
+          const next = { ...s.compactingBySession };
+          delete next[sessionId];
+          return { compactingBySession: next };
+        });
+      }
     }
   },
 

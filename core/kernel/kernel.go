@@ -104,6 +104,8 @@ type Kernel struct {
 	saveFilePicker  SaveFilePicker
 	themeHook       WindowThemeHook
 	maximizeHook    WindowMaximizeHook
+	trayActionHook  TrayActionHook
+	devToolsHook    DevToolsHook
 
 	closeOnce sync.Once
 }
@@ -123,6 +125,13 @@ type WindowThemeHook func(theme string)
 
 // WindowMaximizeHook toggles non-fullscreen native window maximize/zoom (macOS Zoom / Windows Maximize).
 type WindowMaximizeHook func()
+
+// TrayActionHook handles user actions triggered from the desktop system tray popover window
+// (e.g. open, navigate, new_chat, open_session, quit).
+type TrayActionHook func(action, target string)
+
+// DevToolsHook opens the native desktop WebView inspector / DevTools panel when available.
+type DevToolsHook func()
 
 // SetDirectoryPicker registers the host OS directory picker implementation.
 func (k *Kernel) SetDirectoryPicker(fn DirectoryPicker) {
@@ -219,6 +228,55 @@ func (k *Kernel) ToggleWindowMaximize() {
 	if fn != nil {
 		fn()
 	}
+}
+
+// SetTrayActionHook registers a desktop shell callback for actions emitted by the system tray popover.
+func (k *Kernel) SetTrayActionHook(fn TrayActionHook) {
+	k.pickerMu.Lock()
+	k.trayActionHook = fn
+	k.pickerMu.Unlock()
+}
+
+// DispatchTrayAction forwards an action from the tray popover UI to the native desktop shell,
+// falling back to publishing an EventBus navigation event in headless/web mode.
+func (k *Kernel) DispatchTrayAction(action, target string) {
+	action = strings.TrimSpace(action)
+	target = strings.TrimSpace(target)
+	k.pickerMu.RLock()
+	fn := k.trayActionHook
+	k.pickerMu.RUnlock()
+	if fn != nil {
+		fn(action, target)
+		return
+	}
+	if k.Bus != nil && (action == "navigate" || action == "new_chat" || action == "open_session") {
+		k.Bus.Publish(session.BusEvent{
+			Type: session.BusEventAppNavigate,
+			Payload: map[string]string{
+				"action": action,
+				"target": target,
+			},
+		})
+	}
+}
+
+// SetDevToolsHook registers a desktop shell callback to open WebView DevTools.
+func (k *Kernel) SetDevToolsHook(fn DevToolsHook) {
+	k.pickerMu.Lock()
+	k.devToolsHook = fn
+	k.pickerMu.Unlock()
+}
+
+// OpenDevTools invokes the registered native WebView DevTools opener if available.
+func (k *Kernel) OpenDevTools() bool {
+	k.pickerMu.RLock()
+	fn := k.devToolsHook
+	k.pickerMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	fn()
+	return true
 }
 
 // New bootstraps the complete pure-Go Owl microkernel:

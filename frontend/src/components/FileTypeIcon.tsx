@@ -4,6 +4,8 @@ import {
   Database,
   FileCode2,
   FileText,
+  Film,
+  Image as ImageIcon,
   Settings2,
   Terminal,
 } from 'lucide-react';
@@ -174,6 +176,25 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'markdown':
     case 'txt':
       return <FileText className={`${className} shrink-0 text-sky-400`} aria-hidden="true" />;
+
+    case 'png':
+    case 'jpg':
+    case 'jpeg':
+    case 'gif':
+    case 'webp':
+    case 'bmp':
+    case 'ico':
+    case 'avif':
+      return <ImageIcon className={`${className} shrink-0 text-emerald-500 dark:text-emerald-400`} aria-hidden="true" />;
+
+    case 'mp4':
+    case 'm4v':
+    case 'mov':
+    case 'webm':
+    case 'ogv':
+    case 'mkv':
+    case 'avi':
+      return <Film className={`${className} shrink-0 text-sky-500 dark:text-sky-400`} aria-hidden="true" />;
 
     default:
       return <FileCode2 className={`${className} shrink-0 text-zinc-400`} aria-hidden="true" />;

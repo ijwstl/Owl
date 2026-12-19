@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Cpu,
@@ -25,7 +25,13 @@ export const SettingsView: React.FC = () => {
   const activeTab = useOwlStore((s) => s.settingsTab);
   const setActiveTab = useOwlStore((s) => s.setSettingsTab);
 
-  const pluginSettingPages = useSlotEntries('settings.pages');
+  // Only surface renderable plugin settings pages (iframe / declarative), excluding native
+  // metadata-only registrations such as `builtin.settings.core`.
+  const pluginSettingPages = useSlotEntries('settings.pages').filter(
+    (entry) =>
+      (entry.tier === 'iframe' && Boolean(entry.iframe)) ||
+      (entry.tier === 'declarative' && Boolean(entry.declarative))
+  );
   const lockedCount = config?.locked_paths?.length ?? 0;
 
   const builtinTabs: Array<{ id: BuiltinSettingsTab; label: string; icon: React.ReactNode }> = [
@@ -49,6 +55,12 @@ export const SettingsView: React.FC = () => {
 
   const isBuiltin = (tab: string): tab is BuiltinSettingsTab =>
     builtinTabs.some((item) => item.id === tab);
+
+  useEffect(() => {
+    if (!isBuiltin(activeTab) && !pluginSettingPages.some((p) => p.id === activeTab)) {
+      setActiveTab('models');
+    }
+  }, [activeTab, pluginSettingPages, setActiveTab]);
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas">
@@ -124,7 +136,12 @@ export const SettingsView: React.FC = () => {
 
       {/* Main settings content */}
       <main className="flex-1 overflow-y-auto p-6">
-        <div className={activeTab === 'diagnostics' ? 'mx-auto max-w-6xl' : 'mx-auto max-w-4xl'}>
+        <div
+          key={activeTab}
+          className={`owl-view-enter ${
+            activeTab === 'diagnostics' ? 'mx-auto max-w-6xl' : 'mx-auto max-w-4xl'
+          }`}
+        >
           {activeTab === 'models' && <ModelsSettingsTab />}
           {activeTab === 'runtime' && <RuntimeSettingsTab />}
           {activeTab === 'portability' && <PortabilityTab />}

@@ -84,18 +84,32 @@ func (s *Scheduler) CompactSession(ctx context.Context, sessionID, focus string)
 		return nil, ErrSessionBusy
 	}
 
-	// Also confirm no active runner goroutine is executing for this session.
+	// Also confirm no active runner goroutine or concurrent compaction is executing for this session.
 	s.mu.Lock()
+	if s.compacting == nil {
+		s.compacting = make(map[string]struct{})
+	}
+	if _, already := s.compacting[sessionID]; already {
+		s.mu.Unlock()
+		return nil, ErrSessionBusy
+	}
 	runner := s.runners[sessionID]
-	s.mu.Unlock()
 	if runner != nil {
 		runner.mu.Lock()
 		running := runner.running
 		runner.mu.Unlock()
 		if running {
+			s.mu.Unlock()
 			return nil, ErrSessionBusy
 		}
 	}
+	s.compacting[sessionID] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.compacting, sessionID)
+		s.mu.Unlock()
+	}()
 
 	events, err := s.store.ListActiveBranchEvents(ctx, sessionID)
 	if err != nil {

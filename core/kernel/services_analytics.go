@@ -81,15 +81,36 @@ type UsageSummary struct {
 	ByWorkspace       []WorkspaceUsageStat `json:"by_workspace"`
 }
 
-// TraySnapshot provides compact real-time metrics for the macOS/Linux system tray menu.
+// TraySessionItem summarizes a recent root session for the system tray popover activity tab.
+type TraySessionItem struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Status        string `json:"status"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
+	UpdatedAt     int64  `json:"updated_at"`
+}
+
+// TraySnapshot provides real-time metrics for the macOS/Windows/Linux system tray popover.
 type TraySnapshot struct {
-	TodayTokens      int64 `json:"today_tokens"`
-	TotalTokens      int64 `json:"total_tokens"`
-	TodayRequests    int   `json:"today_requests"`
-	TotalSessions    int   `json:"total_sessions"`
-	RunningSessions  int   `json:"running_sessions"`
-	PendingApprovals int   `json:"pending_approvals"`
-	EnabledSchedules int   `json:"enabled_schedules"`
+	AppName            string            `json:"app_name"`
+	TodayTokens        int64             `json:"today_tokens"`
+	TodayPromptTokens  int64             `json:"today_prompt_tokens"`
+	TodayOutputTokens  int64             `json:"today_output_tokens"`
+	TotalTokens        int64             `json:"total_tokens"`
+	TodayRequests      int               `json:"today_requests"`
+	CacheHitRate       float64           `json:"cache_hit_rate"`
+	AvgTokensPerSec    float64           `json:"avg_tokens_per_sec"`
+	TotalSessions      int               `json:"total_sessions"`
+	RunningSessions    int               `json:"running_sessions"`
+	PendingApprovals   int               `json:"pending_approvals"`
+	EnabledSchedules   int               `json:"enabled_schedules"`
+	RunningJobs        int               `json:"running_jobs"`
+	ConnectedMCPCount  int               `json:"connected_mcp_count"`
+	TotalMCPCount      int               `json:"total_mcp_count"`
+	EnabledSkillsCount int               `json:"enabled_skills_count"`
+	WorkspaceCount     int               `json:"workspace_count"`
+	DailyTrend         []DailyUsagePoint `json:"daily_trend,omitempty"`
+	RecentSessions     []TraySessionItem `json:"recent_sessions,omitempty"`
 }
 
 // AnalyticsService aggregates model, token, cache, speed, and session usage statistics directly from SQLite.
@@ -403,10 +424,14 @@ func (s *AnalyticsService) GetUsageSummary(ctx context.Context, rangeStr string)
 	return summary, nil
 }
 
-// GetTraySnapshot returns a lightweight metrics snapshot for the native macOS/Linux system tray menu.
+// GetTraySnapshot returns a lightweight metrics snapshot for the native macOS/Windows/Linux system tray popover.
 func (s *AnalyticsService) GetTraySnapshot(ctx context.Context) (*TraySnapshot, error) {
 	ctx = defaultCtx(ctx)
 	today, err := s.GetUsageSummary(ctx, "today")
+	if err != nil {
+		return nil, err
+	}
+	week, err := s.GetUsageSummary(ctx, "7d")
 	if err != nil {
 		return nil, err
 	}
@@ -414,14 +439,107 @@ func (s *AnalyticsService) GetTraySnapshot(ctx context.Context) (*TraySnapshot, 
 	if err != nil {
 		return nil, err
 	}
+
+	appName := "Owl"
+	if s.k.Config != nil {
+		if cfg := s.k.Config.Current(); cfg != nil && strings.TrimSpace(cfg.AppName) != "" {
+			appName = cfg.AppName
+		}
+	}
+
+	wsNames := make(map[string]string)
+	wsCount := 0
+	if s.k.Workspaces != nil {
+		if wsList, werr := s.k.Workspaces.List(ctx); werr == nil {
+			wsCount = len(wsList)
+			for _, ws := range wsList {
+				wsNames[ws.ID] = ws.Name
+			}
+		}
+	}
+
+	runningJobs := 0
+	if s.k.Jobs != nil {
+		if jobList, jerr := s.k.Jobs.ListBySession(ctx, ""); jerr == nil {
+			for _, j := range jobList {
+				if j.Status == "running" {
+					runningJobs++
+				}
+			}
+		}
+	}
+
+	connectedMCP := 0
+	totalMCP := 0
+	if s.k.MCP != nil {
+		if servers, merr := s.k.MCP.ListServers(ctx, "", ""); merr == nil {
+			totalMCP = len(servers)
+			for _, srv := range servers {
+				if srv.Status == "connected" {
+					connectedMCP++
+				}
+			}
+		}
+	}
+
+	enabledSkills := 0
+	if s.k.Skills != nil {
+		if skills, serr := s.k.Skills.ListSkills(ctx, "global", ""); serr == nil {
+			for _, sk := range skills {
+				if sk.Enabled {
+					enabledSkills++
+				}
+			}
+		}
+	}
+
+	recent := make([]TraySessionItem, 0, 5)
+	if s.k.Sessions != nil {
+		if list, lerr := s.k.Sessions.ListSessions(ctx, session.ListSessionsFilter{
+			IncludeSubagents: false,
+			Limit:            5,
+		}); lerr == nil {
+			for _, sess := range list {
+				recent = append(recent, TraySessionItem{
+					ID:            sess.ID,
+					Title:         sess.Title,
+					Status:        string(sess.Status),
+					WorkspaceName: wsNames[sess.WorkspaceID],
+					UpdatedAt:     sess.UpdatedAt,
+				})
+			}
+		}
+	}
+
+	cacheRate := today.CacheHitRate
+	if today.TotalPromptTokens == 0 {
+		cacheRate = all.CacheHitRate
+	}
+	avgTps := today.AvgTokensPerSec
+	if avgTps == 0 {
+		avgTps = all.AvgTokensPerSec
+	}
+
 	return &TraySnapshot{
-		TodayTokens:      today.TotalTokens,
-		TotalTokens:      all.TotalTokens,
-		TodayRequests:    today.TotalRequests,
-		TotalSessions:    all.TotalSessions,
-		RunningSessions:  all.RunningSessions,
-		PendingApprovals: all.PendingApprovals,
-		EnabledSchedules: all.EnabledSchedules,
+		AppName:            appName,
+		TodayTokens:        today.TotalTokens,
+		TodayPromptTokens:  today.TotalPromptTokens,
+		TodayOutputTokens:  today.TotalOutputTokens,
+		TotalTokens:        all.TotalTokens,
+		TodayRequests:      today.TotalRequests,
+		CacheHitRate:       cacheRate,
+		AvgTokensPerSec:    avgTps,
+		TotalSessions:      all.TotalSessions,
+		RunningSessions:    all.RunningSessions,
+		PendingApprovals:   all.PendingApprovals,
+		EnabledSchedules:   all.EnabledSchedules,
+		RunningJobs:        runningJobs,
+		ConnectedMCPCount:  connectedMCP,
+		TotalMCPCount:      totalMCP,
+		EnabledSkillsCount: enabledSkills,
+		WorkspaceCount:     wsCount,
+		DailyTrend:         week.Daily,
+		RecentSessions:     recent,
 	}, nil
 }
 

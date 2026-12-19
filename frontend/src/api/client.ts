@@ -50,8 +50,10 @@ import type {
   SessionSearchHit,
   SessionStats,
   SkillRecord,
+  TerminalCompletionResult,
   TerminalSessionMeta,
   ToolMetadata,
+  TraySnapshot,
   UpdateScheduledTaskInput,
   UploadedAttachment,
   UsageRange,
@@ -59,6 +61,7 @@ import type {
   Workspace,
   WorkspaceFileEntry,
   WorkspacePath,
+  WorkspaceTreeEntry,
 } from '../types/owl';
 
 // Optional Wails v3 runtime presence detection (gracefully degrades in standalone Vite dev / browser mode).
@@ -74,12 +77,47 @@ interface WailsGlobal {
 declare global {
   interface Window {
     wails?: WailsGlobal;
+    _wails?: Record<string, unknown>;
     __OWL_API_BASE__?: string;
   }
 }
 
 export function isWailsRuntime(): boolean {
-  return typeof window !== 'undefined' && typeof window.wails === 'object' && window.wails !== null;
+  if (typeof window === 'undefined') return false;
+  return (
+    (typeof window.wails === 'object' && window.wails !== null) ||
+    (typeof window._wails === 'object' && window._wails !== null) ||
+    window.location.protocol === 'wails:' ||
+    window.location.hostname === 'wails.localhost' ||
+    window.location.hostname.endsWith('.wails.localhost')
+  );
+}
+
+let wailsRuntimeInitPromise: Promise<void> | null = null;
+
+/**
+ * Loads Wails v3's host-served `/wails/runtime.js` module when running inside the native
+ * desktop WebView so Wails registers `wails:runtime:ready`, native drag-and-drop
+ * (`window._wails.handlePlatformFileDrop`), and native event bridges.
+ * Safely no-ops in standalone browser / Vite dev mode.
+ */
+export function ensureWailsRuntime(): Promise<void> {
+  if (typeof window === 'undefined' || !isWailsRuntime()) {
+    return Promise.resolve();
+  }
+  if (!wailsRuntimeInitPromise) {
+    const runtimeUrl = '/wails/runtime.js';
+    wailsRuntimeInitPromise = import(/* @vite-ignore */ runtimeUrl)
+      .then((mod) => {
+        if (mod && typeof mod === 'object' && !window.wails) {
+          window.wails = mod as unknown as WailsGlobal;
+        }
+      })
+      .catch(() => {
+        // Ignore in headless/web builds where /wails/runtime.js is not mounted.
+      });
+  }
+  return wailsRuntimeInitPromise;
 }
 
 export function isMacDesktop(): boolean {
@@ -352,6 +390,19 @@ export const owlApi = {
     }
   },
 
+  async dispatchTrayAction(action: string, target?: string): Promise<void> {
+    await requestJson<{ ok: boolean }>('/api/v1/system/tray-action', {
+      method: 'POST',
+      body: JSON.stringify({ action, target: target ?? '' }),
+    });
+  },
+
+  async openDevTools(): Promise<{ ok: boolean; opened: boolean }> {
+    return requestJson<{ ok: boolean; opened: boolean }>('/api/v1/system/open-devtools', {
+      method: 'POST',
+    });
+  },
+
   // Workspaces
   async listWorkspaces(): Promise<Workspace[]> {
     const res = await requestJson<Workspace[] | { items?: Workspace[] }>('/api/v1/workspaces');
@@ -455,6 +506,20 @@ export const owlApi = {
     );
   },
 
+  rawFileUrl(params: {
+    path: string;
+    session_id?: string;
+    workspace_id?: string;
+  }): string {
+    return apiUrl(
+      `/api/v1/workspaces/file-raw${qs({
+        path: params.path,
+        session_id: params.session_id,
+        workspace_id: params.workspace_id,
+      })}`
+    );
+  },
+
   revealFile(input: {
     path: string;
     session_id?: string;
@@ -475,6 +540,15 @@ export const owlApi = {
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/files${qs({
         q: q ?? '',
         limit,
+      })}`
+    );
+    return unwrapList(res);
+  },
+
+  async listWorkspaceTree(workspaceId: string, dir?: string): Promise<WorkspaceTreeEntry[]> {
+    const res = await requestJson<WorkspaceTreeEntry[] | { items?: WorkspaceTreeEntry[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tree${qs({
+        dir: dir ?? '',
       })}`
     );
     return unwrapList(res);
@@ -1362,6 +1436,10 @@ export const owlApi = {
     return requestJson<UsageSummary>(`/api/v1/analytics/usage${qs({ range })}`);
   },
 
+  getTraySnapshot(): Promise<TraySnapshot> {
+    return requestJson<TraySnapshot>('/api/v1/analytics/tray');
+  },
+
   // Embedded Interactive Terminals
   async listTerminals(includeOutput = false): Promise<TerminalSessionMeta[]> {
     const res = await requestJson<TerminalSessionMeta[] | { items?: TerminalSessionMeta[] }>(
@@ -1411,6 +1489,16 @@ export const owlApi = {
     return requestJson<void>(`/api/v1/terminals/${encodeURIComponent(id)}/clear`, {
       method: 'POST',
     });
+  },
+
+  completeTerminal(id: string, line: string): Promise<TerminalCompletionResult> {
+    return requestJson<TerminalCompletionResult>(
+      `/api/v1/terminals/${encodeURIComponent(id)}/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ line }),
+      }
+    );
   },
 
   closeTerminal(id: string): Promise<void> {
@@ -1541,6 +1629,7 @@ const SSE_NAMED_EVENTS = [
   'slots.updated',
   'market.updated',
   'window.files_dropped',
+  'app.navigate',
 ] as const;
 
 export interface EventStreamCallbacks {

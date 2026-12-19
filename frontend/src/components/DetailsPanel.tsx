@@ -44,6 +44,7 @@ import { Switch } from './ui/switch';
 import { Input } from './ui/input';
 import { SimpleSelect } from './ui/select';
 import { TerminalPanel } from './TerminalPanel';
+import { WorkspaceFileTree } from './WorkspaceFileTree';
 
 const LAYER_BAR_CLASSES: Record<string, string> = {
   P0: 'bg-zinc-400',
@@ -124,6 +125,20 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const jobsContainerRef = useRef<HTMLDivElement | null>(null);
   const logContainerRef = useRef<HTMLPreElement | null>(null);
   const stickyLogBottomRef = useRef(true);
+
+  // Draggable vertical split ratio between workspace config (top) and VS Code-style file tree (bottom)
+  const [wsSplitRatio, setWsSplitRatio] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem('owl.workspaceSplitRatio');
+      const parsed = raw ? parseFloat(raw) : NaN;
+      if (!Number.isNaN(parsed)) return Math.min(0.75, Math.max(0.22, parsed));
+    } catch {
+      // ignore
+    }
+    return 0.44;
+  });
+  const [draggingWsSplit, setDraggingWsSplit] = useState(false);
+  const wsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -241,6 +256,47 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
       }
     },
     [draggingJobsSplit]
+  );
+
+  const handleWsSplitPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const container = wsContainerRef.current;
+    if (!container) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraggingWsSplit(true);
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+  }, []);
+
+  const handleWsSplitPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingWsSplit || !wsContainerRef.current) return;
+      const rect = wsContainerRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const next = Math.min(0.75, Math.max(0.22, (e.clientY - rect.top) / rect.height));
+      setWsSplitRatio(next);
+      try {
+        window.localStorage.setItem('owl.workspaceSplitRatio', next.toFixed(3));
+      } catch {
+        // ignore
+      }
+    },
+    [draggingWsSplit]
+  );
+
+  const handleWsSplitPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!draggingWsSplit) return;
+      setDraggingWsSplit(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    },
+    [draggingWsSplit]
   );
 
   const loadCapabilities = useCallback(async () => {
@@ -457,7 +513,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   return (
     <aside
       style={{ width }}
-      className="flex h-full shrink-0 flex-col border-l border-hairline bg-panel"
+      className="owl-panel-enter-right flex h-full shrink-0 flex-col border-l border-hairline bg-panel"
     >
       {/* Panel Header */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-hairline px-2 select-none">
@@ -501,7 +557,9 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
         {/* TAB 1: Background Jobs */}
         <div
           className={
-            rightPanelTab === 'jobs' ? 'flex h-full flex-col overflow-hidden' : 'hidden'
+            rightPanelTab === 'jobs'
+              ? 'owl-view-enter flex h-full flex-col overflow-hidden'
+              : 'hidden'
           }
         >
           <div className="flex items-center justify-between border-b border-hairline px-3.5 py-2 text-xs text-ink-muted">
@@ -721,7 +779,9 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
         {/* TAB 1.5: Interactive Multi-Tab Terminal */}
         <div
           className={
-            rightPanelTab === 'terminal' ? 'flex h-full flex-col overflow-hidden' : 'hidden'
+            rightPanelTab === 'terminal'
+              ? 'owl-view-enter flex h-full flex-col overflow-hidden'
+              : 'hidden'
           }
         >
           <TerminalPanel activeWorkspace={activeWorkspace} />
@@ -730,7 +790,9 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
         {/* TAB 2: Prompt Composition Inspector (No raw P0-P4 jargon) */}
         <div
           className={
-            rightPanelTab === 'prompt' ? 'flex h-full flex-col overflow-hidden' : 'hidden'
+            rightPanelTab === 'prompt'
+              ? 'owl-view-enter flex h-full flex-col overflow-hidden'
+              : 'hidden'
           }
         >
           <div className="flex items-center justify-between border-b border-hairline px-3.5 py-2">
@@ -879,11 +941,11 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
           )}
         </div>
 
-        {/* TAB 3: Workspace Paths (Native Picker) & Memory Governance */}
+        {/* TAB 3: Workspace Paths (Top) & VS Code-Style Project File Explorer (Bottom) */}
         <div
           className={
             rightPanelTab === 'workspace'
-              ? 'flex h-full flex-col overflow-y-auto p-3.5 space-y-5'
+              ? 'owl-view-enter flex h-full flex-col overflow-hidden'
               : 'hidden'
           }
         >
@@ -893,222 +955,255 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
               <p className="text-sm text-ink-secondary">{t('details.noWorkspaceBound')}</p>
             </div>
           ) : (
-            <>
-              <div className="rounded-lg border border-hairline bg-elevated p-3.5 space-y-2">
-                {editingWsMeta ? (
-                  <form onSubmit={handleSaveWsMeta} className="space-y-2.5">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] text-ink-muted">
-                        {t('sidebar.projectNameLabel')}
-                      </label>
-                      <Input
-                        autoFocus
-                        required
-                        value={wsNameDraft}
-                        onChange={(e) => setWsNameDraft(e.target.value)}
-                        placeholder={t('sidebar.projectNamePlaceholder')}
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-[11px] text-ink-muted">
-                        {t('sidebar.projectDescLabel')}
-                      </label>
-                      <Input
-                        value={wsDescDraft}
-                        onChange={(e) => setWsDescDraft(e.target.value)}
-                        placeholder={t('sidebar.projectDescPlaceholder')}
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={wsBusy}
-                        onClick={() => {
-                          setEditingWsMeta(false);
-                          setWsNameDraft(activeWorkspace.name);
-                          setWsDescDraft(activeWorkspace.description ?? '');
-                        }}
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        {t('common.cancel')}
-                      </Button>
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={wsBusy || !wsNameDraft.trim()}
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        {wsBusy ? t('common.saving') : t('common.save')}
-                      </Button>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-1">
-                      <h4 className="text-sm font-semibold text-ink truncate">
-                        {activeWorkspace.name}
-                      </h4>
-                      {activeWorkspace.description && (
-                        <p className="text-xs text-ink-secondary">{activeWorkspace.description}</p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWsNameDraft(activeWorkspace.name);
-                        setWsDescDraft(activeWorkspace.description ?? '');
-                        setEditingWsMeta(true);
-                      }}
-                      title={t('details.editWorkspaceMeta')}
-                      className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors shrink-0"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Mounted Folders */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-ink-muted">
-                    {t('details.workspacePathsTitle')} ({activeWorkspace.paths?.length ?? 0})
-                  </span>
-                  <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
-                    <Switch checked={newPathReadonly} onCheckedChange={setNewPathReadonly} />
-                    <span>{t('common.readonly')}</span>
-                  </label>
-                </div>
-
-                <div className="space-y-2">
-                  {(activeWorkspace.paths ?? []).map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated px-3 py-2"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <Badge variant={p.readonly ? 'warning' : 'success'}>
-                          {p.readonly ? t('common.readonly') : t('common.readwrite')}
-                        </Badge>
-                        <p className="font-mono text-xs text-ink truncate" title={p.path}>
-                          {p.path}
-                        </p>
+            <div ref={wsContainerRef} className="flex flex-1 flex-col min-h-0 overflow-hidden">
+              {/* Upper Half: Project Metadata, Mounted Folders & Memory Settings */}
+              <div
+                style={{ flexBasis: `${Math.round(wsSplitRatio * 100)}%` }}
+                className="min-h-[120px] shrink-0 overflow-y-auto p-3 space-y-3.5"
+              >
+                <div className="rounded-lg border border-hairline bg-elevated p-3 space-y-2">
+                  {editingWsMeta ? (
+                    <form onSubmit={handleSaveWsMeta} className="space-y-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-ink-muted">
+                          {t('sidebar.projectNameLabel')}
+                        </label>
+                        <Input
+                          autoFocus
+                          required
+                          value={wsNameDraft}
+                          onChange={(e) => setWsNameDraft(e.target.value)}
+                          placeholder={t('sidebar.projectNamePlaceholder')}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-ink-muted">
+                          {t('sidebar.projectDescLabel')}
+                        </label>
+                        <Input
+                          value={wsDescDraft}
+                          onChange={(e) => setWsDescDraft(e.target.value)}
+                          placeholder={t('sidebar.projectDescPlaceholder')}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={wsBusy}
+                          onClick={() => {
+                            setEditingWsMeta(false);
+                            setWsNameDraft(activeWorkspace.name);
+                            setWsDescDraft(activeWorkspace.description ?? '');
+                          }}
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          {t('common.cancel')}
+                        </Button>
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={wsBusy || !wsNameDraft.trim()}
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          {wsBusy ? t('common.saving') : t('common.save')}
+                        </Button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <h4 className="text-sm font-semibold text-ink truncate">
+                          {activeWorkspace.name}
+                        </h4>
+                        {activeWorkspace.description && (
+                          <p className="text-xs text-ink-secondary">{activeWorkspace.description}</p>
+                        )}
                       </div>
                       <button
                         type="button"
-                        onClick={() => void handleOpenPathFolder(p.id)}
-                        title={t('sidebar.openFolder')}
-                        className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover transition-colors"
+                        onClick={() => {
+                          setWsNameDraft(activeWorkspace.name);
+                          setWsDescDraft(activeWorkspace.description ?? '');
+                          setEditingWsMeta(true);
+                        }}
+                        title={t('details.editWorkspaceMeta')}
+                        className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors shrink-0"
                       >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePathReadonly(p.id, !p.readonly)}
-                        title={p.readonly ? t('common.readwrite') : t('common.readonly')}
-                        className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover"
-                      >
-                        {p.readonly ? (
-                          <Lock className="h-3.5 w-3.5 text-amber-400" />
-                        ) : (
-                          <Unlock className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRemovePath(p.id)}
-                        title={t('common.delete')}
-                        className="p-1.5 text-ink-muted hover:text-rose-400 rounded hover:bg-hover"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Pencil className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  ))}
-                </div>
-
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={pickingFolder}
-                  onClick={() => void handlePickAndAddFolders()}
-                  className="w-full justify-center border-dashed border-hairline-strong"
-                >
-                  <FolderPlus className="h-4 w-4" />
-                  <span>
-                    {pickingFolder ? t('sidebar.pickingFolders') : t('details.addFolderBtn')}
-                  </span>
-                </Button>
-
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setShowManualPath((v) => !v)}
-                    className="text-xs text-ink-muted hover:text-ink underline-offset-2 hover:underline"
-                  >
-                    {t('sidebar.manualPathToggle')}
-                  </button>
-                  {showManualPath && (
-                    <form onSubmit={handleAddManualPath} className="mt-2 flex items-center gap-2">
-                      <Input
-                        value={manualPathInput}
-                        onChange={(e) => setManualPathInput(e.target.value)}
-                        placeholder={t('sidebar.manualPathPlaceholder')}
-                        className="font-mono text-xs h-8"
-                      />
-                      <Button
-                        type="submit"
-                        variant="secondary"
-                        size="sm"
-                        disabled={wsBusy || !manualPathInput.trim()}
-                      >
-                        {t('common.add')}
-                      </Button>
-                    </form>
                   )}
                 </div>
-              </div>
 
-              {/* Project Memory Governance */}
-              <div className="space-y-3 border-t border-hairline pt-4">
-                <span className="text-xs font-medium text-ink-muted">
-                  {t('details.workspaceMemoryTitle')}
-                </span>
+                {/* Mounted Folders */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-ink-muted">
+                      {t('details.workspacePathsTitle')} ({activeWorkspace.paths?.length ?? 0})
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
+                      <Switch checked={newPathReadonly} onCheckedChange={setNewPathReadonly} />
+                      <span>{t('common.readonly')}</span>
+                    </label>
+                  </div>
 
-                <div className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3.5 py-2.5">
-                  <span className="text-sm text-ink">{t('details.workspaceMemoryEnabled')}</span>
-                  <Switch
-                    checked={activeWorkspace.memory_enabled}
-                    onCheckedChange={(checked) =>
-                      void handleUpdateWsMemory({ memory_enabled: checked })
-                    }
-                  />
+                  <div className="space-y-1.5">
+                    {(activeWorkspace.paths ?? []).map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <Badge variant={p.readonly ? 'warning' : 'success'}>
+                            {p.readonly ? t('common.readonly') : t('common.readwrite')}
+                          </Badge>
+                          <p className="font-mono text-xs text-ink truncate" title={p.path}>
+                            {p.path}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenPathFolder(p.id)}
+                          title={t('sidebar.openFolder')}
+                          className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover transition-colors"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTogglePathReadonly(p.id, !p.readonly)}
+                          title={p.readonly ? t('common.readwrite') : t('common.readonly')}
+                          className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover"
+                        >
+                          {p.readonly ? (
+                            <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                          ) : (
+                            <Unlock className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemovePath(p.id)}
+                          title={t('common.delete')}
+                          className="p-1.5 text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 rounded hover:bg-hover"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={pickingFolder}
+                    onClick={() => void handlePickAndAddFolders()}
+                    className="w-full justify-center border-dashed border-hairline-strong"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    <span>
+                      {pickingFolder ? t('sidebar.pickingFolders') : t('details.addFolderBtn')}
+                    </span>
+                  </Button>
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowManualPath((v) => !v)}
+                      className="text-xs text-ink-muted hover:text-ink underline-offset-2 hover:underline"
+                    >
+                      {t('sidebar.manualPathToggle')}
+                    </button>
+                    {showManualPath && (
+                      <form onSubmit={handleAddManualPath} className="mt-2 flex items-center gap-2">
+                        <Input
+                          value={manualPathInput}
+                          onChange={(e) => setManualPathInput(e.target.value)}
+                          placeholder={t('sidebar.manualPathPlaceholder')}
+                          className="font-mono text-xs h-8"
+                        />
+                        <Button
+                          type="submit"
+                          variant="secondary"
+                          size="sm"
+                          disabled={wsBusy || !manualPathInput.trim()}
+                        >
+                          {t('common.add')}
+                        </Button>
+                      </form>
+                    )}
+                  </div>
                 </div>
 
-                <SimpleSelect
-                  value={activeWorkspace.memory_storage_mode}
-                  onValueChange={(v) =>
-                    void handleUpdateWsMemory({
-                      memory_storage_mode: v as MemoryStorageMode,
-                    })
-                  }
-                  options={[
-                    { value: 'app_data', label: t('details.storageModeAppData') },
-                    { value: 'workspace_dot_owl', label: t('details.storageModeDotOwl') },
-                  ]}
+                {/* Project Memory Governance */}
+                <div className="space-y-2 border-t border-hairline pt-3">
+                  <span className="text-xs font-medium text-ink-muted">
+                    {t('details.workspaceMemoryTitle')}
+                  </span>
+
+                  <div className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3 py-2">
+                    <span className="text-xs text-ink">{t('details.workspaceMemoryEnabled')}</span>
+                    <Switch
+                      checked={activeWorkspace.memory_enabled}
+                      onCheckedChange={(checked) =>
+                        void handleUpdateWsMemory({ memory_enabled: checked })
+                      }
+                    />
+                  </div>
+
+                  <SimpleSelect
+                    value={activeWorkspace.memory_storage_mode}
+                    onValueChange={(v) =>
+                      void handleUpdateWsMemory({
+                        memory_storage_mode: v as MemoryStorageMode,
+                      })
+                    }
+                    className="h-8 text-xs"
+                    options={[
+                      { value: 'app_data', label: t('details.storageModeAppData') },
+                      { value: 'workspace_dot_owl', label: t('details.storageModeDotOwl') },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {/* Draggable Horizontal Splitter */}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label={t('details.resizeWorkspaceSplit')}
+                onPointerDown={handleWsSplitPointerDown}
+                onPointerMove={handleWsSplitPointerMove}
+                onPointerUp={handleWsSplitPointerUp}
+                onPointerCancel={handleWsSplitPointerUp}
+                className={`group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center border-y border-hairline transition-colors select-none ${
+                  draggingWsSplit ? 'bg-active' : 'bg-panel hover:bg-hover'
+                }`}
+              >
+                <span
+                  className={`h-0.5 w-10 rounded-full transition-colors ${
+                    draggingWsSplit
+                      ? 'bg-ink'
+                      : 'bg-ink-muted/40 group-hover:bg-ink-muted'
+                  }`}
                 />
               </div>
-            </>
+
+              {/* Lower Half: VS Code-Style Project File Tree Explorer */}
+              <WorkspaceFileTree workspace={activeWorkspace} sessionId={activeSessionId} />
+            </div>
           )}
         </div>
 
         {/* TAB 4: Active Extensions & Capabilities for Current Session / Project */}
         <div
           className={`h-full overflow-y-auto p-3.5 space-y-4 ${
-            rightPanelTab === 'capabilities' ? '' : 'hidden'
+            rightPanelTab === 'capabilities' ? 'owl-view-enter' : 'hidden'
           }`}
         >
           {!activeSessionId ? (

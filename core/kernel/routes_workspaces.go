@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -115,6 +117,38 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, res)
 		})
 
+		ws.GET("/file-raw", func(c *gin.Context) {
+			absPath, mimeType, err := svc.Workspaces.ResolvePreviewFile(
+				c.Request.Context(),
+				c.Query("path"),
+				c.Query("session_id"),
+				c.Query("workspace_id"),
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			f, err := os.Open(absPath)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			defer func() { _ = f.Close() }()
+
+			info, err := f.Stat()
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("Cache-Control", "private, max-age=60")
+			if mimeType != "" {
+				c.Header("Content-Type", mimeType)
+			}
+			http.ServeContent(c.Writer, c.Request, filepath.Base(absPath), info.ModTime(), f)
+		})
+
 		ws.POST("/reveal-file", func(c *gin.Context) {
 			var body struct {
 				Path        string `json:"path"`
@@ -145,6 +179,15 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 		ws.GET("/:id/files", func(c *gin.Context) {
 			limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
 			list, err := svc.Workspaces.SearchFiles(c.Request.Context(), c.Param("id"), c.Query("q"), limit)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, list)
+		})
+
+		ws.GET("/:id/tree", func(c *gin.Context) {
+			list, err := svc.Workspaces.ListDirectory(c.Request.Context(), c.Param("id"), c.Query("dir"))
 			if err != nil {
 				respondServiceError(c, err)
 				return

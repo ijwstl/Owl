@@ -238,6 +238,14 @@ func (s *AppService) ToggleWindowMaximize() {
 	s.k.ToggleWindowMaximize()
 }
 
+func (s *AppService) DispatchTrayAction(action, target string) {
+	s.k.DispatchTrayAction(action, target)
+}
+
+func (s *AppService) OpenDevTools() bool {
+	return s.k.OpenDevTools()
+}
+
 // ---------------------------------------------------------------------------
 // 2. WorkspaceService
 // ---------------------------------------------------------------------------
@@ -285,7 +293,93 @@ func (s *WorkspaceService) SetPathReadonly(ctx context.Context, workspaceID, pat
 }
 
 func (s *WorkspaceService) Delete(ctx context.Context, id string) error {
-	return s.k.Workspaces.Delete(defaultCtx(ctx), id)
+	ctx = defaultCtx(ctx)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: workspace %s", sdk.ErrNotFound, id)
+	}
+
+	// 1. Collect all sessions belonging to this workspace so active runs can be stopped cleanly.
+	var sessionIDs []string
+	if s.k.DB != nil {
+		if rows, err := s.k.DB.Reader().QueryContext(ctx, `SELECT id FROM sessions WHERE workspace_id = ?`, id); err == nil {
+			for rows.Next() {
+				var sid string
+				if scanErr := rows.Scan(&sid); scanErr == nil && strings.TrimSpace(sid) != "" {
+					sessionIDs = append(sessionIDs, sid)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
+	// 2. Cancel running sessions / active jobs / pending approvals owned by this workspace.
+	if s.k.Scheduler != nil {
+		for _, sid := range sessionIDs {
+			_ = s.k.Scheduler.CancelSession(ctx, sid)
+		}
+	}
+
+	// 3. Disconnect any live workspace-scoped MCP servers.
+	if s.k.MCP != nil {
+		if servers, err := s.k.MCP.ListServers(ctx, "workspace", id); err == nil {
+			for _, srv := range servers {
+				_ = s.k.MCP.DisconnectServer(srv.ID)
+			}
+		}
+	}
+
+	// 4. Close any embedded terminals scoped to this workspace.
+	if s.k.Terminals != nil {
+		for _, term := range s.k.Terminals.List(false) {
+			if term.WorkspaceID == id {
+				_ = s.k.Terminals.CloseSession(term.ID)
+			}
+		}
+	}
+
+	// 5. Atomically delete workspace, all its sessions (+ cascaded events/approvals/jobs/bindings),
+	//    workspace-scoped memory chunks/candidates, skill/tool states, provenance, and scheduled tasks.
+	if err := s.k.Workspaces.Delete(ctx, id); err != nil {
+		return err
+	}
+
+	// 6. Evict in-memory caches so runtime state stays strictly consistent with SQLite.
+	if s.k.Tools != nil {
+		s.k.Tools.ClearWorkspaceOverrides(id)
+	}
+	if s.k.Retriever != nil {
+		s.k.Retriever.EvictWorkspace(id)
+	}
+
+	// 7. Clean up app-internal directories for this workspace & its deleted sessions
+	//    (never touching user's local mounted project directories).
+	if dataDir := strings.TrimSpace(s.k.DataDir); dataDir != "" {
+		if !strings.ContainsAny(id, `/\`) && id != "." && id != ".." {
+			_ = os.RemoveAll(filepath.Join(dataDir, "memory", "workspaces", id))
+		}
+		for _, sid := range sessionIDs {
+			safeSID := sanitizeAttachmentFilename(sid, "")
+			if safeSID != "" && safeSID != "shared" && safeSID != "dropped" && !strings.ContainsAny(safeSID, `/\`) {
+				_ = os.RemoveAll(filepath.Join(dataDir, "attachments", safeSID))
+			}
+		}
+	}
+
+	// 8. Notify live SSE subscribers so sessions & schedules views stay in sync.
+	if s.k.Bus != nil {
+		for _, sid := range sessionIDs {
+			s.k.Bus.Publish(session.BusEvent{
+				Type:      session.BusEventSessionUpdated,
+				SessionID: sid,
+				Payload: map[string]any{
+					"deleted":      true,
+					"workspace_id": id,
+				},
+			})
+		}
+	}
+	return nil
 }
 
 // OpenFolder opens the primary mounted directory of the workspace in the host OS file manager
@@ -406,6 +500,13 @@ func (s *TerminalService) Resize(id string, cols, rows int) error {
 		return errors.New("terminal manager not initialized")
 	}
 	return s.k.Terminals.Resize(id, cols, rows)
+}
+
+func (s *TerminalService) Complete(id, line string) (*terminal.CompletionResult, error) {
+	if s.k.Terminals == nil {
+		return nil, errors.New("terminal manager not initialized")
+	}
+	return s.k.Terminals.Complete(id, line)
 }
 
 func (s *TerminalService) Interrupt(id string) error {

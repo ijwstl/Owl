@@ -26,23 +26,33 @@
 
 [data-theme='light'] {
   color-scheme: light;
-  --owl-bg-canvas: 255 255 255;
-  --owl-bg-rail: 246 246 247;
-  --owl-bg-sidebar: 249 249 250;
-  --owl-bg-panel: 252 252 253;
+  --owl-bg-canvas: 250 250 251;
+  --owl-bg-rail: 238 239 242;
+  --owl-bg-sidebar: 243 244 246;
+  --owl-bg-panel: 246 247 249;
   --owl-bg-elevated: 255 255 255;
-  --owl-bg-hover: rgba(24, 24, 27, 0.045);
-  --owl-bg-active: rgba(24, 24, 27, 0.08);
-  --owl-border: rgba(24, 24, 27, 0.09);
-  --owl-border-strong: rgba(24, 24, 27, 0.17);
-  --owl-text-primary: 24 24 27;
-  --owl-text-secondary: 82 82 91;
-  --owl-text-muted: 113 113 122;
-  --owl-accent: 24 24 27;
-  --owl-accent-fg: 250 250 250;
-  --owl-accent-hover: 46 46 52;
-  --owl-accent-soft: rgba(24, 24, 27, 0.07);
-  --owl-send: 37 99 235;
+  --owl-bg-hover: rgba(15, 23, 42, 0.06);
+  --owl-bg-active: rgba(15, 23, 42, 0.105);
+  --owl-border: rgba(15, 23, 42, 0.13);
+  --owl-border-strong: rgba(15, 23, 42, 0.24);
+  --owl-text-primary: 15 23 42;
+  --owl-text-secondary: 51 65 85;
+  --owl-text-muted: 82 93 110;
+  --owl-accent: 15 23 42;
+  --owl-accent-fg: 250 250 251;
+  --owl-accent-hover: 30 41 59;
+  --owl-accent-soft: rgba(15, 23, 42, 0.08);
+  --owl-send: 29 78 216;
+  -webkit-font-smoothing: auto;
+}
+
+/* Global unified motion tokens */
+:root {
+  --owl-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --owl-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --owl-dur-fast: 140ms;
+  --owl-dur-base: 210ms;
+  --owl-dur-slow: 260ms;
 }
 
 /* Comfortable root scale with live user scaling preference */
@@ -57,6 +67,26 @@ html[data-font-scale='large'] {
 
 html[data-font-scale='xlarge'] {
   font-size: 18px;
+}
+
+/* Transparent root window surface for the frameless macOS/desktop menu-bar popover */
+html.owl-tray-root,
+html.owl-tray-root body,
+html.owl-tray-root #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+/* Subtle dark checkerboard behind transparent PNG/SVG image previews */
+.owl-media-checkerboard {
+  background-color: #14161a;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
 
 @layer base {
@@ -212,6 +242,203 @@ html[data-font-scale='xlarge'] {
   border-radius: 1px;
   background-color: rgb(var(--owl-text-primary));
   animation: owl-blink 0.9s infinite;
+}
+
+/* Unified global motion keyframes & reusable transition utilities */
+@keyframes owl-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes owl-panel-enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes owl-panel-enter-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes owl-collapse-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes owl-nav-indicator {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes owl-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes owl-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes owl-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes owl-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -48.5%) scale(0.975);
+  }
+}
+
+@keyframes owl-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.965) translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes owl-popover-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.975) translateY(-2px);
+  }
+}
+
+.owl-view-enter {
+  animation: owl-view-enter var(--owl-dur-base) var(--owl-ease-out) both;
+}
+
+.owl-panel-enter-right {
+  animation: owl-panel-enter-right var(--owl-dur-base) var(--owl-ease-out) both;
+}
+
+.owl-panel-enter-left {
+  animation: owl-panel-enter-left var(--owl-dur-base) var(--owl-ease-out) both;
+}
+
+.owl-collapse-enter {
+  animation: owl-collapse-enter var(--owl-dur-fast) var(--owl-ease-out) both;
+}
+
+.owl-nav-indicator {
+  animation: owl-nav-indicator var(--owl-dur-base) var(--owl-ease-spring) both;
+}
+
+.owl-overlay-anim[data-state='open'] {
+  animation: owl-overlay-in var(--owl-dur-fast) var(--owl-ease-out) both;
+}
+
+.owl-overlay-anim[data-state='closed'] {
+  animation: owl-overlay-out var(--owl-dur-fast) ease-in both;
+}
+
+.owl-dialog-anim[data-state='open'] {
+  animation: owl-dialog-in var(--owl-dur-base) var(--owl-ease-spring) both;
+}
+
+.owl-dialog-anim[data-state='closed'] {
+  animation: owl-dialog-out var(--owl-dur-fast) ease-in both;
+}
+
+.owl-popover-anim[data-state='open'] {
+  animation: owl-popover-in var(--owl-dur-fast) var(--owl-ease-spring) both;
+}
+
+.owl-popover-anim[data-state='closed'] {
+  animation: owl-popover-out 110ms ease-in both;
+}
+
+/* Native Wails v3 file-drop highlight bridge */
+.owl-native-drop-overlay {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--owl-dur-fast) var(--owl-ease-out);
+}
+
+.file-drop-target-active > .owl-native-drop-overlay,
+.owl-native-drop-overlay[data-drag-active='true'] {
+  opacity: 1;
+}
+
+/* Light-mode surface polish: crisp elevated cards & scrollbar visibility */
+[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.38);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .owl-view-enter,
+  .owl-panel-enter-right,
+  .owl-panel-enter-left,
+  .owl-collapse-enter,
+  .owl-nav-indicator,
+  .owl-overlay-anim,
+  .owl-dialog-anim,
+  .owl-popover-anim {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 @layer components {
