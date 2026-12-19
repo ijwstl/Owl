@@ -348,6 +348,22 @@ func runDesktop(
 	tray.OnClick(toggleTrayPopover)
 	tray.OnRightClick(toggleTrayPopover)
 
+	// On macOS, Wails v3's default ApplicationShouldHandleReopen listener calls Show() on
+	// every hidden window in app.Window.GetAll(), which inadvertently pops up the hidden
+	// menu-bar trayWin in the center on top of mainWin when clicking the Dock icon.
+	// Intercept Reopen via an application event hook, cancel the default broadcast, and
+	// restore only mainWin cleanly.
+	if runtime.GOOS == "darwin" {
+		app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+			e.Cancel()
+			if trayWin != nil && trayWin.IsVisible() {
+				trayWin.Hide()
+			}
+			mainWin.Show()
+			mainWin.Focus()
+		})
+	}
+
 	return app.Run()
 }
 
