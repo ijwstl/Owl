@@ -115,7 +115,23 @@ make build-windows-desktop
 make build-windows-headless
 ```
 
-### 4. 测试与质量校验
+### 4. 打包正式安装程序（macOS `.dmg` 与 Windows `Setup.exe`）
+
+日常开发调试直接运行 `make build-desktop && ./bin/owl` 或 `make dev-web` 即可；需要分发正式安装包时，一键输出至 `dist/`：
+
+```bash
+# macOS：生成 dist/Owl.app 与拖拽安装版 dist/Owl-<version>-macos-<arch>.dmg（纯系统原生工具，零第三方依赖）
+make package-macos VERSION=0.1.0
+
+# 可选：使用 Apple Developer ID 证书正式签名（默认 ad-hoc 签名）
+APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make package-macos VERSION=0.1.0
+
+# Windows：生成双语安装向导 dist/Owl-<version>-windows-amd64-setup.exe（含 WebView2 检测、开始菜单/桌面快捷方式与卸载器）+ 便携版 .zip
+# 在 macOS 上交叉生成 Setup.exe 仅需安装一次：brew install makensis
+make package-windows VERSION=0.1.0
+```
+
+### 5. 测试与质量校验
 
 ```bash
 # 前端 TypeScript 类型校验 + Vite 打包（产物内嵌到 Go embed）

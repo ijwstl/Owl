@@ -7,6 +7,9 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
 
 	owl "github.com/owl-agent/owl"
@@ -14,9 +17,56 @@ import (
 	"github.com/owl-agent/owl/core/kernel"
 )
 
-const appVersion = "0.1.0"
+// appVersion can be overridden at link time via -ldflags "-X main.appVersion=1.0.0".
+var appVersion = "0.1.0"
+
+// ensureDarwinAppPATH enriches PATH when launched as a Finder/Spotlight .app bundle on macOS,
+// where launchd provides only /usr/bin:/bin:/usr/sbin:/sbin and omits Homebrew/user toolchains.
+func ensureDarwinAppPATH() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	cur := os.Getenv("PATH")
+	existing := make(map[string]struct{})
+	for _, p := range filepath.SplitList(cur) {
+		if p != "" {
+			existing[p] = struct{}{}
+		}
+	}
+	candidates := []string{
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		"/usr/local/sbin",
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+		)
+	}
+	added := make([]string, 0, len(candidates))
+	for _, dir := range candidates {
+		if _, ok := existing[dir]; ok {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			added = append(added, dir)
+		}
+	}
+	if len(added) == 0 {
+		return
+	}
+	if cur != "" {
+		_ = os.Setenv("PATH", cur+string(os.PathListSeparator)+strings.Join(added, string(os.PathListSeparator)))
+	} else {
+		_ = os.Setenv("PATH", strings.Join(added, string(os.PathListSeparator)))
+	}
+}
 
 func main() {
+	ensureDarwinAppPATH()
 	webAddr := flag.String("web", "", "Run Owl in local HTTP/SPA web mode on the given address (e.g. 127.0.0.1:18420)")
 	dataDir := flag.String("data-dir", "", "Override Owl data directory (defaults to OS Application Support / XDG data dir)")
 	flag.Parse()

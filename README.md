@@ -113,7 +113,23 @@ make build-windows-desktop
 make build-windows-headless
 ```
 
-### 4. Testing & Verification
+### 4. Packaging Installers (macOS `.dmg` & Windows `Setup.exe`)
+
+For daily development and debugging, compile and run `./bin/owl` directly via `make build-desktop` or `make dev-web`. When ready to distribute installable packages into `dist/`:
+
+```bash
+# macOS: builds dist/Owl.app + drag-to-Applications dist/Owl-<version>-macos-<arch>.dmg (uses native macOS sips/iconutil/hdiutil)
+make package-macos VERSION=0.1.0
+
+# Optional: sign with an Apple Developer ID instead of ad-hoc signing
+APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make package-macos VERSION=0.1.0
+
+# Windows: builds dist/Owl-<version>-windows-amd64-setup.exe (NSIS, bilingual EN/zh-CN, WebView2 check) + portable .zip
+# Cross-compiling Setup.exe on macOS only requires: brew install makensis
+make package-windows VERSION=0.1.0
+```
+
+### 5. Testing & Verification
 
 ```bash
 # Frontend TypeScript check + Vite production bundle
