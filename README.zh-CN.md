@@ -45,7 +45,12 @@
 ### 5. 纯 `SKILL.md` 生态、MCP 与零依赖内置 IM 通道
 * **作用域化技能与便捷导入**：严格隔离全局与项目级 `SKILL.md`，支持原生拖放上传 `.zip`/`.md`、GitHub URL 代理拉取（完整保留 `scripts/` 与 `references/`），内置默认启用的 `make-skill` 技能与 `skill_save` 工具。
 * **纯 Go MCP 客户端与可插拔市场**：原生支持 `stdio` / Streamable HTTP / SSE 传输协议、标准 MCP JSON 批量导入及可插拔市场目录与版本溯源。
-* **零新增依赖三大内置 IM 通道**：纯 Go 实现**飞书**（`pbbp2` WebSocket + CardKit 流式与交互审批卡片）、**Telegram**（长轮询、折叠思考块、InlineKeyboard 审批）与 **QQ 开放平台** WebSocket 网关，统一支持私聊/群 `@` 门控、斜杠命令与桌面侧边栏实时同步。
+* **零新增依赖三大内置 IM 通道**：纯 Go 实现**飞书**（`pbbp2` WebSocket + CardKit 流式与交互审批卡片）、**Telegram**（自动注册\命令、长轮询、折叠思考块、InlineKeyboard 审批）与 **QQ 开放平台** WebSocket 网关，统一支持私聊/群 `@` 门控、斜杠命令与桌面侧边栏实时同步。
+
+<p align="center">
+  <img src="docs/screenshots/tg-chat.jpg" alt="Owl Pure-Go Backend Agent Architecture" width="100%" />
+</p>
+
 
 ### 6. 统一插件架构
 * 支持 `builtin`（内置）、`frontend`（纯前端/主题）与 `subprocess`（外部子进程）三种运行时，外部插件通过**纯 Go 双向 stdio JSON-RPC 2.0** 通信（单行上限 4 MB，独立进程组崩溃隔离）。

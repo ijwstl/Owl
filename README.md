@@ -42,7 +42,13 @@
 ### 5. Pure `SKILL.md` Ecosystem, MCP & Built-in IM Channels
 * **Scoped Skills & Importers**: Global and project-level pure `SKILL.md` runtime supporting drag-and-drop `.zip`/`.md` upload, GitHub URL proxy import (preserving `scripts/` and `references/`), and a built-in `make-skill` authoring workflow.
 * **Pure-Go MCP Client & Pluggable Market**: Native `stdio`, Streamable HTTP, and SSE transports, standard MCP JSON bulk import, and pluggable marketplace sources with provenance tracking.
-* **Zero-Dependency Built-in IM Channels**: Pure-Go **Feishu** (`pbbp2` WebSocket + CardKit streaming & interactive approval cards), **Telegram** (long-polling, expandable thinking blocks, inline keyboards), and **QQ Open Platform** WebSocket gateway — complete with DM/group `@` gating, slash commands, and real-time desktop sidebar sync.
+* **Zero-Dependency Built-in IM Channels**: Pure-Go **Feishu** (`pbbp2` WebSocket + CardKit streaming & interactive approval cards), **Telegram** (auto register \ shell、long-polling, expandable thinking blocks, inline keyboards), and **QQ Open Platform** WebSocket gateway — complete with DM/group `@` gating, slash commands, and real-time desktop sidebar sync.
+
+
+<p align="center">
+  <img src="docs/screenshots/tg-chat.jpg" alt="Owl Pure-Go Backend Agent Architecture" width="100%" />
+</p>
+
 
 ### 6. Unified Plugin Architecture
 * Supports `builtin`, `frontend`, and external `subprocess` plugins over **bidirectional stdio JSON-RPC 2.0** (4 MB/line, crash-isolated process groups).
