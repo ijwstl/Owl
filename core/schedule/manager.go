@@ -24,6 +24,11 @@ const (
 	PolicyNewSession = "new_session"
 	PolicyExisting   = "existing"
 
+	// Independent per-task tool approval policies (decoupled from interactive session policy).
+	ApprovalPolicyAllowAll  = "allow_all"  // Unattended: auto-allow L1/L2/L3 (global hard guardrails still apply)
+	ApprovalPolicySmartDeny = "smart_deny" // Unattended safe: auto-allow L1/L2 & read-only shell; deny L3 without waiting
+	ApprovalPolicyAsk       = "ask"        // Manual HITL: pause and request approval (e.g. desktop / IM approval)
+
 	CreatedByUser  = "user"
 	CreatedByAgent = "agent"
 
@@ -69,6 +74,7 @@ type Task struct {
 	WorkspaceID     string          `json:"workspace_id"`
 	SessionPolicy   string          `json:"session_policy"`
 	SessionID       string          `json:"session_id"`
+	ApprovalPolicy  string          `json:"approval_policy"`
 	ModelOverride   string          `json:"model_override"`
 	CreatedBy       string          `json:"created_by"`
 	SourceSessionID string          `json:"source_session_id"`
@@ -110,6 +116,7 @@ type CreateTaskInput struct {
 	WorkspaceID     string          `json:"workspace_id,omitempty"`
 	SessionPolicy   string          `json:"session_policy,omitempty"`
 	SessionID       string          `json:"session_id,omitempty"`
+	ApprovalPolicy  string          `json:"approval_policy,omitempty"`
 	ModelOverride   string          `json:"model_override,omitempty"`
 	CreatedBy       string          `json:"created_by,omitempty"`
 	SourceSessionID string          `json:"source_session_id,omitempty"`
@@ -129,9 +136,10 @@ type UpdateTaskInput struct {
 	Prompt        *string          `json:"prompt,omitempty"`
 	TargetMode    *sdk.SessionMode `json:"target_mode,omitempty"`
 	WorkspaceID   *string          `json:"workspace_id,omitempty"`
-	SessionPolicy *string          `json:"session_policy,omitempty"`
-	SessionID     *string          `json:"session_id,omitempty"`
-	ModelOverride *string          `json:"model_override,omitempty"`
+	SessionPolicy  *string          `json:"session_policy,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	ApprovalPolicy *string          `json:"approval_policy,omitempty"`
+	ModelOverride  *string          `json:"model_override,omitempty"`
 	Enabled       *bool            `json:"enabled,omitempty"`
 }
 
@@ -532,6 +540,8 @@ func (m *Manager) Create(ctx context.Context, in CreateTaskInput) (*Task, error)
 		policy = PolicyDedicated
 	}
 
+	approvalPolicy := normalizeTaskApprovalPolicy(in.ApprovalPolicy)
+
 	createdBy := strings.TrimSpace(in.CreatedBy)
 	if createdBy == "" {
 		createdBy = CreatedByUser
@@ -551,6 +561,7 @@ func (m *Manager) Create(ctx context.Context, in CreateTaskInput) (*Task, error)
 		WorkspaceID:     wsID,
 		SessionPolicy:   policy,
 		SessionID:       strings.TrimSpace(in.SessionID),
+		ApprovalPolicy:  approvalPolicy,
 		ModelOverride:   strings.TrimSpace(in.ModelOverride),
 		CreatedBy:       createdBy,
 		SourceSessionID: strings.TrimSpace(in.SourceSessionID),
@@ -572,14 +583,14 @@ func (m *Manager) Create(ctx context.Context, in CreateTaskInput) (*Task, error)
 	_, err = m.db.Writer().ExecContext(ctx, `
 		INSERT INTO scheduled_tasks(
 			id, name, description, kind, cron_expr, interval_sec, run_at, timezone,
-			prompt, target_mode, workspace_id, session_policy, session_id, model_override,
+			prompt, target_mode, workspace_id, session_policy, session_id, approval_policy, model_override,
 			created_by, source_session_id, enabled, next_run_at, last_run_at, last_status,
 			last_error, last_session_id, run_count, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		task.ID, task.Name, task.Description, task.Kind, task.CronExpr, task.IntervalSec,
 		task.RunAt, task.Timezone, task.Prompt, string(task.TargetMode), task.WorkspaceID,
-		task.SessionPolicy, task.SessionID, task.ModelOverride, task.CreatedBy,
+		task.SessionPolicy, task.SessionID, task.ApprovalPolicy, task.ModelOverride, task.CreatedBy,
 		task.SourceSessionID, boolToInt(task.Enabled), task.NextRunAt, task.LastRunAt,
 		task.LastStatus, task.LastError, task.LastSessionID, task.RunCount,
 		task.CreatedAt, task.UpdatedAt,
@@ -590,15 +601,16 @@ func (m *Manager) Create(ctx context.Context, in CreateTaskInput) (*Task, error)
 
 	m.signalWakeup()
 	m.recordAudit(ctx, "schedule", task.SourceSessionID, "schedule.create", "allow", map[string]any{
-		"task_id":     task.ID,
-		"name":        task.Name,
-		"kind":        task.Kind,
-		"cron_expr":   task.CronExpr,
-		"interval":    task.IntervalSec,
-		"run_at":      task.RunAt,
-		"created_by":  task.CreatedBy,
-		"target_mode": task.TargetMode,
-		"enabled":     task.Enabled,
+		"task_id":         task.ID,
+		"name":            task.Name,
+		"kind":            task.Kind,
+		"cron_expr":       task.CronExpr,
+		"interval":        task.IntervalSec,
+		"run_at":          task.RunAt,
+		"created_by":      task.CreatedBy,
+		"target_mode":     task.TargetMode,
+		"approval_policy": task.ApprovalPolicy,
+		"enabled":         task.Enabled,
 	})
 	m.publishUpdate("created", task.ID, task.SourceSessionID, &task, nil, nowMs)
 
@@ -680,6 +692,9 @@ func (m *Manager) Update(ctx context.Context, id string, in UpdateTaskInput) (*T
 	if in.SessionID != nil {
 		updated.SessionID = strings.TrimSpace(*in.SessionID)
 	}
+	if in.ApprovalPolicy != nil {
+		updated.ApprovalPolicy = strings.TrimSpace(*in.ApprovalPolicy)
+	}
 	if in.ModelOverride != nil {
 		updated.ModelOverride = strings.TrimSpace(*in.ModelOverride)
 	}
@@ -707,13 +722,13 @@ func (m *Manager) Update(ctx context.Context, id string, in UpdateTaskInput) (*T
 		UPDATE scheduled_tasks
 		SET name = ?, description = ?, kind = ?, cron_expr = ?, interval_sec = ?,
 		    run_at = ?, timezone = ?, prompt = ?, target_mode = ?, workspace_id = ?,
-		    session_policy = ?, session_id = ?, model_override = ?, enabled = ?,
+		    session_policy = ?, session_id = ?, approval_policy = ?, model_override = ?, enabled = ?,
 		    next_run_at = ?, updated_at = ?
 		WHERE id = ?
 	`,
 		updated.Name, updated.Description, updated.Kind, updated.CronExpr, updated.IntervalSec,
 		updated.RunAt, updated.Timezone, updated.Prompt, string(updated.TargetMode), updated.WorkspaceID,
-		updated.SessionPolicy, updated.SessionID, updated.ModelOverride, boolToInt(updated.Enabled),
+		updated.SessionPolicy, updated.SessionID, updated.ApprovalPolicy, updated.ModelOverride, boolToInt(updated.Enabled),
 		updated.NextRunAt, updated.UpdatedAt, updated.ID,
 	)
 	if err != nil {
@@ -984,10 +999,13 @@ func (m *Manager) executeTask(baseCtx context.Context, task Task, run TaskRun) {
 				UPDATE scheduled_task_runs SET session_id = ? WHERE id = ?
 			`, targetSessionID, run.ID)
 
+			approvalOverride, denyOnAsk := resolveRunApprovalOverride(task.ApprovalPolicy)
 			outcome, execErr := m.scheduler.RunSync(runCtx, session.SendMessageInput{
-				SessionID:     targetSessionID,
-				Content:       task.Prompt,
-				SourceChannel: SourceChannelSchedule,
+				SessionID:              targetSessionID,
+				Content:                task.Prompt,
+				SourceChannel:          SourceChannelSchedule,
+				ApprovalPolicyOverride: approvalOverride,
+				UnattendedDenyOnAsk:    denyOnAsk,
 			})
 
 			switch {
@@ -1134,11 +1152,13 @@ func (m *Manager) createTaskSession(ctx context.Context, store *session.Store, t
 		wsID = ""
 	}
 
+	initialPolicy, _ := resolveRunApprovalOverride(task.ApprovalPolicy)
 	sess, err := store.CreateSession(ctx, session.CreateSessionInput{
-		Mode:          mode,
-		WorkspaceID:   wsID,
-		Title:         fmt.Sprintf("[定时] %s", task.Name),
-		ModelOverride: task.ModelOverride,
+		Mode:           mode,
+		WorkspaceID:    wsID,
+		Title:          fmt.Sprintf("[定时] %s", task.Name),
+		ModelOverride:  task.ModelOverride,
+		ApprovalPolicy: initialPolicy,
 	})
 	if err != nil {
 		return "", fmt.Errorf("schedule: create target session: %w", err)
@@ -1237,6 +1257,15 @@ func validateAndNormalizeTask(task *Task, now time.Time, requireFutureOnce bool)
 		return 0, fmt.Errorf("schedule: invalid session_policy %q (expected dedicated, new_session, or existing)", task.SessionPolicy)
 	}
 
+	if strings.TrimSpace(task.ApprovalPolicy) == "" {
+		task.ApprovalPolicy = ApprovalPolicyAllowAll
+	}
+	switch task.ApprovalPolicy {
+	case ApprovalPolicyAllowAll, ApprovalPolicySmartDeny, ApprovalPolicyAsk:
+	default:
+		return 0, fmt.Errorf("schedule: invalid approval_policy %q (expected allow_all, smart_deny, or ask)", task.ApprovalPolicy)
+	}
+
 	if task.CreatedBy != CreatedByUser && task.CreatedBy != CreatedByAgent {
 		return 0, fmt.Errorf("schedule: invalid created_by %q (expected user or agent)", task.CreatedBy)
 	}
@@ -1253,7 +1282,7 @@ func validateAndNormalizeTask(task *Task, now time.Time, requireFutureOnce bool)
 
 const taskSelectColumns = `
 	id, name, description, kind, cron_expr, interval_sec, run_at, timezone,
-	prompt, target_mode, workspace_id, session_policy, session_id, model_override,
+	prompt, target_mode, workspace_id, session_policy, session_id, approval_policy, model_override,
 	created_by, source_session_id, enabled, next_run_at, last_run_at, last_status,
 	last_error, last_session_id, run_count, created_at, updated_at
 `
@@ -1270,7 +1299,7 @@ func scanTask(s rowScanner) (Task, error) {
 	)
 	err := s.Scan(
 		&t.ID, &t.Name, &t.Description, &t.Kind, &t.CronExpr, &t.IntervalSec, &t.RunAt, &t.Timezone,
-		&t.Prompt, &targetMode, &t.WorkspaceID, &t.SessionPolicy, &t.SessionID, &t.ModelOverride,
+		&t.Prompt, &targetMode, &t.WorkspaceID, &t.SessionPolicy, &t.SessionID, &t.ApprovalPolicy, &t.ModelOverride,
 		&t.CreatedBy, &t.SourceSessionID, &enabledInt, &t.NextRunAt, &t.LastRunAt, &t.LastStatus,
 		&t.LastError, &t.LastSessionID, &t.RunCount, &t.CreatedAt, &t.UpdatedAt,
 	)
@@ -1278,8 +1307,28 @@ func scanTask(s rowScanner) (Task, error) {
 		return Task{}, err
 	}
 	t.TargetMode = sdk.SessionMode(targetMode)
+	t.ApprovalPolicy = normalizeTaskApprovalPolicy(t.ApprovalPolicy)
 	t.Enabled = enabledInt != 0
 	return t, nil
+}
+
+func normalizeTaskApprovalPolicy(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ApprovalPolicyAllowAll
+	}
+	return trimmed
+}
+
+func resolveRunApprovalOverride(taskPolicy string) (sdk.SessionApprovalPolicy, bool) {
+	switch normalizeTaskApprovalPolicy(taskPolicy) {
+	case ApprovalPolicySmartDeny:
+		return sdk.SessionApprovalSmart, true
+	case ApprovalPolicyAsk:
+		return sdk.SessionApprovalDefault, false
+	default:
+		return sdk.SessionApprovalAllowAll, false
+	}
 }
 
 func boolToInt(v bool) int {

@@ -14,6 +14,9 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   User,
   XCircle,
@@ -22,6 +25,7 @@ import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import type {
   CreateScheduledTaskInput,
+  ScheduleApprovalPolicy,
   ScheduledTask,
   ScheduledTaskRun,
   ScheduleKind,
@@ -91,6 +95,8 @@ export const SchedulesView: React.FC = () => {
   const [draftTargetMode, setDraftTargetMode] = useState<SessionMode>('chat');
   const [draftWorkspaceId, setDraftWorkspaceId] = useState('');
   const [draftPolicy, setDraftPolicy] = useState<ScheduleSessionPolicy>('dedicated');
+  const [draftApprovalPolicy, setDraftApprovalPolicy] =
+    useState<ScheduleApprovalPolicy>('allow_all');
   const [draftPrompt, setDraftPrompt] = useState('');
 
   const wsNameById = useMemo(() => {
@@ -155,6 +161,7 @@ export const SchedulesView: React.FC = () => {
     setDraftTargetMode('chat');
     setDraftWorkspaceId(workspaces[0]?.id ?? '');
     setDraftPolicy('dedicated');
+    setDraftApprovalPolicy('allow_all');
     setDraftPrompt('');
     setDialogOpen(true);
   };
@@ -170,6 +177,7 @@ export const SchedulesView: React.FC = () => {
     setDraftTargetMode(task.target_mode || 'chat');
     setDraftWorkspaceId(task.workspace_id || workspaces[0]?.id || '');
     setDraftPolicy(task.session_policy || 'dedicated');
+    setDraftApprovalPolicy(task.approval_policy || 'allow_all');
     setDraftPrompt(task.prompt);
     setDialogOpen(true);
   };
@@ -193,6 +201,7 @@ export const SchedulesView: React.FC = () => {
         target_mode: draftTargetMode,
         workspace_id: draftTargetMode === 'task' ? draftWorkspaceId : '',
         session_policy: draftPolicy,
+        approval_policy: draftApprovalPolicy,
         enabled: true,
       };
 
@@ -393,6 +402,33 @@ export const SchedulesView: React.FC = () => {
                               <>
                                 <MessageSquare className="h-3 w-3" />
                                 <span>{t('chat.modeChat')}</span>
+                              </>
+                            )}
+                          </Badge>
+                          <Badge
+                            variant={
+                              task.approval_policy === 'smart_deny'
+                                ? 'info'
+                                : task.approval_policy === 'ask'
+                                ? 'warning'
+                                : 'success'
+                            }
+                            className="text-[10px]"
+                          >
+                            {task.approval_policy === 'smart_deny' ? (
+                              <>
+                                <Shield className="h-3 w-3" />
+                                <span>{t('schedules.approvalSmartDenyShort')}</span>
+                              </>
+                            ) : task.approval_policy === 'ask' ? (
+                              <>
+                                <ShieldAlert className="h-3 w-3" />
+                                <span>{t('schedules.approvalAskShort')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ShieldCheck className="h-3 w-3" />
+                                <span>{t('schedules.approvalAllowAllShort')}</span>
                               </>
                             )}
                           </Badge>
@@ -736,6 +772,28 @@ export const SchedulesView: React.FC = () => {
                   />
                 </div>
               )}
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-ink-secondary">
+                  {t('schedules.fieldApprovalPolicy')}
+                </label>
+                <SimpleSelect
+                  value={draftApprovalPolicy}
+                  onValueChange={(v) => setDraftApprovalPolicy(v as ScheduleApprovalPolicy)}
+                  options={[
+                    { value: 'allow_all', label: t('schedules.approvalAllowAll') },
+                    { value: 'smart_deny', label: t('schedules.approvalSmartDeny') },
+                    { value: 'ask', label: t('schedules.approvalAsk') },
+                  ]}
+                />
+                <p className="text-[11px] text-ink-muted leading-relaxed">
+                  {draftApprovalPolicy === 'allow_all'
+                    ? t('schedules.approvalAllowAllHint')
+                    : draftApprovalPolicy === 'smart_deny'
+                    ? t('schedules.approvalSmartDenyHint')
+                    : t('schedules.approvalAskHint')}
+                </p>
+              </div>
 
               <div className="space-y-1">
                 <label className="text-xs font-medium text-ink-secondary">

@@ -44,21 +44,23 @@ export const AIReasoning: React.FC<AIReasoningProps> = React.memo(({
         userToggledRef.current = true;
         setOpen(next);
       }}
-      className={`${compact ? 'mb-2' : 'mb-3'} rounded-xl border border-hairline bg-panel/50 overflow-hidden`}
+      className={`${compact ? 'mb-2' : 'mb-3'} rounded-xl border border-hairline bg-panel/50`}
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className={`flex w-full items-center gap-2 select-none ${
+          className={`flex w-full items-center gap-2 select-none leading-normal ${
+            open ? 'rounded-t-xl' : 'rounded-xl'
+          } ${
             compact ? 'px-3 py-1.5 text-[11px]' : 'px-3.5 py-2 text-xs'
-          } text-ink-muted hover:text-ink transition-colors`}
+          } text-ink-muted hover:bg-hover/50 hover:text-ink transition-colors`}
         >
           <Sparkles
             className={`h-3.5 w-3.5 shrink-0 ${
               isStreaming ? 'text-ink animate-pulse' : 'text-ink-muted'
             }`}
           />
-          <span className={isStreaming ? 'text-ink-secondary font-medium' : ''}>
+          <span className={`leading-normal ${isStreaming ? 'text-ink-secondary font-medium' : ''}`}>
             {isStreaming ? t('chat.thinkingActive') : t('chat.thinking')}
           </span>
           <ChevronDown
@@ -71,7 +73,7 @@ export const AIReasoning: React.FC<AIReasoningProps> = React.memo(({
 
       <CollapsibleContent>
         <div
-          className={`border-t border-hairline ${
+          className={`rounded-b-xl border-t border-hairline ${
             compact ? 'px-3 py-2 text-[11px] max-h-52' : 'px-3.5 py-2.5 text-xs max-h-72'
           } text-ink-secondary whitespace-pre-wrap font-mono leading-relaxed overflow-y-auto select-text cursor-text`}
         >

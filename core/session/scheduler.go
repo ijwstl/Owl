@@ -37,9 +37,11 @@ type ToolFilter func(tool sdk.Tool, sess *sdk.Session) bool
 
 // SendMessageInput carries an inbound user turn for a session.
 type SendMessageInput struct {
-	SessionID     string `json:"session_id"`
-	Content       string `json:"content"`
-	SourceChannel string `json:"source_channel,omitempty"`
+	SessionID              string                    `json:"session_id"`
+	Content                string                    `json:"content"`
+	SourceChannel          string                    `json:"source_channel,omitempty"`
+	ApprovalPolicyOverride sdk.SessionApprovalPolicy `json:"approval_policy_override,omitempty"`
+	UnattendedDenyOnAsk    bool                      `json:"unattended_deny_on_ask,omitempty"`
 }
 
 // RunOutcome summarizes the terminal state reached by a single scheduled session execution slice.
@@ -328,11 +330,13 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 
 	runner := s.getOrCreateRunner(sessionID)
 	runner.enqueue(&workItem{
-		kind:            workKindTurn,
-		runID:           runID,
-		sourceChannel:   sourceChannel,
-		triggerEventSeq: ev.Seq,
-		resultCh:        resultCh,
+		kind:                   workKindTurn,
+		runID:                  runID,
+		sourceChannel:          sourceChannel,
+		triggerEventSeq:        ev.Seq,
+		approvalPolicyOverride: in.ApprovalPolicyOverride,
+		unattendedDenyOnAsk:    in.UnattendedDenyOnAsk,
+		resultCh:               resultCh,
 	})
 	return resultCh, nil
 }

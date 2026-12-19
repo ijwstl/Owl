@@ -1280,10 +1280,10 @@ export const ModelsSettingsTab: React.FC = () => {
 
                     {tr && (
                       <div
-                        className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs ${
+                        className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
                           tr.ok
-                            ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
-                            : 'bg-rose-500/10 text-rose-300 border border-rose-500/25'
+                            ? 'owl-tag-success'
+                            : 'owl-tag-danger'
                         }`}
                       >
                         {tr.ok ? (
@@ -1944,8 +1944,8 @@ export const ModelsSettingsTab: React.FC = () => {
                     <div
                       className={`rounded-lg border px-3 py-2 text-xs space-y-0.5 ${
                         modelProbeResult.vision
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          ? 'owl-tag-success'
+                          : 'owl-tag-warning'
                       }`}
                     >
                       <div className="font-medium">

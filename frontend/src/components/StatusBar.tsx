@@ -80,9 +80,11 @@ export const StatusBar: React.FC = () => {
   const ctxPct = Math.round(ctxRatio * 100);
   const ctxTone =
     ctxRatio >= 0.9
-      ? 'text-rose-400'
+      ? 'owl-text-danger'
       : ctxRatio >= (config?.runtime?.context_compact_ratio ?? 0.75)
-      ? 'text-amber-400'
+      ? 'owl-text-warning'
+      : ctxUsed > 0
+      ? 'owl-text-success'
       : 'text-ink-secondary';
 
   const cacheHitRate = activeStats?.cache_hit_rate ?? 0;
@@ -149,7 +151,7 @@ export const StatusBar: React.FC = () => {
             <span className="text-hairline-strong">·</span>
             <span
               className={`inline-flex items-center gap-1 font-mono tabular-nums shrink-0 ${
-                cacheHitRate >= 0.5 ? 'text-emerald-400' : 'text-ink-secondary'
+                cacheHitRate >= 0.5 ? 'owl-text-success' : 'text-ink-secondary'
               }`}
               title={`${t('telemetry.cacheHit')}: ${formatTokenCount(
                 activeStats?.last_cached_tokens
@@ -207,7 +209,7 @@ export const StatusBar: React.FC = () => {
           <button
             type="button"
             onClick={() => setNotificationCenterOpen(true)}
-            className="inline-flex items-center gap-1 text-rose-400 font-medium shrink-0 hover:text-rose-300"
+            className="inline-flex items-center gap-1 owl-text-danger font-medium shrink-0 hover:opacity-80"
           >
             <ShieldAlert className="h-3.5 w-3.5" />
             <span>{t('telemetry.pendingApprovals', { count: approvalCount })}</span>
@@ -219,7 +221,7 @@ export const StatusBar: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveAppView('memory')}
-            className="inline-flex items-center gap-1 text-amber-400 font-medium shrink-0"
+            className="inline-flex items-center gap-1 owl-text-warning font-medium shrink-0"
           >
             <Brain className="h-3.5 w-3.5" />
             <span>{t('telemetry.pendingInbox', { count: inboxCount })}</span>
@@ -243,7 +245,7 @@ export const StatusBar: React.FC = () => {
           <button
             type="button"
             onClick={() => void bootstrap()}
-            className="inline-flex items-center gap-1 text-rose-400 hover:text-rose-300"
+            className="inline-flex items-center gap-1 owl-text-danger hover:opacity-80"
           >
             <RefreshCw className="h-3 w-3" />
             <span>{t('common.retryConnection')}</span>
@@ -271,7 +273,7 @@ export const StatusBar: React.FC = () => {
             notificationCenterOpen
               ? 'bg-active text-ink'
               : approvalCount > 0
-              ? 'text-amber-400 hover:bg-hover'
+              ? 'owl-text-warning hover:bg-hover'
               : 'text-ink-muted hover:bg-hover hover:text-ink'
           }`}
         >

@@ -396,8 +396,8 @@ export const ChannelsSettingsTab: React.FC = () => {
     switch (state) {
       case 'connected':
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium owl-tag-success">
+            <span className="h-1.5 w-1.5 rounded-full bg-current" />
             {t('settings.channels.stateConnected')}
           </span>
         );
@@ -1305,8 +1305,8 @@ export const ChannelsSettingsTab: React.FC = () => {
                       <div
                         className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs ${
                           testRes.ok
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                            : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                            ? 'owl-tag-success'
+                            : 'owl-tag-danger'
                         }`}
                       >
                         {testRes.ok ? (

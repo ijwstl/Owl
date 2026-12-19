@@ -213,7 +213,10 @@ export const SkillsAndToolsView: React.FC = () => {
   const marketRevision = useOwlStore((s) => s.marketRevision);
   const tab = useOwlStore((s) => s.skillsToolsTab);
   const setTab = useOwlStore((s) => s.setSkillsToolsTab);
+  const activeAppView = useOwlStore((s) => s.activeAppView);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
+  const pendingDroppedFiles = useOwlStore((s) => s.pendingDroppedFiles);
+  const consumePendingDroppedFiles = useOwlStore((s) => s.consumePendingDroppedFiles);
   const pushToast = useOwlStore((s) => s.pushToast);
   const openModal = useOwlStore((s) => s.openModal);
 
@@ -242,6 +245,8 @@ export const SkillsAndToolsView: React.FC = () => {
   } | null>(null);
   const [importSkillGithubUrl, setImportSkillGithubUrl] = useState('');
   const [importingSkill, setImportingSkill] = useState(false);
+  const [skillDropActive, setSkillDropActive] = useState(false);
+  const skillDropDepthRef = useRef(0);
   const skillZipInputRef = useRef<HTMLInputElement | null>(null);
 
   // ---- MCP state (All scopes grouped into collapsible Global + Project cards) ----
@@ -579,29 +584,102 @@ export const SkillsAndToolsView: React.FC = () => {
     setShowImportSkillDialog(true);
   };
 
-  const handlePickSkillArchive = async (file: File | null | undefined) => {
-    if (!file) return;
-    if (file.size > 25 * 1024 * 1024) {
-      pushToast({
-        level: 'error',
-        title: t('skillsTools.importSkillFailed'),
-        description: t('skillsTools.importSkillTooLarge'),
-      });
-      return;
-    }
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
+  const encodeBytesBase64 = (bytes: Uint8Array): string => {
     let binary = '';
     const chunkSize = 0x8000;
     for (let i = 0; i < bytes.length; i += chunkSize) {
       binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
     }
-    setImportSkillFile({
-      name: file.name,
-      size: file.size,
-      data_base64: btoa(binary),
-    });
+    return btoa(binary);
   };
+
+  const handlePickSkillArchive = useCallback(
+    async (file: File | null | undefined) => {
+      if (!file) return;
+      if (file.size > 25 * 1024 * 1024) {
+        pushToast({
+          level: 'error',
+          title: t('skillsTools.importSkillFailed'),
+          description: t('skillsTools.importSkillTooLarge'),
+        });
+        return;
+      }
+      const buf = await file.arrayBuffer();
+      setImportSkillFile({
+        name: file.name,
+        size: file.size,
+        data_base64: encodeBytesBase64(new Uint8Array(buf)),
+      });
+    },
+    [pushToast, t]
+  );
+
+  // Consume Wails v3 native OS drag-and-drop events when the Skill ZIP import dialog is open
+  useEffect(() => {
+    if (
+      activeAppView !== 'skills' ||
+      !showImportSkillDialog ||
+      importSkillMode !== 'zip' ||
+      pendingDroppedFiles.length === 0
+    ) {
+      return;
+    }
+    const items = consumePendingDroppedFiles();
+    if (items.length === 0) return;
+
+    skillDropDepthRef.current = 0;
+    setSkillDropActive(false);
+
+    const filesOnly = items.filter((it) => !it.is_dir);
+    if (filesOnly.length === 0) {
+      pushToast({
+        level: 'error',
+        title: t('skillsTools.importSkillFailed'),
+        description: t('skillsTools.importSkillDropHint'),
+      });
+      return;
+    }
+
+    const preferred =
+      filesOnly.find((it) => /\.(zip|md)$/i.test(it.name || it.path)) ?? filesOnly[0];
+
+    void (async () => {
+      try {
+        const resp = await fetch(owlApi.attachmentFileUrl(preferred.path));
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const buf = await resp.arrayBuffer();
+        if (buf.byteLength > 25 * 1024 * 1024) {
+          pushToast({
+            level: 'error',
+            title: t('skillsTools.importSkillFailed'),
+            description: t('skillsTools.importSkillTooLarge'),
+          });
+          return;
+        }
+        setImportSkillFile({
+          name: preferred.name || preferred.path.split(/[\\/]/).pop() || 'skill.zip',
+          size: buf.byteLength,
+          data_base64: encodeBytesBase64(new Uint8Array(buf)),
+        });
+      } catch (err) {
+        pushToast({
+          level: 'error',
+          title: t('skillsTools.importSkillFailed'),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+  }, [
+    activeAppView,
+    showImportSkillDialog,
+    importSkillMode,
+    pendingDroppedFiles,
+    consumePendingDroppedFiles,
+    pushToast,
+    t,
+  ]);
 
   const handleImportSkillSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1497,7 +1575,7 @@ export const SkillsAndToolsView: React.FC = () => {
                     title={st.available ? `${st.path} (${st.version || 'ok'})` : st.install_hint}
                     className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono ${
                       st.available
-                        ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
+                        ? 'owl-tag-success'
                         : 'border-hairline bg-panel text-ink-muted'
                     }`}
                   >
@@ -2136,13 +2214,13 @@ export const SkillsAndToolsView: React.FC = () => {
                         }`}
                       >
                         {src.kind === 'plugin' ? (
-                          <Puzzle className="h-3 w-3 text-teal-500" />
+                          <Puzzle className="h-3 w-3 text-brand" />
                         ) : (
                           <Globe className="h-3 w-3 text-ink-muted" />
                         )}
                         <span>{src.name}</span>
                         {src.kind === 'plugin' && (
-                          <span className="rounded bg-teal-500/15 px-1 py-0.2 text-[10px] text-teal-600 dark:text-teal-300">
+                          <span className="rounded border px-1 py-0.2 text-[10px] owl-tag-brand">
                             {t('skillsTools.marketSourceKindPlugin')}
                           </span>
                         )}
@@ -2439,8 +2517,34 @@ export const SkillsAndToolsView: React.FC = () => {
       </Dialog>
 
       {/* Dialog: Import Skill via ZIP / Markdown File or GitHub URL */}
-      <Dialog open={showImportSkillDialog} onOpenChange={setShowImportSkillDialog}>
-        <DialogContent className="max-w-xl">
+      <Dialog
+        open={showImportSkillDialog}
+        onOpenChange={(next) => {
+          setShowImportSkillDialog(next);
+          if (!next) {
+            skillDropDepthRef.current = 0;
+            setSkillDropActive(false);
+          }
+        }}
+      >
+        <DialogContent
+          className="max-w-xl"
+          data-file-drop-target={importSkillMode === 'zip' ? 'true' : undefined}
+          onDragOver={(e) => {
+            if (importSkillMode === 'zip') {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            if (importSkillMode === 'zip') {
+              e.preventDefault();
+              skillDropDepthRef.current = 0;
+              setSkillDropActive(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handlePickSkillArchive(f);
+            }
+          }}
+        >
           <form onSubmit={handleImportSkillSubmit} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{t('skillsTools.importSkill')}</DialogTitle>
@@ -2526,18 +2630,37 @@ export const SkillsAndToolsView: React.FC = () => {
                   }}
                 />
                 <div
+                  data-file-drop-target="true"
+                  data-drag-active={skillDropActive ? 'true' : 'false'}
                   onClick={() => skillZipInputRef.current?.click()}
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skillDropDepthRef.current += 1;
+                    setSkillDropActive(true);
+                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (!skillDropActive) setSkillDropActive(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skillDropDepthRef.current = Math.max(0, skillDropDepthRef.current - 1);
+                    if (skillDropDepthRef.current === 0) {
+                      setSkillDropActive(false);
+                    }
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    skillDropDepthRef.current = 0;
+                    setSkillDropActive(false);
                     const f = e.dataTransfer.files?.[0];
                     void handlePickSkillArchive(f);
                   }}
-                  className="cursor-pointer rounded-xl border border-dashed border-hairline-strong bg-panel/60 hover:bg-hover/60 px-5 py-7 text-center transition-colors"
+                  className="owl-dropzone cursor-pointer rounded-xl border border-dashed border-hairline-strong bg-panel/60 hover:bg-hover/60 px-5 py-7 text-center transition-colors"
                 >
                   <FileArchive className="h-7 w-7 mx-auto text-ink-muted mb-2" />
                   {importSkillFile ? (
@@ -3086,8 +3209,8 @@ export const SkillsAndToolsView: React.FC = () => {
                 <div
                   className={`rounded-lg border px-3 py-2 text-xs flex items-start gap-2 ${
                     mcpTestResult.status === 'connected'
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                      : 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                      ? 'owl-tag-success'
+                      : 'owl-tag-danger'
                   }`}
                 >
                   {mcpTestResult.status === 'connected' ? (

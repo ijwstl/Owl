@@ -1,46 +1,169 @@
+<div align="center">
+
+<img src="frontend/public/owl-icon.png" alt="Owl Logo" width="84" height="84" />
+
 # Owl
 
-Owl 是一款基于 **Wails v3 + 纯 Go (`CGO_ENABLED=0`) 微内核 + React / TypeScript / Tailwind + shadcn/ui** 构建的开源桌面端 AI Agent 工作台（Apache 2.0 协议），优先支持 macOS 与 Linux。
+**A local-first, pure-Go AI Agent desktop workbench with multi-channel IM gateway, progressive skills, MCP, unattended scheduling, and an isolated plugin runtime.**
 
-## 核心特性
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-* **纯 Go 单二进制微内核**：全栈 SQLite（`modernc.org/sqlite` + FTS5）+ 原生 BM25 与纯 Go 向量混合检索（RRF 融合），配置 Embedding 模型后自动升级混合检索。
-* **多模型与多协议支持**：原生支持 OpenAI Compatible、Anthropic、Google Gemini、Ollama 协议与自动拉取模型列表；预留企业级 `CredentialResolver` 动态鉴权扩展接口。
-* **对话与项目工作区双模式**：支持纯对话与多目录绑定项目任务（可平滑升级），支持会话置顶、状态呼吸灯、标题+正文全文检索与 JSONL / Markdown 一键导出。
-* **安全审批与后台任务**：支持默认 / 智能 / 全部允许三种执行模式、跨重启持久化的工具审批流、长耗时 Shell 后台化与异步回调，以及 `research` / `worker` 子智能体编排。
-* **分级记忆系统**：支持全局与项目级记忆开关，内置每日笔记 → 待审收件箱 → 长期记忆 → 全局指令（`AGENTS.md`）工作台与实时提示词构成查看。
-* **技能（`SKILL.md`）、MCP 与插件市场**：严格隔离全局与项目级配置，内置纯 Go MCP Client（`stdio` / `Streamable HTTP` / `SSE`）与可插拔市场，记录来源与版本溯源。
-* **定时任务与用量统计**：内置纯 Go 定时调度引擎（Cron / 固定间隔 / 单次，支持手动与 Agent 自主创建）、模型与 Token 用量统计面板及 macOS 菜单栏实时状态视图。
+[![License](https://img.shields.io/badge/License-Apache_2.0-c2410c.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.26-1d4ed8.svg)](https://go.dev/)
+[![Pure Go](https://img.shields.io/badge/Core-CGO__ENABLED%3D0-166534.svg)](#architecture)
+[![Wails v3](https://img.shields.io/badge/Desktop-Wails_v3-334155.svg)](https://v3.wails.io/)
 
-## 快速开始
+</div>
 
-### 环境要求
+---
 
-* Go 1.24+
-* Node.js 20+ & npm
+## Highlights & Capabilities
 
-### 安装前端依赖并运行
+### 1. Pure-Go Local-First Microkernel
+* **Single Binary, Zero CGO Core**: All core packages (`core/...`, `pkg/...`, `builtin/...`) strictly compile with `CGO_ENABLED=0` across **macOS**, **Windows**, and **Linux** (desktop Wails v3 and headless/web modes).
+* **Embedded SQLite + Hybrid Retrieval**: Powered by `modernc.org/sqlite` (WAL mode, append-only event sourcing, FTS5/BM25). Configuring an Embedding model automatically upgrades search to **BM25 + Vector RRF** hybrid retrieval.
+* **Keychain Secret Isolation**: Model API keys and IM channel credentials are stored exclusively in the OS Keychain (`SecretStore`) — never persisted in plaintext config files or API responses.
+
+### 2. Multi-Protocol AI & Event-Sourced ReAct Workbench
+* **4 Native Protocols & 20+ Presets**: OpenAI Compatible, Anthropic, Google Gemini, and Ollama with per-model custom context windows, thinking effort controls, and multimodal vision (paste screenshots or drag-and-drop images/files).
+* **Full Session Control**: Dual **Direct Chat** and **Multi-Root Project Workspace** modes (with seamless upgrade), session pinning, full-text title+body search (`Cmd/Ctrl+Shift+F`), in-chat search (`Cmd/Ctrl+F`), session Fork, transactional `/rewind`, and `/compact` context compression.
+* **Ephemeral Quick Ask**: Right-click any chat content or selection to open a resizable, dockable, strictly zero-persistence side Q&A panel (`Tools: nil`, zero SQLite writes) with read-only awareness of the current conversation.
+* **Built-in Workspace IDE Tools**: VS Code-style project file tree, inline preview for code/images/SVG/Range-streamed video, multi-tab embedded `@xterm/xterm` PTY terminal, macOS menu-bar status popover, and Owl **Amber-Obsidian** dark/light design with a live Theme Studio.
+
+### 3. 4-Stage Tool Permission Gate & Unattended Scheduling
+* **Granular Interactive Approvals**: Supports `default`, `smart` (auto-allows routine workspace edits & safe read-only shell commands), and `allow_all` per session, with crash-safe SQLite-persisted HITL approvals, desktop toast popups, and synchronized IM card approvals.
+* **Long-Running Shell Promotion & Subagents**: Commands exceeding the sync threshold present an interactive 10s countdown before promoting to background jobs with async wakeup callbacks; orchestrates `research` (read-only) and `worker` (workspace) child subagents.
+* **Built-in Scheduled Task Engine**: Pure-Go Cron, fixed-interval, and one-shot scheduler (manual or Agent-created via `schedule_*` tools) with **independent per-task tool approval policies** (`allow_all`, `smart_deny`, `ask`) decoupled from interactive chats — so overnight automation runs reliably without hanging on approval popups.
+
+### 4. 5-Layer Dynamic Prompt Composer & Tiered Memory
+* **Hot-Reloaded Prompt Pipeline (`P0–P4`)**: Re-assembles kernel guardrails + session context (`P0`), global `AGENTS.md` (`P1`), workspace `AGENTS.md`/`CLAUDE.md` & `.owl/rules/*.md` (`P2`), budgeted `MEMORY.md` (`P3`), and progressive skill summaries (`P4`) on every turn with a live Prompt Inspector.
+* **Protected Memory Workbench**: Daily notes, Staging Inbox (`memory_propose`), and Core Memory (`MEMORY.md`) with hard-stop write guards (`ErrProtectedMemoryFile`) and per-session Incognito mode.
+
+### 5. Pure `SKILL.md` Ecosystem, MCP & Built-in IM Channels
+* **Scoped Skills & Importers**: Global and project-level pure `SKILL.md` runtime supporting drag-and-drop `.zip`/`.md` upload, GitHub URL proxy import (preserving `scripts/` and `references/`), and a built-in `make-skill` authoring workflow.
+* **Pure-Go MCP Client & Pluggable Market**: Native `stdio`, Streamable HTTP, and SSE transports, standard MCP JSON bulk import, and pluggable marketplace sources with provenance tracking.
+* **Zero-Dependency Built-in IM Channels**: Pure-Go **Feishu** (`pbbp2` WebSocket + CardKit streaming & interactive approval cards), **Telegram** (long-polling, expandable thinking blocks, inline keyboards), and **QQ Open Platform** WebSocket gateway — complete with DM/group `@` gating, slash commands, and real-time desktop sidebar sync.
+
+### 6. Unified Plugin Architecture
+* Supports `builtin`, `frontend`, and external `subprocess` plugins over **bidirectional stdio JSON-RPC 2.0** (4 MB/line, crash-isolated process groups).
+* Enforces **11 least-privilege permissions** (including `tools:register`, `hooks:register`, `market:provide`, `channels:register`, `ui:slots`, `ui:themes`) and strict **LIFO `PluginScope`** cleanup so disabling, uninstalling, or crashing a plugin leaves zero residue.
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="docs/architecture/owl-backend-agent-architecture.png" alt="Owl Pure-Go Backend Agent Architecture" width="100%" />
+</p>
+
+> Editable Excalidraw source: [docs/architecture/owl-backend-agent-architecture.excalidraw](docs/architecture/owl-backend-agent-architecture.excalidraw)
+
+The backend kernel is organized around five cooperating layers:
+1. **Multi-Surface Ingress (`core/kernel`, `core/channel`, `core/schedule`, `core/subagent`)**: Desktop HTTP/SSE, IM bots, cron tasks, and subagents all normalize into `session.SendMessageInput` (including run-scoped `ApprovalPolicyOverride` and `UnattendedDenyOnAsk`).
+2. **Event-Sourced ReAct Core (`core/session`, `core/agent`, `core/jobs`)**: Per-session FIFO serialization with cross-session concurrency and zero idle goroutines, streaming over four LLM protocols via `EventBus`.
+3. **5-Layer Prompt Composer (`core/memory`, `core/skill`, `core/retrieval`)**: Live per-turn `P0–P4` composition with token budget caps, progressive skill disclosure, and Staging Inbox write protection.
+4. **Tool Registry & 4-Stage Permission Gate (`core/tools`, `core/approval`)**: Scope/mode filtering followed by `tool.EvaluateRisk()` → global `shell_exec` hard guardrail → optional custom `sdk.ApprovalPolicy` → `Risk × Policy` decision (`Allow` / `Ask` / `Deny`).
+5. **Unified Plugin Bus (`core/plugin`)**: Manifest validation, Zip-Slip safe installation, permission-gated `host.*` RPC callbacks, kernel bridges, and reverse-order LIFO `Scope.Dispose()`.
+
+---
+
+## Quick Start & Development
+
+### Prerequisites
+
+* **Go** `1.26+`
+* **Node.js** `20+` and `npm`
+
+### 1. Install Frontend Dependencies
 
 ```bash
-# 1. 安装前端依赖
 npm --prefix frontend install
-
-# 2. 构建并启动 Wails v3 原生桌面端（macOS / Linux）
-make build-desktop && ./bin/owl
-
-# 或以本地浏览器 / 纯 Go 无头模式启动（http://127.0.0.1:18420）
-make dev-web
-
-# 运行全量纯 Go 单元测试（CGO_ENABLED=0）
-make test
 ```
 
-## 文档
+### 2. Run Locally
 
-* 产品需求文档：[PRD.md](PRD.md)
-* 详细架构设计：[DESIGN.md](DESIGN.md)
-* 研发进度记录：[PROGRESS.md](PROGRESS.md)
+```bash
+# Option A: Build and launch the native Wails v3 desktop app (macOS / Linux)
+make build-desktop && ./bin/owl
 
-## 开源协议
+# Option B: Launch pure-Go headless / local web mode on http://127.0.0.1:18420
+make dev-web
+```
 
-本项目基于 [Apache License 2.0](LICENSE) 开源。
+### 3. Cross-Platform Builds
+
+```bash
+# macOS / Linux native desktop (auto-enables private_mac_apis on macOS for native DevTools & transparent tray)
+make build-desktop
+
+# Pure-Go headless / web binary (current OS)
+make build-headless
+
+# Pure-Go Linux amd64 headless binary
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "headless nomsgpack" -ldflags="-s -w" -o bin/owl-linux-amd64 ./cmd/owl
+
+# Pure-Go Windows amd64 native desktop (WebView2) & headless binaries
+make build-windows-desktop
+make build-windows-headless
+```
+
+### 4. Testing & Verification
+
+```bash
+# Frontend TypeScript check + Vite production bundle
+make frontend
+
+# Static analysis across all pure-Go packages
+make vet
+
+# Full pure-Go unit test suite (strictly CGO_ENABLED=0)
+make test
+
+# Race detector across concurrency-critical packages
+make test-race
+```
+
+---
+
+## Project Structure
+
+```text
+Owl/
+├── cmd/owl/                # Desktop (Wails v3) & headless/web (--web) entrypoints
+├── pkg/sdk/                # Zero-internal-dependency public extension interfaces & DTOs
+├── core/
+│   ├── kernel/             # Microkernel wiring, services, Gin REST/SSE API & Quick Ask
+│   ├── session/            # Append-only SQLite event store, Scheduler, ReAct runner, /compact
+│   ├── agent/              # OpenAI / Anthropic / Gemini / Ollama streaming & multimodal adapters
+│   ├── approval/           # 4-stage risk evaluation, persistent HITL tickets & smart shell filter
+│   ├── memory/             # 5-layer PromptComposer (P0-P4), Staging Inbox & MEMORY.md manager
+│   ├── retrieval/          # SQLite FTS5/BM25 + pure-Go Vector RRF hybrid search
+│   ├── tools/              # Scoped Tool Registry, workspace fs_* tools & shell_exec
+│   ├── skill/              # Scoped SKILL.md runtime, ZIP/GitHub importer & built-in make-skill
+│   ├── mcp/                # Pure-Go MCP client (stdio / Streamable HTTP / SSE) & JSON importer
+│   ├── channel/            # Unified IM gateway, policy/dedup/streaming & command router
+│   ├── schedule/           # Cron / Interval / Once scheduler with independent approval policy
+│   ├── subagent/           # Research / Worker child session orchestrator
+│   ├── plugin/             # Plugin Manager, LIFO PluginScope & bidirectional stdio JSON-RPC 2.0
+│   ├── jobs/               # Long-running background jobs & callback wakeup
+│   ├── terminal/           # Cross-platform embedded multi-tab PTY terminal
+│   └── storage/            # Pure-Go SQLite WAL engine (001-006 migrations) & OS Keychain
+├── builtin/                # Built-in Feishu, Telegram, QQ channels, Desktop adapter & default market
+├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui desktop SPA
+└── docs/                   # Architecture diagrams & plugin development guide
+```
+
+---
+
+## Documentation
+
+* Product Requirements: [PRD.md](PRD.md)
+* System Design: [DESIGN.md](DESIGN.md)
+* Iteration Log: [PROGRESS.md](PROGRESS.md)
+* Plugin Development Guide: [docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md)
+
+---
+
+## License
+
+Owl is open-sourced under the [Apache License 2.0](LICENSE).

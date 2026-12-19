@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	maxAttachmentUploadBytes = 15 * 1024 * 1024 // 15 MiB decoded cap
+	maxAttachmentUploadBytes = 15 * 1024 * 1024 // 15 MiB decoded cap for inline chat uploads
+	maxDroppedStageBytes     = 25 * 1024 * 1024 // 25 MiB cap for native OS dropped files (matches Skill ZIP ceiling)
 )
 
 // UploadAttachmentInput carries a pasted image or dropped file from the frontend composer.
@@ -280,7 +281,7 @@ func (s *WorkspaceService) StageDroppedPaths(ctx context.Context, rawPaths []str
 			}
 		}
 		finalPath := canon
-		if !withinAllowed && strings.TrimSpace(s.k.DataDir) != "" && info.Size() > 0 && info.Size() <= maxAttachmentUploadBytes {
+		if !withinAllowed && strings.TrimSpace(s.k.DataDir) != "" && info.Size() > 0 && info.Size() <= maxDroppedStageBytes {
 			if data, rerr := os.ReadFile(canon); rerr == nil {
 				mimeType := mimeFromImageExt(ext)
 				if mimeType == "" {

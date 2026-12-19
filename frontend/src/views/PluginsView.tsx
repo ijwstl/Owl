@@ -502,7 +502,7 @@ export const PluginsView: React.FC = () => {
                               {p.registered_hooks.map((hn) => (
                                 <span
                                   key={hn}
-                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-600 dark:text-emerald-300"
+                                  className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] owl-tag-success"
                                 >
                                   <Activity className="h-2.5 w-2.5" />
                                   hook:{hn}
@@ -518,7 +518,7 @@ export const PluginsView: React.FC = () => {
                                 </span>
                               ))}
                               {p.registered_market && (
-                                <span className="inline-flex items-center gap-1 rounded-md border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 font-mono text-[10px] text-teal-600 dark:text-teal-300">
+                                <span className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] owl-tag-brand">
                                   <Store className="h-2.5 w-2.5" />
                                   market:{p.registered_market}
                                 </span>

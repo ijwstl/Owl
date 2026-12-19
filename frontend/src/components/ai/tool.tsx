@@ -142,7 +142,7 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className={`rounded-xl border overflow-hidden ${
+      className={`rounded-xl border ${
         compact ? 'text-[11px]' : 'text-xs'
       } ${
         state === 'error'
@@ -153,7 +153,9 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className={`flex w-full items-center justify-between gap-2 select-none ${
+          className={`flex w-full items-center justify-between gap-2 select-none leading-normal ${
+            open ? 'rounded-t-xl' : 'rounded-xl'
+          } ${
             compact ? 'px-3 py-1.5' : 'px-3.5 py-2'
           } hover:bg-hover transition-colors text-left`}
         >
@@ -215,13 +217,13 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
               </span>
             )}
             {state === 'completed' && (
-              <span className="inline-flex items-center gap-1 text-emerald-500 dark:text-emerald-400">
+              <span className="inline-flex items-center gap-1 owl-text-success">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">{t('chat.toolCompleted')}</span>
               </span>
             )}
             {state === 'error' && (
-              <span className="inline-flex items-center gap-1 text-rose-500 dark:text-rose-400">
+              <span className="inline-flex items-center gap-1 owl-text-danger">
                 <XCircle className="h-3.5 w-3.5" />
                 <span>{t('chat.toolError')}</span>
               </span>
@@ -242,7 +244,7 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
 
       <CollapsibleContent>
         {open && (
-          <div className="owl-code-surface border-t border-zinc-800/90 divide-y divide-zinc-800/90 bg-[#14161a] text-[#e6e8ec]">
+          <div className="owl-code-surface overflow-hidden rounded-b-xl border-t border-zinc-800/90 divide-y divide-zinc-800/90 bg-[#14161a] text-[#e6e8ec]">
             {formattedInput && (
               <div className="bg-[#181b21] p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 select-none">

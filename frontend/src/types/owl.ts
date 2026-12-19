@@ -1038,6 +1038,7 @@ export interface RetrievalReindexResult {
 
 export type ScheduleKind = 'cron' | 'interval' | 'once';
 export type ScheduleSessionPolicy = 'dedicated' | 'new_session' | 'existing';
+export type ScheduleApprovalPolicy = 'allow_all' | 'smart_deny' | 'ask';
 
 export interface ScheduledTask {
   id: string;
@@ -1053,6 +1054,7 @@ export interface ScheduledTask {
   workspace_id?: string;
   session_policy: ScheduleSessionPolicy;
   session_id?: string;
+  approval_policy: ScheduleApprovalPolicy;
   model_override?: string;
   created_by: 'user' | 'agent' | string;
   source_session_id?: string;
@@ -1092,6 +1094,7 @@ export interface CreateScheduledTaskInput {
   workspace_id?: string;
   session_policy?: ScheduleSessionPolicy;
   session_id?: string;
+  approval_policy?: ScheduleApprovalPolicy;
   model_override?: string;
   enabled?: boolean;
 }
@@ -1109,6 +1112,7 @@ export interface UpdateScheduledTaskInput {
   workspace_id?: string;
   session_policy?: ScheduleSessionPolicy;
   session_id?: string;
+  approval_policy?: ScheduleApprovalPolicy;
   model_override?: string;
   enabled?: boolean;
 }

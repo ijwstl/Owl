@@ -1376,9 +1376,9 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                         title={`${tl.source_name}: ${tl.description}`}
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] ${
                           tl.category === 'mcp'
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
+                            ? 'owl-tag-success'
                             : tl.category === 'plugin'
-                            ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                            ? 'owl-tag-info'
                             : 'border-hairline bg-elevated text-ink-secondary'
                         }`}
                       >

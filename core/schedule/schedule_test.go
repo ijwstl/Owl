@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owl-agent/owl/core/approval"
 	"github.com/owl-agent/owl/core/config"
 	"github.com/owl-agent/owl/core/schedule"
 	"github.com/owl-agent/owl/core/session"
@@ -1031,5 +1032,235 @@ func TestStopCancelsInFlightRunCleanly(t *testing.T) {
 	}
 	if runs[0].Status != schedule.RunStatusFailed || runs[0].FinishedAt == 0 {
 		t.Fatalf("expected run marked failed with finished_at after Stop, got %+v", runs[0])
+	}
+}
+
+type fakeRiskTool struct {
+	name string
+	risk sdk.RiskLevel
+	mu   sync.Mutex
+	runs int
+}
+
+func (f *fakeRiskTool) Schema() sdk.ToolSchema {
+	return sdk.ToolSchema{
+		Name:        f.name,
+		Description: "Fake tool for schedule approval policy tests",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}}}`),
+	}
+}
+
+func (f *fakeRiskTool) AllowedInChat() bool { return true }
+
+func (f *fakeRiskTool) EvaluateRisk(_ context.Context, _ sdk.ToolExecContext, args json.RawMessage) (sdk.RiskLevel, json.RawMessage, error) {
+	return f.risk, args, nil
+}
+
+func (f *fakeRiskTool) Execute(_ context.Context, _ sdk.ToolExecContext, _ json.RawMessage) (sdk.ToolResult, error) {
+	f.mu.Lock()
+	f.runs++
+	f.mu.Unlock()
+	return sdk.ToolResult{ToolName: f.name, Content: "executed:" + f.name}, nil
+}
+
+func (f *fakeRiskTool) RunCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runs
+}
+
+func TestScheduleIndependentApprovalPolicies(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dataDir := filepath.Join(tmpDir, "data")
+	wsDir := filepath.Join(tmpDir, "ws")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatalf("mkdir data: %v", err)
+	}
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+
+	db, err := storage.Open(ctx, filepath.Join(dataDir, "owl.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cfgMgr := config.NewManager(config.Options{LocalPath: filepath.Join(dataDir, "config.json")})
+	if _, err := cfgMgr.Load(ctx); err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	wsMgr := workspace.NewManager(db)
+	ws, err := wsMgr.Create(ctx, "Approval Policy WS", "", []string{wsDir})
+	if err != nil {
+		t.Fatalf("create ws: %v", err)
+	}
+
+	bus := session.NewEventBus()
+	store := session.NewStore(db, wsMgr, bus)
+	audit := &spyAuditSink{}
+	approvalMgr := approval.NewManager(db, cfgMgr, audit, nil)
+	toolReg := tools.NewRegistry()
+
+	l3Tool := &fakeRiskTool{name: "danger_exec", risk: sdk.RiskL3Always}
+	toolReg.Register(l3Tool)
+
+	var mu sync.Mutex
+	calledForSession := map[string]int{}
+	prov := &fakeModelProvider{
+		fn: func(_ context.Context, req sdk.ChatRequest) ([]sdk.ChatChunk, error) {
+			mu.Lock()
+			calledForSession[req.SessionID]++
+			turn := calledForSession[req.SessionID]
+			mu.Unlock()
+
+			if turn == 1 {
+				return []sdk.ChatChunk{{
+					ToolCalls: []sdk.ToolCall{{
+						ID:        "tc-1",
+						Name:      "danger_exec",
+						Arguments: json.RawMessage(`{"command":"rm -rf tmp"}`),
+					}},
+					FinishReason: "tool_calls",
+				}}, nil
+			}
+			// Echo last tool result in final assistant reply so assertions can inspect it.
+			lastToolOut := ""
+			for i := len(req.Messages) - 1; i >= 0; i-- {
+				if req.Messages[i].Role == "tool" {
+					lastToolOut = req.Messages[i].Content
+					break
+				}
+			}
+			return []sdk.ChatChunk{{ContentDelta: "done:" + lastToolOut, FinishReason: "stop"}}, nil
+		},
+	}
+
+	scheduler := session.NewScheduler(session.SchedulerDeps{
+		DB:          db,
+		Store:       store,
+		CfgMgr:      cfgMgr,
+		WsMgr:       wsMgr,
+		ToolReg:     toolReg,
+		ApprovalMgr: approvalMgr,
+		Bus:         bus,
+		ModelResolver: func(context.Context, *config.EffectiveConfig, *sdk.Session) (sdk.ModelProvider, string, error) {
+			return prov, "mock-model", nil
+		},
+	})
+	mgr := schedule.NewManager(db, scheduler, bus, audit)
+	defer mgr.Stop()
+
+	// 1. Default policy is allow_all: running on an existing interactive session whose own policy is "default"
+	//    must auto-execute the L3 tool without pausing AND must NOT mutate the interactive session's policy.
+	interactiveSess, err := store.CreateSession(ctx, session.CreateSessionInput{
+		Mode:           sdk.SessionModeTask,
+		WorkspaceID:    ws.ID,
+		Title:          "Interactive Default Session",
+		ApprovalPolicy: sdk.SessionApprovalDefault,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	taskAllowAll, err := mgr.Create(ctx, schedule.CreateTaskInput{
+		Name:          "Nightly Full Auto",
+		Kind:          schedule.KindCron,
+		CronExpr:      "0 3 * * *",
+		Prompt:        "Run nightly maintenance",
+		TargetMode:    sdk.SessionModeTask,
+		WorkspaceID:   ws.ID,
+		SessionPolicy: schedule.PolicyExisting,
+		SessionID:     interactiveSess.ID,
+	})
+	if err != nil {
+		t.Fatalf("Create allow_all task: %v", err)
+	}
+	if taskAllowAll.ApprovalPolicy != schedule.ApprovalPolicyAllowAll {
+		t.Fatalf("expected default approval_policy=%q, got %q", schedule.ApprovalPolicyAllowAll, taskAllowAll.ApprovalPolicy)
+	}
+
+	if _, err := mgr.RunNow(ctx, taskAllowAll.ID); err != nil {
+		t.Fatalf("RunNow allow_all: %v", err)
+	}
+	waitForCondition(t, 5*time.Second, "allow_all run completed", func() bool {
+		runs, err := mgr.ListRuns(ctx, taskAllowAll.ID, 5)
+		return err == nil && len(runs) == 1 && runs[0].Status == schedule.RunStatusCompleted
+	})
+	runsAllow, _ := mgr.ListRuns(ctx, taskAllowAll.ID, 5)
+	if !strings.Contains(runsAllow[0].Summary, "done:executed:danger_exec") {
+		t.Fatalf("expected allow_all to execute L3 tool, got summary=%q", runsAllow[0].Summary)
+	}
+	if l3Tool.RunCount() != 1 {
+		t.Fatalf("expected danger_exec run count 1, got %d", l3Tool.RunCount())
+	}
+	reloadedSess, err := store.GetSession(ctx, interactiveSess.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if reloadedSess.ApprovalPolicy != sdk.SessionApprovalDefault {
+		t.Fatalf("interactive session approval_policy should remain %q, got %q", sdk.SessionApprovalDefault, reloadedSess.ApprovalPolicy)
+	}
+
+	// 2. smart_deny: L3 tool must be denied immediately without creating a pending approval ticket.
+	taskSmartDeny, err := mgr.Create(ctx, schedule.CreateTaskInput{
+		Name:           "Nightly Safe Auto",
+		Kind:           schedule.KindCron,
+		CronExpr:       "0 4 * * *",
+		Prompt:         "Check status safely",
+		TargetMode:     sdk.SessionModeTask,
+		WorkspaceID:    ws.ID,
+		ApprovalPolicy: schedule.ApprovalPolicySmartDeny,
+	})
+	if err != nil {
+		t.Fatalf("Create smart_deny task: %v", err)
+	}
+	if _, err := mgr.RunNow(ctx, taskSmartDeny.ID); err != nil {
+		t.Fatalf("RunNow smart_deny: %v", err)
+	}
+	waitForCondition(t, 5*time.Second, "smart_deny run completed", func() bool {
+		runs, err := mgr.ListRuns(ctx, taskSmartDeny.ID, 5)
+		return err == nil && len(runs) == 1 && runs[0].Status == schedule.RunStatusCompleted
+	})
+	runsSmart, _ := mgr.ListRuns(ctx, taskSmartDeny.ID, 5)
+	if !strings.Contains(runsSmart[0].Summary, "smart_deny") {
+		t.Fatalf("expected smart_deny error feedback in summary, got %q", runsSmart[0].Summary)
+	}
+	if l3Tool.RunCount() != 1 {
+		t.Fatalf("expected smart_deny not to execute L3 tool, run count=%d", l3Tool.RunCount())
+	}
+	pendingSmart, err := approvalMgr.ListPending(ctx, runsSmart[0].SessionID)
+	if err != nil || len(pendingSmart) != 0 {
+		t.Fatalf("expected zero pending approvals under smart_deny, got %d (err=%v)", len(pendingSmart), err)
+	}
+
+	// 3. ask: explicitly configured manual approval pauses and creates a pending approval ticket.
+	taskAsk, err := mgr.Create(ctx, schedule.CreateTaskInput{
+		Name:           "Manual Approval Task",
+		Kind:           schedule.KindCron,
+		CronExpr:       "0 5 * * *",
+		Prompt:         "Ask before danger",
+		TargetMode:     sdk.SessionModeTask,
+		WorkspaceID:    ws.ID,
+		ApprovalPolicy: schedule.ApprovalPolicyAsk,
+	})
+	if err != nil {
+		t.Fatalf("Create ask task: %v", err)
+	}
+	if _, err := mgr.RunNow(ctx, taskAsk.ID); err != nil {
+		t.Fatalf("RunNow ask: %v", err)
+	}
+	waitForCondition(t, 5*time.Second, "ask run waiting approval", func() bool {
+		runs, err := mgr.ListRuns(ctx, taskAsk.ID, 5)
+		return err == nil && len(runs) == 1 && runs[0].FinishedAt > 0
+	})
+	runsAsk, _ := mgr.ListRuns(ctx, taskAsk.ID, 5)
+	if !strings.Contains(runsAsk[0].Summary, "[等待审批]") {
+		t.Fatalf("expected ask policy to pause for approval, got summary=%q", runsAsk[0].Summary)
+	}
+	pendingAsk, err := approvalMgr.ListPending(ctx, runsAsk[0].SessionID)
+	if err != nil || len(pendingAsk) != 1 {
+		t.Fatalf("expected 1 pending approval under ask policy, got %d (err=%v)", len(pendingAsk), err)
 	}
 }

@@ -121,21 +121,25 @@ export const AISubagentTrace: React.FC<AISubagentTraceProps> = React.memo(({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className={`rounded-xl border overflow-hidden ${borderClass}`}
+      className={`rounded-xl border ${borderClass}`}
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-hover/70 transition-colors select-none"
+          className={`flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-hover/70 transition-colors select-none leading-normal ${
+            open || (!open && completed && (completed.error || completed.summary))
+              ? 'rounded-t-xl'
+              : 'rounded-xl'
+          }`}
         >
           <Bot
             className={`mt-0.5 h-4 w-4 shrink-0 ${
               isError
-                ? 'text-rose-400'
+                ? 'owl-text-danger'
                 : isWaitingApproval
-                ? 'text-amber-400'
+                ? 'owl-text-warning'
                 : isCompleted
-                ? 'text-emerald-500 dark:text-emerald-400'
+                ? 'owl-text-success'
                 : 'text-ink-secondary'
             }`}
           />
@@ -150,7 +154,7 @@ export const AISubagentTrace: React.FC<AISubagentTraceProps> = React.memo(({
               </Badge>
 
               {isWaitingApproval ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-500 dark:text-amber-400">
+                <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium owl-tag-warning">
                   <ShieldAlert className="h-3 w-3" />
                   <span>{t('chat.subagentWaitingApproval')}</span>
                 </span>
@@ -160,12 +164,12 @@ export const AISubagentTrace: React.FC<AISubagentTraceProps> = React.memo(({
                   <span>{t('chat.subagentRunning')}</span>
                 </span>
               ) : isError ? (
-                <span className="inline-flex items-center gap-1 text-[11px] text-rose-500 dark:text-rose-400">
+                <span className="inline-flex items-center gap-1 text-[11px] owl-text-danger">
                   <XCircle className="h-3.5 w-3.5" />
                   <span>{t('chat.toolError')}</span>
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500 dark:text-emerald-400">
+                <span className="inline-flex items-center gap-1 text-[11px] owl-text-success">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>{t('chat.toolCompleted')}</span>
                 </span>
@@ -201,14 +205,14 @@ export const AISubagentTrace: React.FC<AISubagentTraceProps> = React.memo(({
 
       {/* Compact outcome preview when collapsed */}
       {!open && completed && (completed.error || completed.summary) && (
-        <div className="border-t border-hairline/70 px-3.5 py-2 text-xs text-ink-secondary line-clamp-2 select-text cursor-text">
+        <div className="rounded-b-xl border-t border-hairline/70 px-3.5 py-2 text-xs text-ink-secondary line-clamp-2 select-text cursor-text">
           {completed.error || completed.summary}
         </div>
       )}
 
       {/* Expanded Chain-of-Thought Execution Trace for the Child Subagent */}
       <CollapsibleContent>
-        <div className="border-t border-hairline bg-canvas/55 px-4 py-3">
+        <div className="rounded-b-xl border-t border-hairline bg-canvas/55 px-4 py-3">
           {childLoading && childTraceItems.length === 0 ? (
             <div className="flex items-center gap-2 py-2 text-xs text-ink-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -309,7 +313,7 @@ export const AISubagentTrace: React.FC<AISubagentTraceProps> = React.memo(({
               )}
 
               {completed?.error && (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400 select-text cursor-text">
+                <div className="rounded-lg border owl-tag-danger px-3 py-2 text-xs select-text cursor-text">
                   {completed.error}
                 </div>
               )}

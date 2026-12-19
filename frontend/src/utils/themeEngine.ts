@@ -25,6 +25,8 @@ export const RGB_TRIPLET_TOKENS = new Set<string>([
   '--owl-accent-fg',
   '--owl-accent-hover',
   '--owl-send',
+  '--owl-brand',
+  '--owl-brand-ink',
 ]);
 
 export interface BuiltinThemeDef {
@@ -54,6 +56,8 @@ export const BUILTIN_THEMES: BuiltinThemeDef[] = [
       '--owl-accent-fg': '#0f1014',
       '--owl-accent-hover': '#e0e0e4',
       '--owl-send': '#3b82f6',
+      '--owl-brand': '#ea7222',
+      '--owl-brand-ink': '#fba966',
     },
   },
   {
@@ -74,6 +78,8 @@ export const BUILTIN_THEMES: BuiltinThemeDef[] = [
       '--owl-accent-fg': '#fafafb',
       '--owl-accent-hover': '#1e293b',
       '--owl-send': '#1d4ed8',
+      '--owl-brand': '#c2410c',
+      '--owl-brand-ink': '#9a3412',
     },
   },
 ];

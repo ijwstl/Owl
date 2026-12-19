@@ -31,14 +31,21 @@ const (
 	workKindJobWakeup
 )
 
+type runPolicyOverride struct {
+	approvalPolicy      sdk.SessionApprovalPolicy
+	unattendedDenyOnAsk bool
+}
+
 type workItem struct {
-	kind            workKind
-	runID           string
-	sourceChannel   string
-	triggerEventSeq int64
-	approvalRec     *approval.ApprovalRecord
-	jobCallback     *JobCallbackPayload
-	resultCh        chan *RunOutcome
+	kind                   workKind
+	runID                  string
+	sourceChannel          string
+	triggerEventSeq        int64
+	approvalRec            *approval.ApprovalRecord
+	jobCallback            *JobCallbackPayload
+	approvalPolicyOverride sdk.SessionApprovalPolicy
+	unattendedDenyOnAsk    bool
+	resultCh               chan *RunOutcome
 }
 
 // sessionRunner serializes work items for a single sessionID while allowing all other
@@ -187,7 +194,10 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 				Status:    sdk.SessionStatusIdle,
 			}
 		}
-		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, nil)
+		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, nil, runPolicyOverride{
+			approvalPolicy:      item.approvalPolicyOverride,
+			unattendedDenyOnAsk: item.unattendedDenyOnAsk,
+		})
 
 	case workKindJobWakeup:
 		sess, err := r.scheduler.store.GetSession(runCtx, r.sessionID)
@@ -215,7 +225,7 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 				Status:    sdk.SessionStatusIdle,
 			}
 		}
-		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, item.jobCallback)
+		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, item.jobCallback, runPolicyOverride{})
 
 	case workKindApprovalResume:
 		return r.executeApprovalResume(runCtx, item)
@@ -314,7 +324,7 @@ func (r *sessionRunner) executeApprovalResume(runCtx context.Context, item *work
 
 	// Continue draining any remaining pending tool_calls in the same assistant_message batch
 	// and then resume the ReAct LLM loop seamlessly (works identically after process restart).
-	return r.runAgentLoop(runCtx, runID, item.sourceChannel, true, nil)
+	return r.runAgentLoop(runCtx, runID, item.sourceChannel, true, nil, runPolicyOverride{})
 }
 
 func (r *sessionRunner) runAgentLoop(
@@ -322,6 +332,7 @@ func (r *sessionRunner) runAgentLoop(
 	runID, sourceChannel string,
 	startFromPending bool,
 	trailingCallback *JobCallbackPayload,
+	policyOverride runPolicyOverride,
 ) *RunOutcome {
 	s := r.scheduler
 	if runID == "" {
@@ -365,7 +376,7 @@ func (r *sessionRunner) runAgentLoop(
 		}
 		_, pendingCalls := ProjectChatMessages(events)
 		if len(pendingCalls) > 0 {
-			suspended, approvalID, batchErr := r.executeToolBatch(runCtx, sess, ws, runID, sourceChannel, pendingCalls)
+			suspended, approvalID, batchErr := r.executeToolBatch(runCtx, sess, ws, runID, sourceChannel, pendingCalls, policyOverride)
 			if batchErr != nil {
 				return r.finishWithError(runCtx, runID, sourceChannel, batchErr)
 			}
@@ -462,11 +473,15 @@ func (r *sessionRunner) runAgentLoop(
 			if s.skillSummaries != nil {
 				skillSummaries, _ = s.skillSummaries(turnCtx, sess.Mode, ws)
 			}
+			effectivePolicy := sess.ApprovalPolicy
+			if policyOverride.approvalPolicy != "" {
+				effectivePolicy = policyOverride.approvalPolicy
+			}
 			composed, err := s.promptComposer.Compose(turnCtx, memory.ComposeInput{
 				Mode:           sess.Mode,
 				Workspace:      ws,
 				Incognito:      sess.Incognito,
-				ApprovalPolicy: sess.ApprovalPolicy,
+				ApprovalPolicy: effectivePolicy,
 				SubagentRole:   sess.SubagentRole,
 				ActiveTools:    s.activeToolDescriptorsForSession(sess),
 				SkillSummaries: skillSummaries,
@@ -571,7 +586,7 @@ func (r *sessionRunner) runAgentLoop(
 		}
 
 		// Execute requested tool_calls sequentially; may suspend statelessly if any hits L2/L3 approval.
-		suspended, approvalID, batchErr := r.executeToolBatch(turnCtx, sess, ws, runID, sourceChannel, chatResp.ToolCalls)
+		suspended, approvalID, batchErr := r.executeToolBatch(turnCtx, sess, ws, runID, sourceChannel, chatResp.ToolCalls, policyOverride)
 		if batchErr != nil {
 			return r.finishWithError(turnCtx, runID, sourceChannel, batchErr)
 		}
@@ -749,6 +764,7 @@ func (r *sessionRunner) executeToolBatch(
 	ws *sdk.Workspace,
 	runID, sourceChannel string,
 	calls []sdk.ToolCall,
+	policyOverride runPolicyOverride,
 ) (suspended bool, approvalID string, err error) {
 	s := r.scheduler
 	filter := s.toolFilterFor(sess.ID)
@@ -824,14 +840,20 @@ func (r *sessionRunner) executeToolBatch(
 			continue
 		}
 
+		effectiveApprovalPolicy := sess.ApprovalPolicy
+		if policyOverride.approvalPolicy != "" {
+			effectiveApprovalPolicy = policyOverride.approvalPolicy
+		}
+
 		execCtx := sdk.ToolExecContext{
-			SessionID:      sess.ID,
-			RunID:          runID,
-			SourceChannel:  sourceChannel,
-			Mode:           sess.Mode,
-			Workspace:      ws,
-			Incognito:      sess.Incognito,
-			ApprovalPolicy: sess.ApprovalPolicy,
+			SessionID:           sess.ID,
+			RunID:               runID,
+			SourceChannel:       sourceChannel,
+			Mode:                sess.Mode,
+			Workspace:           ws,
+			Incognito:           sess.Incognito,
+			ApprovalPolicy:      effectiveApprovalPolicy,
+			UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
 		}
 
 		var (
@@ -880,6 +902,18 @@ func (r *sessionRunner) executeToolBatch(
 			continue
 
 		case sdk.DecisionAsk:
+			if policyOverride.unattendedDenyOnAsk {
+				if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
+					ToolCallID: call.ID,
+					ToolName:   call.Name,
+					Content:    fmt.Sprintf("Tool %q requires manual approval, which is blocked under this scheduled task's unattended smart_deny policy. Report this limitation and complete the run without executing it.", call.Name),
+					IsError:    true,
+				}); appendErr != nil {
+					return false, "", appendErr
+				}
+				continue
+			}
+
 			if s.approvalMgr == nil {
 				if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
 					ToolCallID: call.ID,

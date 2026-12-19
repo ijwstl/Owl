@@ -136,9 +136,9 @@ export const AnalyticsView: React.FC = () => {
                 <div className="rounded-xl border border-hairline bg-elevated p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs text-ink-muted">
                     <span>{t('analytics.kpiCacheHit')}</span>
-                    <Layers className="h-4 w-4 text-emerald-500" />
+                    <Layers className="h-4 w-4 owl-text-success" />
                   </div>
-                  <div className="text-2xl font-semibold font-mono text-emerald-500 dark:text-emerald-400 tabular-nums">
+                  <div className="text-2xl font-semibold font-mono owl-text-success tabular-nums">
                     {formatPercent(summary?.cache_hit_rate ?? 0)}
                   </div>
                   <p className="text-xs text-ink-muted font-mono">
@@ -193,7 +193,7 @@ export const AnalyticsView: React.FC = () => {
                       {t('analytics.legendPrompt')}
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/80" />
+                      <span className="h-2.5 w-2.5 rounded-sm bg-green-700/80 dark:bg-green-500/80" />
                       {t('analytics.legendCached')}
                     </span>
                     <span className="inline-flex items-center gap-1.5">
@@ -240,7 +240,7 @@ export const AnalyticsView: React.FC = () => {
                               {cachedPart > 0 && (
                                 <div
                                   style={{ height: `${cachedPart}%` }}
-                                  className="w-full bg-emerald-500/80"
+                                  className="w-full bg-green-700/80 dark:bg-green-500/80"
                                 />
                               )}
                               {outputPart > 0 && (
@@ -326,7 +326,7 @@ export const AnalyticsView: React.FC = () => {
                               <td className="px-4 py-2.5 font-mono text-right tabular-nums text-ink-secondary">
                                 {formatTokenCount(row.prompt_tokens)}
                               </td>
-                              <td className="px-4 py-2.5 font-mono text-right tabular-nums text-emerald-500 dark:text-emerald-400">
+                              <td className="px-4 py-2.5 font-mono text-right tabular-nums owl-text-success">
                                 {formatTokenCount(row.cached_tokens)}{' '}
                                 <span className="text-ink-muted">
                                   ({formatPercent(row.cache_hit_rate)})

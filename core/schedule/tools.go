@@ -139,6 +139,11 @@ func (t *CreateTool) Schema() sdk.ToolSchema {
       "type": "string",
       "description": "Existing session ID when session_policy is 'existing' (defaults to current session if omitted)."
     },
+    "approval_policy": {
+      "type": "string",
+      "enum": ["allow_all", "smart_deny", "ask"],
+      "description": "Independent tool approval policy for scheduled runs: 'allow_all' (default, unattended auto-allow L1/L2/L3 except global hard guardrails), 'smart_deny' (auto-allow safe/L2 tools, deny high-risk tools without blocking), or 'ask' (pause and wait for manual approval)."
+    },
     "model_override": {
       "type": "string",
       "description": "Optional per-task model override ('<provider_id>/<model_id>')."
@@ -167,9 +172,10 @@ type scheduleCreateArgs struct {
 	Prompt        string          `json:"prompt"`
 	TargetMode    sdk.SessionMode `json:"target_mode,omitempty"`
 	WorkspaceID   string          `json:"workspace_id,omitempty"`
-	SessionPolicy string          `json:"session_policy,omitempty"`
-	SessionID     string          `json:"session_id,omitempty"`
-	ModelOverride string          `json:"model_override,omitempty"`
+	SessionPolicy  string          `json:"session_policy,omitempty"`
+	SessionID      string          `json:"session_id,omitempty"`
+	ApprovalPolicy string          `json:"approval_policy,omitempty"`
+	ModelOverride  string          `json:"model_override,omitempty"`
 	Enabled       *bool           `json:"enabled,omitempty"`
 }
 
@@ -225,6 +231,7 @@ func buildCreateTaskInput(execCtx sdk.ToolExecContext, rawArgs json.RawMessage) 
 		WorkspaceID:     workspaceID,
 		SessionPolicy:   policy,
 		SessionID:       sessionID,
+		ApprovalPolicy:  strings.TrimSpace(req.ApprovalPolicy),
 		ModelOverride:   strings.TrimSpace(req.ModelOverride),
 		CreatedBy:       CreatedByAgent,
 		SourceSessionID: strings.TrimSpace(execCtx.SessionID),
@@ -257,18 +264,19 @@ func (t *CreateTool) EvaluateRisk(_ context.Context, execCtx sdk.ToolExecContext
 		policy = PolicyDedicated
 	}
 	preview := Task{
-		Name:          in.Name,
-		Kind:          kind,
-		CronExpr:      in.CronExpr,
-		IntervalSec:   in.IntervalSec,
-		RunAt:         in.RunAt,
-		Timezone:      in.Timezone,
-		Prompt:        in.Prompt,
-		TargetMode:    in.TargetMode,
-		WorkspaceID:   in.WorkspaceID,
-		SessionPolicy: policy,
-		SessionID:     in.SessionID,
-		CreatedBy:     CreatedByAgent,
+		Name:           in.Name,
+		Kind:           kind,
+		CronExpr:       in.CronExpr,
+		IntervalSec:    in.IntervalSec,
+		RunAt:          in.RunAt,
+		Timezone:       in.Timezone,
+		Prompt:         in.Prompt,
+		TargetMode:     in.TargetMode,
+		WorkspaceID:    in.WorkspaceID,
+		SessionPolicy:  policy,
+		SessionID:      in.SessionID,
+		ApprovalPolicy: normalizeTaskApprovalPolicy(in.ApprovalPolicy),
+		CreatedBy:      CreatedByAgent,
 	}
 	now := time.Now()
 	if t.mgr != nil {
@@ -279,17 +287,18 @@ func (t *CreateTool) EvaluateRisk(_ context.Context, execCtx sdk.ToolExecContext
 	}
 
 	summary, _ := json.Marshal(map[string]any{
-		"action":         "create",
-		"name":           preview.Name,
-		"kind":           preview.Kind,
-		"cron_expr":      preview.CronExpr,
-		"interval_sec":   preview.IntervalSec,
-		"run_at":         preview.RunAt,
-		"timezone":       preview.Timezone,
-		"target_mode":    preview.TargetMode,
-		"workspace_id":   preview.WorkspaceID,
-		"session_policy": preview.SessionPolicy,
-		"prompt":         truncateRunes(preview.Prompt, 200),
+		"action":          "create",
+		"name":            preview.Name,
+		"kind":            preview.Kind,
+		"cron_expr":       preview.CronExpr,
+		"interval_sec":    preview.IntervalSec,
+		"run_at":          preview.RunAt,
+		"timezone":        preview.Timezone,
+		"target_mode":     preview.TargetMode,
+		"workspace_id":    preview.WorkspaceID,
+		"session_policy":  preview.SessionPolicy,
+		"approval_policy": preview.ApprovalPolicy,
+		"prompt":          truncateRunes(preview.Prompt, 200),
 	})
 	return sdk.RiskL2Session, summary, nil
 }
@@ -468,6 +477,11 @@ func (t *UpdateTool) Schema() sdk.ToolSchema {
       "type": "string",
       "description": "Updated existing session ID."
     },
+    "approval_policy": {
+      "type": "string",
+      "enum": ["allow_all", "smart_deny", "ask"],
+      "description": "Updated independent tool approval policy ('allow_all', 'smart_deny', or 'ask')."
+    },
     "model_override": {
       "type": "string",
       "description": "Updated model override."
@@ -497,9 +511,10 @@ type scheduleUpdateArgs struct {
 	Prompt        *string          `json:"prompt,omitempty"`
 	TargetMode    *sdk.SessionMode `json:"target_mode,omitempty"`
 	WorkspaceID   *string          `json:"workspace_id,omitempty"`
-	SessionPolicy *string          `json:"session_policy,omitempty"`
-	SessionID     *string          `json:"session_id,omitempty"`
-	ModelOverride *string          `json:"model_override,omitempty"`
+	SessionPolicy  *string          `json:"session_policy,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	ApprovalPolicy *string          `json:"approval_policy,omitempty"`
+	ModelOverride  *string          `json:"model_override,omitempty"`
 	Enabled       *bool            `json:"enabled,omitempty"`
 }
 
@@ -536,9 +551,10 @@ func parseUpdateArgs(rawArgs json.RawMessage) (string, UpdateTaskInput, error) {
 		Prompt:        req.Prompt,
 		TargetMode:    req.TargetMode,
 		WorkspaceID:   req.WorkspaceID,
-		SessionPolicy: req.SessionPolicy,
-		SessionID:     req.SessionID,
-		ModelOverride: req.ModelOverride,
+		SessionPolicy:  req.SessionPolicy,
+		SessionID:      req.SessionID,
+		ApprovalPolicy: req.ApprovalPolicy,
+		ModelOverride:  req.ModelOverride,
 		Enabled:       req.Enabled,
 	}, nil
 }
@@ -569,6 +585,9 @@ func (t *UpdateTool) EvaluateRisk(_ context.Context, _ sdk.ToolExecContext, rawA
 	}
 	if in.Enabled != nil {
 		summaryMap["enabled"] = *in.Enabled
+	}
+	if in.ApprovalPolicy != nil {
+		summaryMap["approval_policy"] = *in.ApprovalPolicy
 	}
 	if in.Prompt != nil {
 		summaryMap["prompt"] = truncateRunes(*in.Prompt, 200)

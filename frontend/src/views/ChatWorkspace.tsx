@@ -1483,9 +1483,11 @@ export const ChatWorkspace: React.FC = () => {
   const ctxPct = Math.round(ctxRatio * 100);
   const ctxColor =
     ctxRatio >= 0.9
-      ? 'text-rose-600 dark:text-rose-400'
+      ? 'owl-text-danger'
       : ctxRatio >= (config?.runtime?.context_compact_ratio ?? 0.75)
-      ? 'text-amber-700 dark:text-amber-400'
+      ? 'owl-text-warning'
+      : ctxUsed > 0
+      ? 'owl-text-success'
       : 'text-ink-muted';
 
   return (
@@ -1500,9 +1502,9 @@ export const ChatWorkspace: React.FC = () => {
       {/* Unified Drag-and-Drop Overlay (activated by both Wails native .file-drop-target-active and HTML5 dragover) */}
       <div
         data-drag-active={isDragOver ? 'true' : 'false'}
-        className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-600/65 bg-canvas/90 backdrop-blur-sm select-none"
+        className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-brand/65 bg-canvas/90 backdrop-blur-sm select-none"
       >
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-600/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border owl-tag-brand">
           <Upload className="h-6 w-6" />
         </div>
         <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
@@ -1872,8 +1874,8 @@ export const ChatWorkspace: React.FC = () => {
                             >
                               {copiedMsgId === item.id ? (
                                 <>
-                                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                                  <span className="text-emerald-400">{t('common.copied')}</span>
+                                  <Check className="h-3.5 w-3.5 owl-text-success" />
+                                  <span className="owl-text-success">{t('common.copied')}</span>
                                 </>
                               ) : (
                                 <>
@@ -1926,7 +1928,7 @@ export const ChatWorkspace: React.FC = () => {
                             </span>
                           )}
                           {cachePct && (
-                            <span className="text-emerald-500 dark:text-emerald-400/90">
+                            <span className="owl-text-success">
                               {t('telemetry.cacheHitShort', { pct: cachePct.replace('%', '') })}
                             </span>
                           )}
@@ -2553,8 +2555,8 @@ export const ChatWorkspace: React.FC = () => {
 
             {/* Context Compaction Loading Banner (locks new messages until complete) */}
             {isCompacting && (
-              <div className="owl-collapse-enter flex items-center gap-2.5 rounded-xl border border-teal-600/30 bg-teal-500/10 px-3.5 py-2.5 text-xs text-teal-800 dark:border-teal-400/30 dark:text-teal-200 select-none">
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-teal-600 dark:text-teal-400" />
+              <div className="owl-collapse-enter flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs owl-tag-brand select-none">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 <span className="font-medium">{t('chat.compactingNotice')}</span>
               </div>
             )}
@@ -3133,7 +3135,7 @@ export const ChatWorkspace: React.FC = () => {
                       <span className="opacity-80">({ctxPct}%)</span>
                       {(activeStats?.last_prompt_tokens ?? 0) > 0 &&
                         (activeStats?.cache_hit_rate ?? 0) > 0 && (
-                          <span className="hidden md:inline-flex items-center gap-0.5 text-emerald-400/90 ml-0.5">
+                          <span className="hidden md:inline-flex items-center gap-0.5 owl-text-success ml-0.5">
                             <Layers className="h-3 w-3" />
                             {formatPercent(activeStats?.cache_hit_rate)}
                           </span>

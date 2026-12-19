@@ -134,19 +134,19 @@ const ApprovalPopupItem: React.FC<ApprovalPopupItemProps> = ({
           {isShell ? (
             <Terminal
               className={`h-3.5 w-3.5 shrink-0 ${
-                isHighRisk ? 'text-rose-400' : 'text-amber-400'
+                isHighRisk ? 'owl-text-danger' : 'owl-text-warning'
               }`}
             />
           ) : isDelete ? (
-            <Trash2 className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <Trash2 className="h-3.5 w-3.5 shrink-0 owl-text-danger" />
           ) : isDiffTool ? (
             <FileDiff
               className={`h-3.5 w-3.5 shrink-0 ${
-                isHighRisk ? 'text-rose-400' : 'text-amber-400'
+                isHighRisk ? 'owl-text-danger' : 'owl-text-warning'
               }`}
             />
           ) : (
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 owl-text-warning" />
           )}
           <Badge
             variant={isHighRisk ? 'destructive' : isReadOnly ? 'default' : 'warning'}
@@ -245,8 +245,8 @@ const ApprovalPopupItem: React.FC<ApprovalPopupItemProps> = ({
         )}
 
         {isDelete && deleteSummary && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 flex items-start gap-2">
-            <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="rounded-lg border owl-tag-danger px-2.5 py-2 flex items-start gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
             <div className="text-xs min-w-0">
               <p className="font-mono text-ink break-all">{deleteSummary.path}</p>
             </div>
@@ -294,7 +294,7 @@ const ApprovalPopupItem: React.FC<ApprovalPopupItemProps> = ({
               <span className="truncate">{t('approval.allowSession')}</span>
             </label>
           ) : (
-            <span className="text-[11px] text-rose-400/90 truncate">{t('approval.riskHighRisk')}</span>
+            <span className="text-[11px] owl-text-danger truncate">{t('approval.riskHighRisk')}</span>
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -304,7 +304,7 @@ const ApprovalPopupItem: React.FC<ApprovalPopupItemProps> = ({
               size="sm"
               disabled={submitting}
               onClick={() => setShowRejectInput((v) => !v)}
-              className="h-7 px-2.5 text-xs text-rose-400 hover:text-rose-300"
+              className="h-7 px-2.5 text-xs owl-text-danger hover:opacity-85"
             >
               <X className="h-3 w-3" />
               {t('approval.reject')}
@@ -314,7 +314,7 @@ const ApprovalPopupItem: React.FC<ApprovalPopupItemProps> = ({
               size="sm"
               disabled={submitting}
               onClick={() => void handleApprove()}
-              className="h-7 px-2.5 text-xs bg-emerald-600 text-white hover:bg-emerald-500"
+              className="h-7 px-2.5 text-xs owl-btn-approve"
             >
               <Check className="h-3 w-3" />
               {t('approval.approve')}
@@ -513,13 +513,13 @@ export const NotificationCenterHost: React.FC = () => {
 
   const renderLevelIcon = (level: string) => {
     if (level === 'success') {
-      return <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />;
+      return <CheckCircle2 className="h-4 w-4 owl-text-success shrink-0 mt-0.5" />;
     }
     if (level === 'warn') {
-      return <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />;
+      return <AlertTriangle className="h-4 w-4 owl-text-warning shrink-0 mt-0.5" />;
     }
     if (level === 'error') {
-      return <XCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />;
+      return <XCircle className="h-4 w-4 owl-text-danger shrink-0 mt-0.5" />;
     }
     return <Info className="h-4 w-4 text-ink shrink-0 mt-0.5" />;
   };
@@ -595,7 +595,7 @@ export const NotificationCenterHost: React.FC = () => {
             {/* Active Pending Approvals (vanish automatically upon approval/rejection) */}
             {activePendingApprovals.length > 0 && (
               <div className="border-b border-hairline p-3 space-y-2">
-                <div className="px-1 text-[11px] font-semibold uppercase tracking-wide text-amber-500 dark:text-amber-400">
+                <div className="px-1 text-[11px] font-semibold uppercase tracking-wide owl-text-warning">
                   {t('notifications.sectionApprovals')} ({activePendingApprovals.length})
                 </div>
                 {activePendingApprovals.map((ap) => (

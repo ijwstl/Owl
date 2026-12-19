@@ -120,13 +120,14 @@ type AuditSink interface {
 
 // ToolExecContext carries runtime execution context for built-in, MCP, or plugin tools.
 type ToolExecContext struct {
-	SessionID      string
-	RunID          string
-	SourceChannel  string
-	Mode           SessionMode
-	Workspace      *Workspace
-	Incognito      bool
-	ApprovalPolicy SessionApprovalPolicy
+	SessionID           string
+	RunID               string
+	SourceChannel       string
+	Mode                SessionMode
+	Workspace           *Workspace
+	Incognito           bool
+	ApprovalPolicy      SessionApprovalPolicy
+	UnattendedDenyOnAsk bool
 }
 
 // Tool defines a callable capability exposed to the Agent loop.

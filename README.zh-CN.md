@@ -1,0 +1,172 @@
+<div align="center">
+
+<img src="frontend/public/owl-icon.png" alt="Owl Logo" width="84" height="84" />
+
+# Owl
+
+**基于纯 Go 微内核构建的本地优先 AI Agent 桌面工作台 —— 集多通道 IM 网关、渐进式 Skill 生态、MCP、无人值守定时任务与隔离插件运行时于一体。**
+
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+[![License](https://img.shields.io/badge/License-Apache_2.0-c2410c.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.26-1d4ed8.svg)](https://go.dev/)
+[![Pure Go](https://img.shields.io/badge/Core-CGO__ENABLED%3D0-166534.svg)](#后端架构总览)
+[![Wails v3](https://img.shields.io/badge/Desktop-Wails_v3-334155.svg)](https://v3.wails.io/)
+
+</div>
+
+---
+
+## 核心特性与产品亮点
+
+### 1. 100% 纯 Go 本地优先微内核
+* **单二进制、零 CGO 核心**：核心模块（`core/...`、`pkg/...`、`builtin/...`）严格保持 `CGO_ENABLED=0`，一套代码支持 **macOS / Windows / Linux**（Wails v3 原生桌面端与纯 Go 无头 Web 模式）。
+* **内置 SQLite + 混合检索**：基于 `modernc.org/sqlite`（WAL 单写池 + Append-only 事件溯源 + FTS5/BM25）；配置 Embedding 模型后自动升级为 **BM25 + 向量 RRF 融合检索**。
+* **系统钥匙串凭据隔离**：模型 API Key 与 IM 通道密钥严格落盘 OS Keychain（`SecretStore`），绝不写入明文配置文件或 API 响应。
+
+### 2. 多协议 AI 引擎与事件溯源工作台
+* **四大原生协议 + 20+ 厂商预置**：原生支持 OpenAI Compatible、Anthropic、Google Gemini、Ollama；支持按模型配置任意整数上下文窗口、思考强度调节，以及截图粘贴/文件拖放多模态视觉理解。
+* **完整会话操控能力**：支持**纯对话**与**多目录绑定项目任务**双模式（可平滑升级）、会话置顶、呼吸状态灯、标题+正文全局检索（`Cmd/Ctrl+Shift+F`）、会话内搜索（`Cmd/Ctrl+F`）、会话分支 Fork、事务级 `/rewind` 撤回与 `/compact` 上下文压缩。
+* **「随时问」临时侧边浮窗**：在对话区右键选中内容或任意位置呼出临时追问浮窗，支持 8 向自由拖拽缩放与左右停靠，只读附带主对话上下文、纯文本零工具流式回答、严格零 SQLite 写入，关闭或切换主会话即刻销毁。
+* **桌面端深度打磨**：VS Code 风格项目文件树、代码/图片/SVG/视频 `206 Range` 多介质内联预览、多标签内置 `@xterm/xterm` 真终端、macOS 菜单栏实时浮窗，以及专属 **Owl 琥珀-曜石（Amber-Obsidian）** 亮/暗双色视觉体系与主题工作室。
+
+### 3. 四阶段工具权限门控与无人值守定时任务
+* **精细化交互审批流**：按会话支持**默认确认 / 智能模式（自动放行常规文件编辑与只读安全 Shell）/ 全部允许**三种策略；审批单持久化入库、重启不丢，支持桌面端弹窗与 IM 消息卡片双向同步审批。
+* **长耗时命令后台化与子智能体编排**：长耗时 Shell 超过阈值后提供 10 秒倒计时交互（立即转后台 / 延长等待 / 阻塞等待），完成后通过异步回调唤醒会话；支持 `research`（只读）与 `worker`（工作区执行）子智能体实时追踪。
+* **独立权限定时任务引擎**：内置纯 Go Cron / 固定间隔 / 单次定时调度引擎（支持界面创建与 Agent 自主创建），支持**完全独立于会话的任务级权限策略**：
+  * `allow_all`（默认 · 无人值守全自动）：夜间自动执行不卡审批，仍保留全局禁用 Shell 与受保护记忆红线；
+  * `smart_deny`（安全自动 · 高危直接拒绝不阻塞）：自动放行常规工具与只读命令，遇到高危操作直接拒绝并反馈模型收尾，绝不死等审批；
+  * `ask`（需人工审批）：按需挂起等待桌面端或飞书/Telegram 手机端确认。
+
+### 4. 5 层动态提示词管线与分级记忆系统
+* **每轮热装配（`P0–P4`）**：无需重启实时加载内核安全边界与运行态上下文（`P0`）、全局 `AGENTS.md`（`P1`）、项目 `AGENTS.md`/`CLAUDE.md` 与 `.owl/rules/*.md`（`P2`）、按 Token 预算裁剪的核心记忆 `MEMORY.md`（`P3`）与渐进式 Skill 摘要目录（`P4`），并在右侧面板实时透明检视每一层来源与 Token 占比。
+* **受保护记忆工作台**：涵盖每日笔记、待审收件箱（`memory_propose`）与长期核心记忆，严禁工具直接覆写 `AGENTS.md`/`MEMORY.md`（`ErrProtectedMemoryFile`），并支持会话级隐身模式。
+
+### 5. 纯 `SKILL.md` 生态、MCP 与零依赖内置 IM 通道
+* **作用域化技能与便捷导入**：严格隔离全局与项目级 `SKILL.md`，支持原生拖放上传 `.zip`/`.md`、GitHub URL 代理拉取（完整保留 `scripts/` 与 `references/`），内置默认启用的 `make-skill` 技能与 `skill_save` 工具。
+* **纯 Go MCP 客户端与可插拔市场**：原生支持 `stdio` / Streamable HTTP / SSE 传输协议、标准 MCP JSON 批量导入及可插拔市场目录与版本溯源。
+* **零新增依赖三大内置 IM 通道**：纯 Go 实现**飞书**（`pbbp2` WebSocket + CardKit 流式与交互审批卡片）、**Telegram**（长轮询、折叠思考块、InlineKeyboard 审批）与 **QQ 开放平台** WebSocket 网关，统一支持私聊/群 `@` 门控、斜杠命令与桌面侧边栏实时同步。
+
+### 6. 统一插件架构
+* 支持 `builtin`（内置）、`frontend`（纯前端/主题）与 `subprocess`（外部子进程）三种运行时，外部插件通过**纯 Go 双向 stdio JSON-RPC 2.0** 通信（单行上限 4 MB，独立进程组崩溃隔离）。
+* 内置 **11 项最小权限模型**（含 `tools:register`、`hooks:register`、`market:provide`、`channels:register`、`ui:slots`、`ui:themes`）与严格 **LIFO `PluginScope`** 逆序回收机制，禁用、卸载或异常崩溃均零残留。
+
+---
+
+## 后端架构总览
+
+<p align="center">
+  <img src="docs/architecture/owl-backend-agent-architecture.png" alt="Owl Pure-Go Backend Agent Architecture" width="100%" />
+</p>
+
+> 可编辑 Excalidraw 源文件：[docs/architecture/owl-backend-agent-architecture.excalidraw](docs/architecture/owl-backend-agent-architecture.excalidraw)
+
+后端微内核由五大协同层组成：
+1. **多入口汇聚（`core/kernel`、`core/channel`、`core/schedule`、`core/subagent`）**：桌面 HTTP/SSE、IM 机器人、定时任务与子智能体统一汇聚为 `session.SendMessageInput`（透传运行期 `ApprovalPolicyOverride` 与 `UnattendedDenyOnAsk`）。
+2. **事件溯源 ReAct 核心循环（`core/session`、`core/agent`、`core/jobs`）**：单会话 FIFO 串行、跨会话并行且无空闲常驻协程，经 `BeforeLLMCall` / `AfterLLMCall` Hook 驱动四大模型协议流式输出并通过 `EventBus` 实时广播。
+3. **5 层动态提示词加载管线（`core/memory`、`core/skill`、`core/retrieval`）**：每轮热读取 `P0–P4` 并记录溯源与 Token 估算，兼顾渐进式 Skill 按需披露与记忆写入红线保护。
+4. **工具注册与 4 阶段权限门控（`core/tools`、`core/approval`）**：经过模式与作用域预检后，依次执行 `tool.EvaluateRisk()` → 全局 `shell_exec` 硬开关 → 可选企业策略扩展 → `风险等级 × 生效策略` 判定（区分交互会话与定时任务独立权限）。
+5. **统一插件总线（`core/plugin`）**：`plugin.json` 校验与防 Zip-Slip 安装、双向 stdio JSON-RPC 2.0 通信、11 项权限门控的 `host.*` 回调以及基于 `PluginScope` 的 LIFO 逆序资源回收。
+
+---
+
+## 快速开始与开发指南
+
+### 环境要求
+
+* **Go** `1.26+`
+* **Node.js** `20+` 及 `npm`
+
+### 1. 安装前端依赖
+
+```bash
+npm --prefix frontend install
+```
+
+### 2. 本地运行
+
+```bash
+# 方式一：构建并启动 Wails v3 原生桌面端（macOS / Linux）
+make build-desktop && ./bin/owl
+
+# 方式二：以纯 Go 无头 / 本地浏览器模式启动（http://127.0.0.1:18420）
+make dev-web
+```
+
+### 3. 跨平台编译
+
+```bash
+# macOS / Linux 原生桌面端（macOS 自动附带 private_mac_apis 以启用真 DevTools 与透明托盘浮窗）
+make build-desktop
+
+# 当前平台纯 Go 无头 / Web 精简产物
+make build-headless
+
+# 交叉编译 Linux amd64 纯 Go 无头产物
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "headless nomsgpack" -ldflags="-s -w" -o bin/owl-linux-amd64 ./cmd/owl
+
+# 交叉编译 Windows amd64 桌面端（WebView2）与无头产物
+make build-windows-desktop
+make build-windows-headless
+```
+
+### 4. 测试与质量校验
+
+```bash
+# 前端 TypeScript 类型校验 + Vite 打包（产物内嵌到 Go embed）
+make frontend
+
+# 纯 Go 核心包静态分析
+make vet
+
+# 全量纯 Go 单元测试（严格 CGO_ENABLED=0）
+make test
+
+# 核心并发包竞态检测（-race）
+make test-race
+```
+
+---
+
+## 目录结构
+
+```text
+Owl/
+├── cmd/owl/                # 桌面端（Wails v3）与无头/Web（--web）启动入口
+├── pkg/sdk/                # 零内部依赖的对外稳定扩展契约与 DTO
+├── core/
+│   ├── kernel/             # 微内核装配、Service 门面、Gin REST/SSE 路由与随时问接口
+│   ├── session/            # Append-only 事件存储、多会话 Scheduler、ReAct Runner 与 /compact
+│   ├── agent/              # OpenAI / Anthropic / Gemini / Ollama 流式与多模态适配器
+│   ├── approval/           # 四阶段风险评估、持久化审批引擎与安全只读 Shell 识别
+│   ├── memory/             # 5 层动态 PromptComposer（P0-P4）、待审收件箱与 MEMORY.md 管理
+│   ├── retrieval/          # SQLite FTS5/BM25 + 纯 Go 向量 RRF 混合检索
+│   ├── tools/              # 作用域化工具注册表、工作区文件工具与 shell_exec
+│   ├── skill/              # 作用域化 SKILL.md 运行时、ZIP/GitHub 导入与内置 make-skill
+│   ├── mcp/                # 纯 Go MCP 客户端（stdio / Streamable HTTP / SSE）与 JSON 导入
+│   ├── channel/            # 统一多通道网关、黑白名单/@门控、流式节流与命令路由
+│   ├── schedule/           # Cron / 固定间隔 / 单次定时调度引擎（支持独立权限策略）
+│   ├── subagent/           # Research / Worker 子智能体编排与审批冒泡
+│   ├── plugin/             # 插件管理器、LIFO PluginScope 与双向 stdio JSON-RPC 2.0 运行时
+│   ├── jobs/               # 后台长耗时任务管理与异步回调唤醒
+│   ├── terminal/           # 跨平台内置多标签 PTY 终端
+│   └── storage/            # 纯 Go SQLite WAL 引擎（001-006 迁移）与 OS Keychain 封装
+├── builtin/                # 内置飞书、Telegram、QQ 通道、桌面渠道适配器与默认市场
+├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui 桌面前端
+└── docs/                   # 架构图与插件开发文档
+```
+
+---
+
+## 相关文档
+
+* 产品需求文档：[PRD.md](PRD.md)
+* 详细架构设计：[DESIGN.md](DESIGN.md)
+* 研发迭代记录：[PROGRESS.md](PROGRESS.md)
+* 第三方插件开发指南：[docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md)
+
+---
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](LICENSE) 开源。

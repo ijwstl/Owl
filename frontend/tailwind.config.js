@@ -22,6 +22,8 @@ export default {
         'accent-hover': 'rgb(var(--owl-accent-hover) / <alpha-value>)',
         'accent-soft': 'var(--owl-accent-soft)',
         send: 'rgb(var(--owl-send) / <alpha-value>)',
+        brand: 'rgb(var(--owl-brand) / <alpha-value>)',
+        'brand-ink': 'rgb(var(--owl-brand-ink) / <alpha-value>)',
       },
       fontFamily: {
         sans: [

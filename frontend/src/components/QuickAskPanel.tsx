@@ -25,6 +25,12 @@ interface QuickAskTurn {
   streaming?: boolean;
 }
 
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+const MIN_PANEL_WIDTH = 300;
+const MIN_PANEL_HEIGHT = 320;
+const EDGE_MARGIN = 8;
+
 export interface QuickAskPanelProps {
   open: boolean;
   sessionId?: string;
@@ -56,9 +62,11 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
   const [quoteExpanded, setQuoteExpanded] = useState(false);
   const [expandedReasoningIds, setExpandedReasoningIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [dockSide, setDockSide] = useState<'right' | 'left'>('right');
+  const [dockSide, setDockSide] = useState<'right' | 'left'>('left');
   const [customPos, setCustomPos] = useState<{ x: number; y: number } | null>(null);
+  const [customSize, setCustomSize] = useState<{ width: number; height: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [resizing, setResizing] = useState(false);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -71,6 +79,15 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
     startY: number;
     originX: number;
     originY: number;
+  } | null>(null);
+  const resizeStateRef = useRef<{
+    dir: ResizeDir;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    originW: number;
+    originH: number;
   } | null>(null);
 
   const resetEphemeralState = useCallback(() => {
@@ -92,6 +109,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
     if (!open) {
       resetEphemeralState();
       setCustomPos(null);
+      setCustomSize(null);
     }
   }, [open, resetEphemeralState]);
 
@@ -134,28 +152,43 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
     el.scrollTop = el.scrollHeight;
   }, [turns, error]);
 
-  // Keep custom dragged position clamped inside container on resize
+  // Keep custom dragged position & resized dimensions clamped inside container on resize
   useEffect(() => {
-    if (!open || !customPos) return;
+    if (!open || (!customPos && !customSize)) return;
     const handleResize = () => {
       const container = containerRef.current;
       const panel = panelRef.current;
       if (!container || !panel) return;
       const cRect = container.getBoundingClientRect();
-      const pRect = panel.getBoundingClientRect();
-      setCustomPos((prev) => {
-        if (!prev) return null;
-        const maxX = Math.max(8, cRect.width - pRect.width - 8);
-        const maxY = Math.max(8, cRect.height - pRect.height - 8);
-        return {
-          x: Math.min(Math.max(8, prev.x), maxX),
-          y: Math.min(Math.max(8, prev.y), maxY),
-        };
-      });
+      const maxW = Math.max(MIN_PANEL_WIDTH, cRect.width - EDGE_MARGIN * 2);
+      const maxH = Math.max(MIN_PANEL_HEIGHT, cRect.height - EDGE_MARGIN * 2);
+
+      let nextW = panel.getBoundingClientRect().width;
+      let nextH = panel.getBoundingClientRect().height;
+      if (customSize) {
+        const clampedW = Math.min(Math.max(MIN_PANEL_WIDTH, customSize.width), maxW);
+        const clampedH = Math.min(Math.max(MIN_PANEL_HEIGHT, customSize.height), maxH);
+        nextW = clampedW;
+        nextH = clampedH;
+        if (clampedW !== customSize.width || clampedH !== customSize.height) {
+          setCustomSize({ width: clampedW, height: clampedH });
+        }
+      }
+      if (customPos) {
+        setCustomPos((prev) => {
+          if (!prev) return null;
+          const maxX = Math.max(EDGE_MARGIN, cRect.width - nextW - EDGE_MARGIN);
+          const maxY = Math.max(EDGE_MARGIN, cRect.height - nextH - EDGE_MARGIN);
+          return {
+            x: Math.min(Math.max(EDGE_MARGIN, prev.x), maxX),
+            y: Math.min(Math.max(EDGE_MARGIN, prev.y), maxY),
+          };
+        });
+      }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [open, customPos, containerRef]);
+  }, [open, customPos, customSize, containerRef]);
 
   // Header dragging
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -210,6 +243,83 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
     if (!dragStateRef.current) return;
     dragStateRef.current = null;
     setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  // 8-direction edge & corner resizing
+  const handleResizePointerDown =
+    (dir: ResizeDir) => (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const container = containerRef.current;
+      const panel = panelRef.current;
+      if (!container || !panel) return;
+
+      const cRect = container.getBoundingClientRect();
+      const pRect = panel.getBoundingClientRect();
+      const originX = pRect.left - cRect.left;
+      const originY = pRect.top - cRect.top;
+
+      resizeStateRef.current = {
+        dir,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX,
+        originY,
+        originW: pRect.width,
+        originH: pRect.height,
+      };
+      setCustomPos({ x: originX, y: originY });
+      setCustomSize({ width: pRect.width, height: pRect.height });
+      setResizing(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+    };
+
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rs = resizeStateRef.current;
+    if (!rs) return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const cRect = container.getBoundingClientRect();
+    const dx = e.clientX - rs.startX;
+    const dy = e.clientY - rs.startY;
+
+    let left = rs.originX;
+    let top = rs.originY;
+    let right = rs.originX + rs.originW;
+    let bottom = rs.originY + rs.originH;
+
+    if (rs.dir.includes('e')) {
+      right = Math.min(cRect.width - EDGE_MARGIN, Math.max(left + MIN_PANEL_WIDTH, right + dx));
+    }
+    if (rs.dir.includes('w')) {
+      left = Math.max(EDGE_MARGIN, Math.min(right - MIN_PANEL_WIDTH, left + dx));
+    }
+    if (rs.dir.includes('s')) {
+      bottom = Math.min(cRect.height - EDGE_MARGIN, Math.max(top + MIN_PANEL_HEIGHT, bottom + dy));
+    }
+    if (rs.dir.includes('n')) {
+      top = Math.max(EDGE_MARGIN, Math.min(bottom - MIN_PANEL_HEIGHT, top + dy));
+    }
+
+    setCustomPos({ x: Math.round(left), y: Math.round(top) });
+    setCustomSize({ width: Math.round(right - left), height: Math.round(bottom - top) });
+  };
+
+  const handleResizePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizeStateRef.current) return;
+    resizeStateRef.current = null;
+    setResizing(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -356,15 +466,24 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
   const trimmedQuote = quotedText.trim();
   const isLongQuote = trimmedQuote.length > 140 || trimmedQuote.includes('\n');
 
-  const positionStyle: React.CSSProperties | undefined = customPos
-    ? { left: `${customPos.x}px`, top: `${customPos.y}px` }
-    : undefined;
+  const panelStyle: React.CSSProperties = {
+    ...(customPos ? { left: `${customPos.x}px`, top: `${customPos.y}px` } : {}),
+    ...(customSize
+      ? { width: `${customSize.width}px`, height: `${customSize.height}px` }
+      : {}),
+  };
 
   const dockPositionClass = customPos
     ? ''
     : dockSide === 'right'
-      ? 'right-5 top-12'
-      : 'left-5 top-12';
+      ? 'right-5 top-10'
+      : 'left-5 top-10';
+
+  const defaultSizeClass = customSize
+    ? ''
+    : 'w-[384px] h-[min(680px,calc(100%-76px))]';
+
+  const interacting = dragging || resizing;
 
   const quickChips = trimmedQuote
     ? [
@@ -377,30 +496,95 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
   return (
     <aside
       ref={panelRef}
-      style={positionStyle}
+      style={panelStyle}
       aria-label={t('chat.quickAskTitle')}
-      className={`absolute ${dockPositionClass} z-30 flex w-[360px] max-w-[calc(100%-24px)] max-h-[min(560px,calc(100%-96px))] min-h-[280px] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-panel/95 shadow-2xl backdrop-blur-md owl-popover-anim ${
-        dragging ? 'select-none shadow-2xl ring-1 ring-teal-500/40' : ''
+      className={`absolute ${dockPositionClass} ${defaultSizeClass} z-30 flex max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] min-w-[300px] min-h-[320px] flex-col rounded-2xl border bg-panel/95 shadow-2xl backdrop-blur-md owl-popover-anim ${
+        interacting
+          ? 'select-none border-brand/60 ring-1 ring-brand/35 shadow-2xl'
+          : 'border-hairline-strong'
       }`}
     >
+      {/* 8-Direction Resize Handles (Edges + Corners) */}
+      <div
+        onPointerDown={handleResizePointerDown('n')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute inset-x-3 -top-1 z-20 h-2 cursor-ns-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('s')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute inset-x-3 -bottom-1 z-20 h-2 cursor-ns-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('w')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute inset-y-3 -left-1 z-20 w-2 cursor-ew-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('e')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute inset-y-3 -right-1 z-20 w-2 cursor-ew-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('nw')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute -left-1 -top-1 z-30 h-3.5 w-3.5 cursor-nwse-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('ne')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute -right-1 -top-1 z-30 h-3.5 w-3.5 cursor-nesw-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('sw')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute -left-1 -bottom-1 z-30 h-3.5 w-3.5 cursor-nesw-resize"
+      />
+      <div
+        onPointerDown={handleResizePointerDown('se')}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className="absolute -right-1 -bottom-1 z-30 h-3.5 w-3.5 cursor-nwse-resize"
+      />
+
+      {/* Inner Clipped Surface */}
+      <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-[inherit]">
       {/* Draggable Header */}
       <div
         onPointerDown={handleHeaderPointerDown}
         onPointerMove={handleHeaderPointerMove}
         onPointerUp={handleHeaderPointerUp}
         onPointerCancel={handleHeaderPointerUp}
-        onDoubleClick={() => setCustomPos(null)}
+        onDoubleClick={() => {
+          setCustomPos(null);
+          setCustomSize(null);
+        }}
         title={t('chat.quickAskDragHint')}
-        className="flex items-center justify-between gap-2 border-b border-hairline bg-elevated/70 px-3 py-2.5 cursor-grab active:cursor-grabbing select-none shrink-0"
+        className="flex items-center justify-between gap-2 border-b border-hairline bg-elevated/75 px-3 py-2.5 cursor-grab active:cursor-grabbing select-none shrink-0"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-400">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border owl-tag-brand">
             <MessageCircleQuestion className="h-3.5 w-3.5" />
           </div>
           <span className="truncate text-xs font-semibold text-ink">
             {t('chat.quickAskTitle')}
           </span>
-          <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+          <span className="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium owl-tag-brand">
             {t('chat.quickAskEphemeralBadge')}
           </span>
         </div>
@@ -446,7 +630,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
       {/* Subtle Context Strip */}
       <div className="flex items-center justify-between gap-2 border-b border-hairline/70 bg-canvas/40 px-3 py-1.5 text-[11px] text-ink-muted select-none shrink-0">
         <span className="inline-flex items-center gap-1.5 truncate">
-          <Sparkles className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
+          <Sparkles className="h-3 w-3 shrink-0 text-brand-ink" />
           <span className="truncate">
             {sessionId
               ? t('chat.quickAskContextLinked')
@@ -460,7 +644,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
         <div className="border-b border-hairline/70 bg-elevated/45 px-3 py-2 shrink-0">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-start gap-1.5 min-w-0 flex-1">
-              <Quote className="mt-0.5 h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
+              <Quote className="mt-0.5 h-3 w-3 shrink-0 text-brand-ink" />
               <div className="min-w-0 flex-1">
                 <div className="text-[10px] font-medium text-ink-muted mb-0.5 select-none">
                   {t('chat.quickAskQuotedLabel')}
@@ -469,7 +653,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
                   onClick={() => {
                     if (isLongQuote) setQuoteExpanded((v) => !v);
                   }}
-                  className={`border-l-2 border-teal-500/60 pl-2 text-xs text-ink-secondary whitespace-pre-wrap break-words ${
+                  className={`border-l-2 border-brand/60 pl-2 text-xs text-ink-secondary whitespace-pre-wrap break-words ${
                     !quoteExpanded && isLongQuote ? 'line-clamp-3 cursor-pointer' : 'max-h-32 overflow-y-auto'
                   }`}
                 >
@@ -507,7 +691,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
                     type="button"
                     disabled={streaming}
                     onClick={() => void handleSend(chip)}
-                    className="rounded-full border border-hairline-strong bg-elevated/80 px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-hover hover:border-teal-500/40 transition-colors cursor-pointer disabled:opacity-50"
+                    className="rounded-full border border-hairline-strong bg-elevated/80 px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-hover hover:border-brand/50 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {chip}
                   </button>
@@ -579,8 +763,8 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
                     >
                       {copiedId === turn.id ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-500" />
-                          <span>{t('common.copied')}</span>
+                          <Check className="h-3 w-3 owl-text-success" />
+                          <span className="owl-text-success">{t('common.copied')}</span>
                         </>
                       ) : (
                         <>
@@ -605,7 +789,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
 
       {/* Compact Composer */}
       <div className="border-t border-hairline bg-elevated/60 p-2.5 shrink-0">
-        <div className="flex items-end gap-1.5 rounded-xl border border-hairline-strong bg-panel px-2.5 py-1.5 focus-within:border-teal-500/60 transition-colors">
+        <div className="flex items-end gap-1.5 rounded-xl border border-hairline-strong bg-panel px-2.5 py-1.5 focus-within:border-brand/60 transition-colors">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -658,6 +842,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
             </button>
           )}
         </div>
+      </div>
       </div>
     </aside>
   );

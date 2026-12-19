@@ -56,13 +56,15 @@ type Profile struct {
 
 // SpawnRequest carries parameters to spawn an isolated child subagent session.
 type SpawnRequest struct {
-	ParentSessionID string `json:"parent_session_id"`
-	ParentRunID     string `json:"parent_run_id,omitempty"`
-	SourceChannel   string `json:"source_channel,omitempty"`
-	Role            string `json:"role"`
-	Task            string `json:"task"`
-	Async           bool   `json:"async,omitempty"`
-	NotifyMode      string `json:"notify_mode,omitempty"`
+	ParentSessionID        string                    `json:"parent_session_id"`
+	ParentRunID            string                    `json:"parent_run_id,omitempty"`
+	SourceChannel          string                    `json:"source_channel,omitempty"`
+	Role                   string                    `json:"role"`
+	Task                   string                    `json:"task"`
+	Async                  bool                      `json:"async,omitempty"`
+	NotifyMode             string                    `json:"notify_mode,omitempty"`
+	ApprovalPolicyOverride sdk.SessionApprovalPolicy `json:"approval_policy_override,omitempty"`
+	UnattendedDenyOnAsk    bool                      `json:"unattended_deny_on_ask,omitempty"`
 }
 
 // SpawnResult describes the outcome of spawning a sync or async child subagent.
@@ -326,6 +328,11 @@ func (o *Orchestrator) Spawn(ctx context.Context, req SpawnRequest) (*SpawnResul
 		modelOverride = strings.TrimSpace(cfg.Models.Roles.LightModel)
 	}
 
+	childApprovalPolicy := parent.ApprovalPolicy
+	if req.ApprovalPolicyOverride != "" {
+		childApprovalPolicy = req.ApprovalPolicyOverride
+	}
+
 	childTitle := fmt.Sprintf("[%s] %s", profile.Name, truncate(task, 80))
 	child, err := store.CreateSession(ctx, session.CreateSessionInput{
 		Mode:            childMode,
@@ -336,7 +343,7 @@ func (o *Orchestrator) Spawn(ctx context.Context, req SpawnRequest) (*SpawnResul
 		Incognito:       parent.Incognito,
 		Title:           childTitle,
 		ModelOverride:   modelOverride,
-		ApprovalPolicy:  parent.ApprovalPolicy,
+		ApprovalPolicy:  childApprovalPolicy,
 	})
 	if err != nil {
 		releaseSlot()
@@ -359,6 +366,8 @@ func (o *Orchestrator) Spawn(ctx context.Context, req SpawnRequest) (*SpawnResul
 			prompt,
 			notifyMode,
 			childDepth,
+			childApprovalPolicy,
+			req.UnattendedDenyOnAsk,
 			releaseSlot,
 		)
 	}
@@ -374,6 +383,8 @@ func (o *Orchestrator) Spawn(ctx context.Context, req SpawnRequest) (*SpawnResul
 		task,
 		prompt,
 		childDepth,
+		childApprovalPolicy,
+		req.UnattendedDenyOnAsk,
 	)
 }
 
@@ -384,6 +395,8 @@ func (o *Orchestrator) spawnSync(
 	profile Profile,
 	task, prompt string,
 	childDepth int,
+	approvalPolicyOverride sdk.SessionApprovalPolicy,
+	unattendedDenyOnAsk bool,
 ) (*SpawnResult, error) {
 	store := o.scheduler.Store()
 
@@ -399,9 +412,11 @@ func (o *Orchestrator) spawnSync(
 	}
 
 	outcome, runErr := o.scheduler.RunSync(ctx, session.SendMessageInput{
-		SessionID:     child.ID,
-		Content:       prompt,
-		SourceChannel: sourceChannel,
+		SessionID:              child.ID,
+		Content:                prompt,
+		SourceChannel:          sourceChannel,
+		ApprovalPolicyOverride: approvalPolicyOverride,
+		UnattendedDenyOnAsk:    unattendedDenyOnAsk,
 	})
 
 	var (
@@ -512,6 +527,8 @@ func (o *Orchestrator) spawnAsync(
 	profile Profile,
 	task, prompt, notifyMode string,
 	childDepth int,
+	approvalPolicyOverride sdk.SessionApprovalPolicy,
+	unattendedDenyOnAsk bool,
 	releaseSlot func(),
 ) (*SpawnResult, error) {
 	store := o.scheduler.Store()
@@ -567,6 +584,8 @@ func (o *Orchestrator) spawnAsync(
 		profile.Name,
 		prompt,
 		job.ID,
+		approvalPolicyOverride,
+		unattendedDenyOnAsk,
 	)
 
 	return &SpawnResult{
@@ -584,14 +603,18 @@ func (o *Orchestrator) runAsyncChild(
 	releaseSlot func(),
 	parentSessionID, parentRunID, sourceChannel string,
 	childSessionID, role, prompt, jobID string,
+	approvalPolicyOverride sdk.SessionApprovalPolicy,
+	unattendedDenyOnAsk bool,
 ) {
 	defer childCancel()
 	defer releaseSlot()
 
 	outcome, runErr := o.scheduler.RunSync(childCtx, session.SendMessageInput{
-		SessionID:     childSessionID,
-		Content:       prompt,
-		SourceChannel: sourceChannel,
+		SessionID:              childSessionID,
+		Content:                prompt,
+		SourceChannel:          sourceChannel,
+		ApprovalPolicyOverride: approvalPolicyOverride,
+		UnattendedDenyOnAsk:    unattendedDenyOnAsk,
 	})
 
 	var (

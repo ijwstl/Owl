@@ -117,13 +117,13 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-4 py-2.5 bg-elevated/70">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {isShell ? (
-            <Terminal className={`h-4 w-4 shrink-0 ${isHighRisk ? 'text-rose-400' : 'text-amber-400'}`} />
+            <Terminal className={`h-4 w-4 shrink-0 ${isHighRisk ? 'owl-text-danger' : 'owl-text-warning'}`} />
           ) : isDelete ? (
-            <Trash2 className="h-4 w-4 shrink-0 text-rose-400" />
+            <Trash2 className="h-4 w-4 shrink-0 owl-text-danger" />
           ) : isDiffTool ? (
-            <FileDiff className={`h-4 w-4 shrink-0 ${isHighRisk ? 'text-rose-400' : 'text-amber-400'}`} />
+            <FileDiff className={`h-4 w-4 shrink-0 ${isHighRisk ? 'owl-text-danger' : 'owl-text-warning'}`} />
           ) : (
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+            <ShieldAlert className="h-4 w-4 shrink-0 owl-text-warning" />
           )}
 
           <Badge variant={isHighRisk ? 'destructive' : isReadOnly ? 'default' : 'warning'}>
@@ -191,8 +191,8 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
         )}
 
         {isDelete && deleteSummary && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 flex items-start gap-2.5">
-            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+          <div className="rounded-lg border owl-tag-danger p-3 flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <div className="space-y-1 text-xs min-w-0">
               <p className="font-medium text-rose-300">{t('approval.targetPath')}</p>
               <p className="font-mono text-xs text-ink break-all">{deleteSummary.path}</p>
@@ -248,7 +248,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                   <span>{t('approval.allowSession')}</span>
                 </label>
               ) : (
-                <span className="text-xs text-rose-400/90">{t('approval.riskHighRisk')}</span>
+                <span className="text-xs owl-text-danger">{t('approval.riskHighRisk')}</span>
               )}
 
               <div className="flex items-center gap-2 ml-auto">
@@ -258,7 +258,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                   size="sm"
                   disabled={submitting}
                   onClick={() => setShowRejectInput((v) => !v)}
-                  className="text-rose-400 hover:text-rose-300"
+                  className="owl-text-danger hover:opacity-85"
                 >
                   <X className="h-3.5 w-3.5" />
                   {t('approval.reject')}
@@ -268,7 +268,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                   size="sm"
                   disabled={submitting}
                   onClick={() => void handleApprove()}
-                  className="bg-emerald-600 text-white hover:bg-emerald-500"
+                  className="owl-btn-approve"
                 >
                   <Check className="h-3.5 w-3.5" />
                   {t('approval.approve')}
@@ -282,9 +282,9 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
               <span
                 className={`font-medium ${
                   approval.status === 'approved'
-                    ? 'text-emerald-400'
+                    ? 'owl-text-success'
                     : approval.status === 'rejected'
-                    ? 'text-rose-400'
+                    ? 'owl-text-danger'
                     : 'text-ink-muted'
                 }`}
               >

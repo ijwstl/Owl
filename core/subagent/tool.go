@@ -130,13 +130,15 @@ func (t *SpawnTool) Execute(ctx context.Context, execCtx sdk.ToolExecContext, ra
 	}
 
 	res, err := t.orch.Spawn(ctx, SpawnRequest{
-		ParentSessionID: execCtx.SessionID,
-		ParentRunID:     execCtx.RunID,
-		SourceChannel:   execCtx.SourceChannel,
-		Role:            args.Role,
-		Task:            args.Task,
-		Async:           args.Async,
-		NotifyMode:      args.NotifyMode,
+		ParentSessionID:        execCtx.SessionID,
+		ParentRunID:            execCtx.RunID,
+		SourceChannel:          execCtx.SourceChannel,
+		Role:                   args.Role,
+		Task:                   args.Task,
+		Async:                  args.Async,
+		NotifyMode:             args.NotifyMode,
+		ApprovalPolicyOverride: execCtx.ApprovalPolicy,
+		UnattendedDenyOnAsk:    execCtx.UnattendedDenyOnAsk,
 	})
 	if err != nil {
 		return toolErrResult(ToolNameSpawnSubagent, err)

@@ -22,6 +22,26 @@
   --owl-accent-hover: 224 224 228;
   --owl-accent-soft: rgba(255, 255, 255, 0.08);
   --owl-send: 59 130 246;
+  /* Owl Brand Accent (Warm Amber-Orange Pupil) & Semantic Tag Tokens */
+  --owl-brand: 234 114 34;
+  --owl-brand-ink: 251 169 102;
+  --owl-tag-brand-bg: rgba(234, 114, 34, 0.16);
+  --owl-tag-brand-border: rgba(245, 138, 60, 0.36);
+  --owl-tag-brand-text: #fba966;
+  --owl-tag-success-bg: rgba(22, 163, 74, 0.17);
+  --owl-tag-success-border: rgba(34, 197, 94, 0.36);
+  --owl-tag-success-text: #52d681;
+  --owl-tag-warning-bg: rgba(217, 119, 6, 0.18);
+  --owl-tag-warning-border: rgba(245, 158, 11, 0.40);
+  --owl-tag-warning-text: #fbbf24;
+  --owl-tag-info-bg: rgba(59, 130, 246, 0.16);
+  --owl-tag-info-border: rgba(96, 165, 250, 0.36);
+  --owl-tag-info-text: #7cc4fa;
+  --owl-tag-danger-bg: rgba(225, 29, 72, 0.17);
+  --owl-tag-danger-border: rgba(251, 113, 133, 0.38);
+  --owl-tag-danger-text: #fb7185;
+  --owl-approve-bg: #16a34a;
+  --owl-approve-hover: #22c55e;
 }
 
 [data-theme='light'] {
@@ -43,6 +63,26 @@
   --owl-accent-hover: 30 41 59;
   --owl-accent-soft: rgba(15, 23, 42, 0.08);
   --owl-send: 29 78 216;
+  /* Owl Brand Accent (Burnt Amber-Orange) & High-Contrast Light Semantic Tag Tokens */
+  --owl-brand: 194 65 12;
+  --owl-brand-ink: 154 52 18;
+  --owl-tag-brand-bg: rgba(194, 65, 12, 0.10);
+  --owl-tag-brand-border: rgba(194, 65, 12, 0.30);
+  --owl-tag-brand-text: #9a3412;
+  --owl-tag-success-bg: rgba(21, 128, 61, 0.11);
+  --owl-tag-success-border: rgba(21, 128, 61, 0.34);
+  --owl-tag-success-text: #166534;
+  --owl-tag-warning-bg: rgba(180, 83, 9, 0.11);
+  --owl-tag-warning-border: rgba(180, 83, 9, 0.34);
+  --owl-tag-warning-text: #92400e;
+  --owl-tag-info-bg: rgba(29, 78, 216, 0.09);
+  --owl-tag-info-border: rgba(29, 78, 216, 0.28);
+  --owl-tag-info-text: #1e40af;
+  --owl-tag-danger-bg: rgba(190, 18, 60, 0.09);
+  --owl-tag-danger-border: rgba(190, 18, 60, 0.30);
+  --owl-tag-danger-text: #be123c;
+  --owl-approve-bg: #15803d;
+  --owl-approve-hover: #166534;
   -webkit-font-smoothing: auto;
 }
 
@@ -281,11 +321,9 @@ html.owl-tray-root #root {
 @keyframes owl-collapse-enter {
   from {
     opacity: 0;
-    transform: translateY(-4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -363,19 +401,19 @@ html.owl-tray-root #root {
 }
 
 .owl-view-enter {
-  animation: owl-view-enter var(--owl-dur-base) var(--owl-ease-out) both;
+  animation: owl-view-enter var(--owl-dur-base) var(--owl-ease-out) backwards;
 }
 
 .owl-panel-enter-right {
-  animation: owl-panel-enter-right var(--owl-dur-base) var(--owl-ease-out) both;
+  animation: owl-panel-enter-right var(--owl-dur-base) var(--owl-ease-out) backwards;
 }
 
 .owl-panel-enter-left {
-  animation: owl-panel-enter-left var(--owl-dur-base) var(--owl-ease-out) both;
+  animation: owl-panel-enter-left var(--owl-dur-base) var(--owl-ease-out) backwards;
 }
 
 .owl-collapse-enter {
-  animation: owl-collapse-enter var(--owl-dur-fast) var(--owl-ease-out) both;
+  animation: owl-collapse-enter var(--owl-dur-fast) var(--owl-ease-out) backwards;
 }
 
 .owl-nav-indicator {
@@ -416,6 +454,12 @@ html.owl-tray-root #root {
 .file-drop-target-active > .owl-native-drop-overlay,
 .owl-native-drop-overlay[data-drag-active='true'] {
   opacity: 1;
+}
+
+.owl-dropzone.file-drop-target-active,
+.owl-dropzone[data-drag-active='true'] {
+  border-color: rgb(var(--owl-brand) / 0.78);
+  background-color: var(--owl-tag-brand-bg);
 }
 
 /* Light-mode surface polish: crisp elevated cards & scrollbar visibility */
@@ -463,5 +507,52 @@ html.owl-tray-root #root {
   }
   .owl-badge {
     @apply inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium leading-tight;
+  }
+  .owl-tag-brand {
+    background-color: var(--owl-tag-brand-bg);
+    border-color: var(--owl-tag-brand-border);
+    color: var(--owl-tag-brand-text);
+  }
+  .owl-tag-success {
+    background-color: var(--owl-tag-success-bg);
+    border-color: var(--owl-tag-success-border);
+    color: var(--owl-tag-success-text);
+  }
+  .owl-tag-warning {
+    background-color: var(--owl-tag-warning-bg);
+    border-color: var(--owl-tag-warning-border);
+    color: var(--owl-tag-warning-text);
+  }
+  .owl-tag-info {
+    background-color: var(--owl-tag-info-bg);
+    border-color: var(--owl-tag-info-border);
+    color: var(--owl-tag-info-text);
+  }
+  .owl-tag-danger {
+    background-color: var(--owl-tag-danger-bg);
+    border-color: var(--owl-tag-danger-border);
+    color: var(--owl-tag-danger-text);
+  }
+  .owl-text-brand {
+    color: var(--owl-tag-brand-text);
+  }
+  .owl-text-success {
+    color: var(--owl-tag-success-text);
+  }
+  .owl-text-warning {
+    color: var(--owl-tag-warning-text);
+  }
+  .owl-text-info {
+    color: var(--owl-tag-info-text);
+  }
+  .owl-text-danger {
+    color: var(--owl-tag-danger-text);
+  }
+  .owl-btn-approve {
+    background-color: var(--owl-approve-bg);
+    color: #ffffff;
+  }
+  .owl-btn-approve:hover:not(:disabled) {
+    background-color: var(--owl-approve-hover);
   }
 }

@@ -41,14 +41,14 @@ export const ApprovalModePopover: React.FC<ApprovalModePopoverProps> = ({
       label: t('chat.approvalModeSmart'),
       desc: t('chat.approvalModeSmartDesc'),
       icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-      activeColor: 'text-emerald-500 dark:text-emerald-400',
+      activeColor: 'owl-text-success',
     },
     {
       value: 'allow_all',
       label: t('chat.approvalModeAllowAll'),
       desc: t('chat.approvalModeAllowAllDesc'),
       icon: <ShieldAlert className="h-3.5 w-3.5 shrink-0" />,
-      activeColor: 'text-amber-500 dark:text-amber-400',
+      activeColor: 'owl-text-warning',
     },
   ];
 
