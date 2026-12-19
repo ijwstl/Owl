@@ -570,11 +570,11 @@ export const NotificationCenterHost: React.FC = () => {
           </div>
 
           {/* Drawer Body */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <div className="flex-1 overflow-y-auto">
             {/* Active 10s Shell Pre-Promotion Countdowns */}
             {pendingJobPromotions.length > 0 && (
-              <div className="space-y-2">
-                <div className="px-1 text-[11px] font-semibold uppercase tracking-wide text-sky-400">
+              <div className="border-b border-hairline p-3 space-y-2">
+                <div className="px-1 text-[11px] font-semibold uppercase tracking-wide text-sky-500 dark:text-sky-400">
                   {t('jobPromote.title')} ({pendingJobPromotions.length})
                 </div>
                 {pendingJobPromotions.map((jp) => (
@@ -594,8 +594,8 @@ export const NotificationCenterHost: React.FC = () => {
 
             {/* Active Pending Approvals (vanish automatically upon approval/rejection) */}
             {activePendingApprovals.length > 0 && (
-              <div className="space-y-2">
-                <div className="px-1 text-[11px] font-semibold uppercase tracking-wide text-amber-400">
+              <div className="border-b border-hairline p-3 space-y-2">
+                <div className="px-1 text-[11px] font-semibold uppercase tracking-wide text-amber-500 dark:text-amber-400">
                   {t('notifications.sectionApprovals')} ({activePendingApprovals.length})
                 </div>
                 {activePendingApprovals.map((ap) => (
@@ -613,10 +613,10 @@ export const NotificationCenterHost: React.FC = () => {
               </div>
             )}
 
-            {/* Notification History */}
-            <div className="space-y-2">
+            {/* Notification History (full-bleed edge-to-edge rows, no nested card borders) */}
+            <div>
               {activePendingApprovals.length > 0 && notifications.length > 0 && (
-                <div className="px-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+                <div className="border-b border-hairline/70 bg-elevated/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
                   {t('notifications.sectionHistory')} ({notifications.length})
                 </div>
               )}
@@ -627,35 +627,37 @@ export const NotificationCenterHost: React.FC = () => {
                   <p className="text-xs text-ink-muted">{t('notifications.empty')}</p>
                 </div>
               ) : (
-                notifications.map((item) => (
-                  <div
-                    key={item.id}
-                    className="group flex items-start gap-2.5 rounded-xl border border-hairline bg-elevated/70 px-3 py-2.5"
-                  >
-                    {renderLevelIcon(item.level)}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-ink truncate">{item.title}</p>
-                        <span className="font-mono text-[10px] text-ink-muted shrink-0">
-                          {formatRelativeTime(item.createdAt)}
-                        </span>
-                      </div>
-                      {item.description && (
-                        <p className="mt-0.5 text-xs text-ink-secondary break-words whitespace-pre-wrap">
-                          {item.description}
-                        </p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => dismissNotification(item.id)}
-                      className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:text-ink transition-opacity"
-                      aria-label={t('common.close')}
+                <div className="divide-y divide-hairline/70">
+                  {notifications.map((item) => (
+                    <div
+                      key={item.id}
+                      className="group flex items-start gap-2.5 px-4 py-3 hover:bg-hover/40 transition-colors"
                     >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))
+                      {renderLevelIcon(item.level)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-medium text-ink truncate">{item.title}</p>
+                          <span className="font-mono text-[10px] text-ink-muted shrink-0">
+                            {formatRelativeTime(item.createdAt)}
+                          </span>
+                        </div>
+                        {item.description && (
+                          <p className="mt-0.5 text-xs text-ink-secondary break-words whitespace-pre-wrap">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => dismissNotification(item.id)}
+                        className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-ink-muted hover:text-ink transition-opacity"
+                        aria-label={t('common.close')}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>

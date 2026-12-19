@@ -53,7 +53,7 @@ export const App: React.FC = () => {
   const activeAppView = useOwlStore((s) => s.activeAppView);
   const activePluginAppId = useOwlStore((s) => s.activePluginAppId);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
-  const createSession = useOwlStore((s) => s.createSession);
+  const startDraftSession = useOwlStore((s) => s.startDraftSession);
   const setGlobalSearchOpen = useOwlStore((s) => s.setGlobalSearchOpen);
   const rightPanelOpen = useOwlStore((s) => s.rightPanelOpen);
   const backendOnline = useOwlStore((s) => s.backendOnline);
@@ -142,8 +142,7 @@ export const App: React.FC = () => {
           : raw;
       const target = Array.isArray(payload) ? String(payload[0] ?? '') : String(payload ?? '');
       if (target === 'new_chat') {
-        setActiveAppView('workbench');
-        void createSession({ mode: 'chat' });
+        startDraftSession({ mode: 'chat' });
       } else if (
         target === 'workbench' ||
         target === 'memory' ||
@@ -160,7 +159,7 @@ export const App: React.FC = () => {
       unsubscribe();
       unsubNav?.();
     };
-  }, [bootstrap, handleBusEvent, setSseConnected, setActiveAppView, createSession]);
+  }, [bootstrap, handleBusEvent, setSseConnected, setActiveAppView, startDraftSession]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">

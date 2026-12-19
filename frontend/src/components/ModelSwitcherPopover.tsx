@@ -18,8 +18,9 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Input } from './ui/input';
 
 interface ModelSwitcherPopoverProps {
-  sessionId: string;
+  sessionId?: string | null;
   sessionModelOverride?: string;
+  onSelectDraftModel?: (providerId: string, modelId: string) => void;
   compact?: boolean;
 }
 
@@ -50,6 +51,7 @@ export function resolveSessionProviderAndModel(
 export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   sessionId,
   sessionModelOverride,
+  onSelectDraftModel,
   compact = false,
 }) => {
   const { t } = useTranslation();
@@ -169,6 +171,11 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
     setOpen(false);
     setQuery('');
     if (active.providerId === providerId && active.modelId === modelId) return;
+    if (onSelectDraftModel) {
+      onSelectDraftModel(providerId, modelId);
+      return;
+    }
+    if (!sessionId) return;
     await setSessionModel(sessionId, providerId, modelId);
   };
 

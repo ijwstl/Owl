@@ -1,6 +1,7 @@
 GO ?= go
 NPM ?= npm
 LDFLAGS := -s -w
+DESKTOP_TAGS := nomsgpack$(if $(filter Darwin,$(shell uname -s)), private_mac_apis,)
 
 .PHONY: test test-race vet frontend build-desktop build-headless build-windows-headless build-windows-desktop dev-web clean
 
@@ -23,7 +24,7 @@ frontend:
 ## Build native Wails v3 desktop binary (macOS / Linux) with embedded frontend/dist
 build-desktop: frontend
 	mkdir -p bin
-	$(GO) build -tags nomsgpack -ldflags="$(LDFLAGS)" -o bin/owl ./cmd/owl
+	$(GO) build -tags "$(DESKTOP_TAGS)" -ldflags="$(LDFLAGS)" -o bin/owl ./cmd/owl
 
 ## Build 100% pure-Go (CGO_ENABLED=0) headless / local web binary
 build-headless: frontend

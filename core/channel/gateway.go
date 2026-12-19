@@ -59,11 +59,12 @@ type ApprovalActionPayload struct {
 	RejectReason string `json:"reject_reason,omitempty"`
 }
 
-// CommandReplyPayload carries optional structured metadata for slash command replies (such as /export).
+// CommandReplyPayload carries optional structured metadata for slash command replies (such as /export or interactive buttons).
 type CommandReplyPayload struct {
-	SessionID     string `json:"session_id,omitempty"`
-	ExportFormat  string `json:"export_format,omitempty"`
-	ExportContent string `json:"export_content,omitempty"`
+	SessionID     string            `json:"session_id,omitempty"`
+	ExportFormat  string            `json:"export_format,omitempty"`
+	ExportContent string            `json:"export_content,omitempty"`
+	Buttons       [][]CommandButton `json:"buttons,omitempty"`
 }
 
 // SyncEventPayload carries structured session event metadata on fanned-out OutboundMessages,
@@ -100,6 +101,12 @@ type Gateway struct {
 	mu       sync.RWMutex
 	closed   bool
 	adapters map[string]sdk.ChannelAdapter
+	policies map[string]sdk.ChannelPolicy
+	displays map[string]sdk.ChannelDisplayOptions
+
+	deduper *eventDeduper
+	routes  *routeContextCache
+	streams *streamTracker
 
 	closeOnce sync.Once
 }
@@ -116,21 +123,10 @@ func NewGateway(deps GatewayDeps) *Gateway {
 	}
 
 	bindings := NewBindingStore(deps.DB)
-	router := NewCommandRouter(CommandRouterDeps{
-		Bindings:    bindings,
-		Scheduler:   deps.Scheduler,
-		Store:       store,
-		WsMgr:       deps.WsMgr,
-		ApprovalMgr: deps.ApprovalMgr,
-		JobMgr:      deps.JobMgr,
-		CfgMgr:      deps.CfgMgr,
-	})
-
 	ctx, cancel := context.WithCancel(context.Background())
 
 	g := &Gateway{
 		bindings:    bindings,
-		router:      router,
 		scheduler:   deps.Scheduler,
 		store:       store,
 		wsMgr:       deps.WsMgr,
@@ -142,13 +138,80 @@ func NewGateway(deps GatewayDeps) *Gateway {
 		ctx:         ctx,
 		cancel:      cancel,
 		adapters:    make(map[string]sdk.ChannelAdapter),
+		policies:    make(map[string]sdk.ChannelPolicy),
+		displays:    make(map[string]sdk.ChannelDisplayOptions),
+		deduper:     newEventDeduper(defaultDeduperCapacity),
+		routes:      newRouteContextCache(defaultRouteCacheCapacity),
+		streams:     newStreamTracker(),
 	}
+
+	g.router = NewCommandRouter(CommandRouterDeps{
+		Bindings:       bindings,
+		Scheduler:      deps.Scheduler,
+		Store:          store,
+		WsMgr:          deps.WsMgr,
+		ApprovalMgr:    deps.ApprovalMgr,
+		JobMgr:         deps.JobMgr,
+		CfgMgr:         deps.CfgMgr,
+		VerifyOperator: g.verifyOperatorFor,
+	})
 
 	if bus != nil {
 		g.busUnsub = bus.Subscribe("", g.onBusEvent)
 	}
 
 	return g
+}
+
+// SetChannelPolicy installs or updates the host-enforced ACL policy for channelID.
+func (g *Gateway) SetChannelPolicy(channelID string, policy sdk.ChannelPolicy) {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return
+	}
+	g.mu.Lock()
+	g.policies[channelID] = policy
+	g.mu.Unlock()
+}
+
+// SetChannelDisplay installs or updates outbound rendering options for channelID.
+func (g *Gateway) SetChannelDisplay(channelID string, display sdk.ChannelDisplayOptions) {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return
+	}
+	g.mu.Lock()
+	g.displays[channelID] = display
+	g.mu.Unlock()
+}
+
+// ClearChannelRuntime removes cached policy, display, and route metadata for channelID.
+func (g *Gateway) ClearChannelRuntime(channelID string) {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return
+	}
+	g.mu.Lock()
+	delete(g.policies, channelID)
+	delete(g.displays, channelID)
+	g.mu.Unlock()
+	if g.routes != nil {
+		g.routes.DeleteChannel(channelID)
+	}
+}
+
+func (g *Gateway) policyFor(channelID string) (sdk.ChannelPolicy, bool) {
+	g.mu.RLock()
+	p, ok := g.policies[strings.TrimSpace(channelID)]
+	g.mu.RUnlock()
+	return p, ok
+}
+
+func (g *Gateway) displayFor(channelID string) sdk.ChannelDisplayOptions {
+	g.mu.RLock()
+	d := g.displays[strings.TrimSpace(channelID)]
+	g.mu.RUnlock()
+	return d
 }
 
 // Bindings returns the underlying channel BindingStore.
@@ -276,9 +339,55 @@ func (g *Gateway) HandleEvent(ctx context.Context, evt sdk.ChannelEvent) error {
 }
 
 func (g *Gateway) handleMessageEvent(ctx context.Context, evt sdk.ChannelEvent) error {
+	// Idempotent deduplication for retried WebSocket / long-polling deliveries.
+	if g.deduper != nil && g.deduper.SeenOrAdd(evt.ChannelID, evt.EventID) {
+		return nil
+	}
+
+	// Remember platform routing metadata so replies, streams, and approvals anchor cleanly.
+	if g.routes != nil && evt.ChannelID != session.DefaultChannelDesktop {
+		g.routes.Put(evt.ChannelID, evt.ExternalChatID, routeContext{
+			MessageID: strings.TrimSpace(evt.MessageID),
+			ChatType:  strings.TrimSpace(evt.ChatType),
+			ThreadID:  strings.TrimSpace(evt.ThreadID),
+			Metadata:  evt.Metadata,
+			UpdatedAt: time.Now().UnixMilli(),
+		})
+	}
+
+	// Enforce unified host-side ACL & group mention gating for IM channels.
+	if policy, hasPolicy := g.policyFor(evt.ChannelID); hasPolicy {
+		decision := EvaluateAccess(policy, evt)
+		if !decision.Allowed {
+			if !decision.SilentIgnore && decision.DenyMessage != "" {
+				if adapter, ok := g.Adapter(evt.ChannelID); ok && adapter != nil {
+					_ = adapter.SendMessage(ctx, sdk.OutboundMessage{
+						ChannelID:        evt.ChannelID,
+						ExternalChatID:   evt.ExternalChatID,
+						ChatType:         evt.ChatType,
+						ThreadID:         evt.ThreadID,
+						ReplyToMessageID: evt.MessageID,
+						EventType:        OutboundEventCommandReply,
+						Text:             decision.DenyMessage,
+						Metadata:         evt.Metadata,
+					})
+				}
+			}
+			return nil
+		}
+	}
+
 	if g.router != nil {
 		res, err := g.router.Handle(ctx, evt)
 		if res.Handled {
+			if res.BindingChanged && g.bus != nil && evt.ChannelID != session.DefaultChannelDesktop {
+				g.bus.Publish(session.BusEvent{
+					Type: session.BusEventChannelUpdated,
+					Payload: map[string]any{
+						"key": NormalizeChannelKey(evt.ChannelID),
+					},
+				})
+			}
 			if res.ReplyText != "" {
 				if sendErr := g.sendCommandReply(ctx, evt, res); sendErr != nil && err == nil {
 					return sendErr
@@ -291,7 +400,8 @@ func (g *Gateway) handleMessageEvent(ctx context.Context, evt sdk.ChannelEvent) 
 		}
 	}
 
-	if strings.TrimSpace(evt.Text) == "" {
+	content := composeInboundMessageContent(evt.Text, evt.Attachments)
+	if strings.TrimSpace(content) == "" {
 		return errors.New("channel: message text must not be empty")
 	}
 	if g.scheduler == nil {
@@ -311,9 +421,27 @@ func (g *Gateway) handleMessageEvent(ctx context.Context, evt sdk.ChannelEvent) 
 
 	return g.scheduler.SendMessage(ctx, session.SendMessageInput{
 		SessionID:     sessionID,
-		Content:       evt.Text,
+		Content:       content,
 		SourceChannel: evt.ChannelID,
 	})
+}
+
+func composeInboundMessageContent(text string, attachments []sdk.ChannelAttachment) string {
+	var parts []string
+	for _, att := range attachments {
+		p := strings.TrimSpace(att.Path)
+		if p == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("[Attached File: %s]", p))
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed != "" {
+		parts = append(parts, trimmed)
+	} else if len(parts) > 0 {
+		parts = append(parts, "请查看附件内容。")
+	}
+	return strings.Join(parts, "\n")
 }
 
 func (g *Gateway) resolveOrCreateBoundSession(ctx context.Context, channelID, externalChatID, senderID string) (string, error) {
@@ -343,6 +471,14 @@ func (g *Gateway) resolveOrCreateBoundSession(ctx context.Context, channelID, ex
 		OwnerChannelUserID: senderID,
 	}); err != nil {
 		return "", err
+	}
+	if g.bus != nil {
+		g.bus.Publish(session.BusEvent{
+			Type: session.BusEventChannelUpdated,
+			Payload: map[string]any{
+				"key": NormalizeChannelKey(channelID),
+			},
+		})
 	}
 
 	return sess.ID, nil
@@ -421,23 +557,28 @@ func (g *Gateway) sendCommandReply(ctx context.Context, evt sdk.ChannelEvent, re
 	}
 
 	var payloadRaw json.RawMessage
-	if res.SessionID != "" || res.ExportFormat != "" || res.ExportContent != "" {
+	if res.SessionID != "" || res.ExportFormat != "" || res.ExportContent != "" || len(res.Buttons) > 0 {
 		if encoded, err := json.Marshal(CommandReplyPayload{
 			SessionID:     res.SessionID,
 			ExportFormat:  res.ExportFormat,
 			ExportContent: res.ExportContent,
+			Buttons:       res.Buttons,
 		}); err == nil {
 			payloadRaw = json.RawMessage(encoded)
 		}
 	}
 
 	return adapter.SendMessage(ctx, sdk.OutboundMessage{
-		ChannelID:      evt.ChannelID,
-		ExternalChatID: evt.ExternalChatID,
-		SessionID:      res.SessionID,
-		EventType:      OutboundEventCommandReply,
-		Text:           res.ReplyText,
-		Payload:        payloadRaw,
+		ChannelID:        evt.ChannelID,
+		ExternalChatID:   evt.ExternalChatID,
+		SessionID:        res.SessionID,
+		ChatType:         evt.ChatType,
+		ThreadID:         evt.ThreadID,
+		ReplyToMessageID: evt.MessageID,
+		EventType:        OutboundEventCommandReply,
+		Text:             res.ReplyText,
+		Metadata:         evt.Metadata,
+		Payload:          payloadRaw,
 	})
 }
 
@@ -447,10 +588,185 @@ func (g *Gateway) onBusEvent(evt session.BusEvent) {
 	}
 
 	switch evt.Type {
+	case session.BusEventStreamDelta:
+		g.fanOutStreamDelta(evt)
+	case session.BusEventStatusChanged:
+		g.fanOutStatusChanged(evt)
 	case session.BusEventEventAppended:
 		g.fanOutEventAppended(evt)
 	case session.BusEventApprovalUpdated:
 		g.fanOutApprovalUpdated(evt)
+	}
+}
+
+func (g *Gateway) fanOutStreamDelta(evt session.BusEvent) {
+	if g.streams == nil {
+		return
+	}
+	delta, ok := extractStreamDelta(evt.Payload)
+	if !ok || delta == nil {
+		return
+	}
+	targetSessionID := strings.TrimSpace(delta.SessionID)
+	if targetSessionID == "" {
+		targetSessionID = strings.TrimSpace(evt.SessionID)
+	}
+	if targetSessionID == "" || strings.TrimSpace(delta.RunID) == "" {
+		return
+	}
+
+	bindings, err := g.bindings.ListForSession(g.ctx, targetSessionID)
+	if err != nil || len(bindings) == 0 {
+		return
+	}
+
+	type streamDelivery struct {
+		streamer sdk.StreamingChannelAdapter
+		chunk    sdk.ChannelStreamChunk
+	}
+	var deliveries []streamDelivery
+
+	g.mu.RLock()
+	for _, b := range bindings {
+		if b.ChannelID == session.DefaultChannelDesktop {
+			continue
+		}
+		adapter, exists := g.adapters[b.ChannelID]
+		if !exists || adapter == nil {
+			continue
+		}
+		streamer, ok := adapter.(sdk.StreamingChannelAdapter)
+		if !ok {
+			continue
+		}
+		display := g.displays[b.ChannelID]
+		if !display.StreamingEnabled {
+			continue
+		}
+		reasoningDelta := ""
+		if display.ShowThinking {
+			reasoningDelta = delta.ReasoningDelta
+		}
+		if delta.ContentDelta == "" && reasoningDelta == "" {
+			continue
+		}
+		chunk, shouldSend := g.streams.Accumulate(
+			b.ChannelID,
+			b.ExternalChatID,
+			targetSessionID,
+			delta.RunID,
+			delta.ContentDelta,
+			reasoningDelta,
+			defaultStreamThrottle,
+		)
+		if !shouldSend {
+			continue
+		}
+		if g.routes != nil {
+			if rc, ok := g.routes.Get(b.ChannelID, b.ExternalChatID); ok {
+				chunk.ChatType = rc.ChatType
+				chunk.ThreadID = rc.ThreadID
+				chunk.ReplyToMessageID = rc.MessageID
+				chunk.Metadata = rc.Metadata
+			}
+		}
+		deliveries = append(deliveries, streamDelivery{streamer: streamer, chunk: chunk})
+	}
+	g.mu.RUnlock()
+
+	for _, d := range deliveries {
+		if err := d.streamer.SendStreamChunk(g.ctx, d.chunk); err != nil {
+			g.logger(g.ctx).Debug("stream chunk delivery skipped or failed",
+				slog.String("channel_id", d.chunk.ChannelID),
+				slog.String("external_chat_id", d.chunk.ExternalChatID),
+				slog.String("phase", d.chunk.Phase),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+}
+
+func (g *Gateway) fanOutStatusChanged(evt session.BusEvent) {
+	sc, ok := extractStatusChanged(evt.Payload)
+	if !ok || sc == nil {
+		return
+	}
+	targetSessionID := strings.TrimSpace(sc.SessionID)
+	if targetSessionID == "" {
+		targetSessionID = strings.TrimSpace(evt.SessionID)
+	}
+	if targetSessionID == "" {
+		return
+	}
+
+	if sc.Status == sdk.SessionStatusRunning {
+		bindings, err := g.bindings.ListForSession(g.ctx, targetSessionID)
+		if err != nil || len(bindings) == 0 {
+			return
+		}
+		type typingDelivery struct {
+			typer  sdk.TypingChannelAdapter
+			target sdk.ChannelTarget
+		}
+		var deliveries []typingDelivery
+		g.mu.RLock()
+		for _, b := range bindings {
+			if b.ChannelID == session.DefaultChannelDesktop {
+				continue
+			}
+			adapter, exists := g.adapters[b.ChannelID]
+			if !exists || adapter == nil {
+				continue
+			}
+			typer, ok := adapter.(sdk.TypingChannelAdapter)
+			if !ok {
+				continue
+			}
+			target := sdk.ChannelTarget{
+				ChannelID:      b.ChannelID,
+				ExternalChatID: b.ExternalChatID,
+				SessionID:      targetSessionID,
+			}
+			if g.routes != nil {
+				if rc, ok := g.routes.Get(b.ChannelID, b.ExternalChatID); ok {
+					target.ChatType = rc.ChatType
+					target.ThreadID = rc.ThreadID
+					target.ReplyToMessageID = rc.MessageID
+					target.Metadata = rc.Metadata
+				}
+			}
+			deliveries = append(deliveries, typingDelivery{typer: typer, target: target})
+		}
+		g.mu.RUnlock()
+
+		for _, d := range deliveries {
+			_ = d.typer.SendTyping(g.ctx, d.target)
+		}
+		return
+	}
+
+	// Non-running status (idle/error/waiting_approval): close any dangling streams cleanly.
+	if g.streams != nil {
+		chunks := g.streams.FinishSession(targetSessionID)
+		for _, ch := range chunks {
+			adapter, ok := g.Adapter(ch.ChannelID)
+			if !ok || adapter == nil {
+				continue
+			}
+			streamer, ok := adapter.(sdk.StreamingChannelAdapter)
+			if !ok {
+				continue
+			}
+			if g.routes != nil {
+				if rc, ok := g.routes.Get(ch.ChannelID, ch.ExternalChatID); ok {
+					ch.ChatType = rc.ChatType
+					ch.ThreadID = rc.ThreadID
+					ch.ReplyToMessageID = rc.MessageID
+					ch.Metadata = rc.Metadata
+				}
+			}
+			_ = streamer.SendStreamChunk(g.ctx, ch)
+		}
 	}
 }
 
@@ -460,8 +776,17 @@ func (g *Gateway) fanOutEventAppended(evt session.BusEvent) {
 		return
 	}
 
-	text, shouldFanOut := formatSessionEventText(se)
-	if !shouldFanOut {
+	baseText, baseShouldFanOut := formatSessionEventText(se)
+	var assistantPayload session.AssistantMessagePayload
+	isAssistant := se.EventType == sdk.EventAssistantMessage
+	if isAssistant {
+		_ = json.Unmarshal(se.Payload, &assistantPayload)
+	}
+	isToolCall := se.EventType == sdk.EventToolCall
+	isToolResult := se.EventType == sdk.EventToolResult
+
+	if !baseShouldFanOut && !isToolCall && !isToolResult &&
+		!(isAssistant && strings.TrimSpace(assistantPayload.Reasoning) != "") {
 		return
 	}
 
@@ -496,8 +821,12 @@ func (g *Gateway) fanOutEventAppended(evt session.BusEvent) {
 	})
 
 	type delivery struct {
-		adapter sdk.ChannelAdapter
-		msg     sdk.OutboundMessage
+		adapter    sdk.ChannelAdapter
+		streamer   sdk.StreamingChannelAdapter
+		preEnd     *sdk.ChannelStreamChunk
+		endChunk   *sdk.ChannelStreamChunk
+		skipSend   bool
+		msg        sdk.OutboundMessage
 	}
 	deliveries := make([]delivery, 0, len(bindings))
 
@@ -514,21 +843,186 @@ func (g *Gateway) fanOutEventAppended(evt session.BusEvent) {
 		if !exists || adapter == nil {
 			continue
 		}
+
+		isDesktop := b.ChannelID == session.DefaultChannelDesktop
+		if isDesktop && !baseShouldFanOut {
+			continue
+		}
+
+		msgText := baseText
+		var rc routeContext
+		if g.routes != nil && !isDesktop {
+			rc, _ = g.routes.Get(b.ChannelID, b.ExternalChatID)
+		}
+
+		var preEnd *sdk.ChannelStreamChunk
+		var endChunk *sdk.ChannelStreamChunk
+		var streamer sdk.StreamingChannelAdapter
+		skipSend := false
+		meta := cloneStringMap(rc.Metadata)
+
+		if !isDesktop {
+			display := g.displays[b.ChannelID]
+
+			// 1. Tool calls: close any pre-tool streaming segment first, then emit summary if enabled.
+			if isToolCall {
+				if se.RunID != "" && g.streams != nil {
+					if s, ok := adapter.(sdk.StreamingChannelAdapter); ok {
+						if seg, had := g.streams.FinishSegment(b.ChannelID, b.ExternalChatID, se.RunID); had {
+							seg.ChatType = rc.ChatType
+							seg.ThreadID = rc.ThreadID
+							seg.ReplyToMessageID = rc.MessageID
+							seg.Metadata = cloneStringMap(rc.Metadata)
+							streamer = s
+							preEnd = &seg
+						}
+					}
+				}
+				if !display.ShowToolCalls {
+					if preEnd != nil {
+						deliveries = append(deliveries, delivery{
+							adapter:  adapter,
+							streamer: streamer,
+							preEnd:   preEnd,
+							skipSend: true,
+						})
+					}
+					continue
+				}
+				toolText, ok := formatToolCallEventText(se, display.ToolCallMaxLength)
+				if !ok {
+					if preEnd != nil {
+						deliveries = append(deliveries, delivery{
+							adapter:  adapter,
+							streamer: streamer,
+							preEnd:   preEnd,
+							skipSend: true,
+						})
+					}
+					continue
+				}
+				msgText = toolText
+			}
+
+			// 2. Tool results: emit summary if enabled.
+			if isToolResult {
+				if !display.ShowToolResults {
+					continue
+				}
+				resText, ok := formatToolResultEventText(se, display.ToolResultMaxLength)
+				if !ok {
+					continue
+				}
+				msgText = resText
+			}
+
+			// 3. Assistant message: honor ShowThinking (for both intermediate thinking turns and final answers).
+			if isAssistant {
+				reasoningText := ""
+				if display.ShowThinking {
+					reasoningText = strings.TrimSpace(assistantPayload.Reasoning)
+				}
+				contentText := strings.TrimSpace(assistantPayload.Content)
+
+				// Intermediate assistant turn with reasoning only (no user-visible text yet, e.g. before tool calls).
+				if contentText == "" {
+					if reasoningText == "" {
+						continue
+					}
+					if se.RunID != "" && g.streams != nil {
+						if s, ok := adapter.(sdk.StreamingChannelAdapter); ok && display.StreamingEnabled {
+							if seg, had := g.streams.FinishSegment(b.ChannelID, b.ExternalChatID, se.RunID); had {
+								if strings.TrimSpace(seg.AccumulatedReasoning) == "" {
+									seg.AccumulatedReasoning = reasoningText
+								}
+								seg.ChatType = rc.ChatType
+								seg.ThreadID = rc.ThreadID
+								seg.ReplyToMessageID = rc.MessageID
+								seg.Metadata = cloneStringMap(rc.Metadata)
+								deliveries = append(deliveries, delivery{
+									adapter:  adapter,
+									streamer: s,
+									endChunk: &seg,
+									skipSend: true,
+								})
+								continue
+							}
+						}
+					}
+					msgText = formatThinkingMarkdown(reasoningText, 1500)
+				} else {
+					if prefix := strings.TrimSpace(display.BotPrefix); prefix != "" {
+						msgText = prefix + " " + contentText
+					} else {
+						msgText = contentText
+					}
+					if se.RunID != "" && g.streams != nil {
+						if s, ok := adapter.(sdk.StreamingChannelAdapter); ok && display.StreamingEnabled {
+							if finishedChunk, hadStream := g.streams.Finish(b.ChannelID, b.ExternalChatID, se.RunID, msgText, reasoningText); hadStream {
+								finishedChunk.ChatType = rc.ChatType
+								finishedChunk.ThreadID = rc.ThreadID
+								finishedChunk.ReplyToMessageID = rc.MessageID
+								finishedChunk.Metadata = cloneStringMap(rc.Metadata)
+								streamer = s
+								endChunk = &finishedChunk
+								if meta == nil {
+									meta = map[string]string{}
+								}
+								meta["streamed"] = "true"
+							} else if g.streams.WasStreamed(b.ChannelID, b.ExternalChatID, se.RunID) {
+								if meta == nil {
+									meta = map[string]string{}
+								}
+								meta["streamed"] = "true"
+							}
+						}
+					}
+					if endChunk == nil && reasoningText != "" {
+						msgText = formatThinkingMarkdown(reasoningText, 1200) + "\n\n" + msgText
+					}
+				}
+			}
+		}
+
 		deliveries = append(deliveries, delivery{
-			adapter: adapter,
+			adapter:  adapter,
+			streamer: streamer,
+			preEnd:   preEnd,
+			endChunk: endChunk,
+			skipSend: skipSend,
 			msg: sdk.OutboundMessage{
-				ChannelID:      b.ChannelID,
-				ExternalChatID: b.ExternalChatID,
-				SessionID:      targetSessionID,
-				EventType:      string(se.EventType),
-				Text:           text,
-				Payload:        json.RawMessage(payloadRaw),
+				ChannelID:        b.ChannelID,
+				ExternalChatID:   b.ExternalChatID,
+				SessionID:        targetSessionID,
+				ChatType:         rc.ChatType,
+				ThreadID:         rc.ThreadID,
+				ReplyToMessageID: rc.MessageID,
+				EventType:        string(se.EventType),
+				Text:             msgText,
+				Metadata:         meta,
+				Payload:          json.RawMessage(payloadRaw),
 			},
 		})
 	}
 	g.mu.RUnlock()
 
 	for _, d := range deliveries {
+		if d.streamer != nil && d.preEnd != nil {
+			_ = d.streamer.SendStreamChunk(g.ctx, *d.preEnd)
+		}
+		if d.streamer != nil && d.endChunk != nil {
+			if err := d.streamer.SendStreamChunk(g.ctx, *d.endChunk); err == nil {
+				// Final text already rendered into the streaming card/message; skip duplicate SendMessage.
+				continue
+			}
+			// Streaming finalize failed: clear streamed flag and fall back to normal SendMessage.
+			if d.msg.Metadata != nil {
+				delete(d.msg.Metadata, "streamed")
+			}
+		}
+		if d.skipSend {
+			continue
+		}
 		if err := d.adapter.SendMessage(g.ctx, d.msg); err != nil {
 			g.logger(g.ctx).Warn("failed to deliver synced message to channel",
 				slog.String("channel_id", d.msg.ChannelID),
@@ -572,30 +1066,48 @@ func (g *Gateway) fanOutApprovalUpdated(evt session.BusEvent) {
 	}
 
 	if rec.Status == sdk.ApprovalPending {
-		req := rec.ToRequest()
-		seenChannels := make(map[string]struct{}, len(bindings))
-		var targets []sdk.ChannelAdapter
+		baseReq := rec.ToRequest()
+		type approvalTarget struct {
+			adapter sdk.ChannelAdapter
+			req     sdk.ApprovalRequest
+		}
+		targets := make([]approvalTarget, 0, len(bindings))
+		seenDesktop := false
 
 		g.mu.RLock()
 		for _, b := range bindings {
-			if _, seen := seenChannels[b.ChannelID]; seen {
-				continue
+			if b.ChannelID == session.DefaultChannelDesktop {
+				if seenDesktop {
+					continue
+				}
+				seenDesktop = true
 			}
 			adapter, exists := g.adapters[b.ChannelID]
 			if !exists || adapter == nil {
 				continue
 			}
-			seenChannels[b.ChannelID] = struct{}{}
-			targets = append(targets, adapter)
+			reqCopy := baseReq
+			reqCopy.ChannelID = b.ChannelID
+			reqCopy.ExternalChatID = b.ExternalChatID
+			if g.routes != nil && b.ChannelID != session.DefaultChannelDesktop {
+				if rc, ok := g.routes.Get(b.ChannelID, b.ExternalChatID); ok {
+					reqCopy.ChatType = rc.ChatType
+					reqCopy.ThreadID = rc.ThreadID
+					reqCopy.ReplyToMessageID = rc.MessageID
+					reqCopy.Metadata = cloneStringMap(rc.Metadata)
+				}
+			}
+			targets = append(targets, approvalTarget{adapter: adapter, req: reqCopy})
 		}
 		g.mu.RUnlock()
 
-		for _, adapter := range targets {
-			if err := adapter.SendApprovalCard(g.ctx, req); err != nil {
+		for _, t := range targets {
+			if err := t.adapter.SendApprovalCard(g.ctx, t.req); err != nil {
 				g.logger(g.ctx).Warn("failed to send approval card to channel",
-					slog.String("channel_id", adapter.ID()),
+					slog.String("channel_id", t.adapter.ID()),
+					slog.String("external_chat_id", t.req.ExternalChatID),
 					slog.String("session_id", targetSessionID),
-					slog.String("approval_id", req.ID),
+					slog.String("approval_id", t.req.ID),
 					slog.String("error", err.Error()),
 				)
 			}
@@ -605,10 +1117,25 @@ func (g *Gateway) fanOutApprovalUpdated(evt session.BusEvent) {
 
 	payloadRaw, _ := json.Marshal(rec)
 	summaryText := formatApprovalResolutionText(rec)
+	baseReq := rec.ToRequest()
+	resolution := sdk.ApprovalResolution{
+		ApprovalID:      rec.ID,
+		Status:          rec.Status,
+		AllowSession:    rec.AllowSession,
+		OperatorChannel: rec.OperatorChannel,
+		OperatorID:      rec.OperatorID,
+		RejectReason:    rec.RejectReason,
+		ResolvedAt:      time.Now().UnixMilli(),
+	}
+	if rec.ResolvedAt != nil {
+		resolution.ResolvedAt = *rec.ResolvedAt
+	}
 
 	type delivery struct {
-		adapter sdk.ChannelAdapter
-		msg     sdk.OutboundMessage
+		adapter  sdk.ChannelAdapter
+		resolver sdk.ApprovalResolvingChannelAdapter
+		req      sdk.ApprovalRequest
+		msg      sdk.OutboundMessage
 	}
 	deliveries := make([]delivery, 0, len(bindings))
 
@@ -618,21 +1145,50 @@ func (g *Gateway) fanOutApprovalUpdated(evt session.BusEvent) {
 		if !exists || adapter == nil {
 			continue
 		}
+		var rc routeContext
+		if g.routes != nil && b.ChannelID != session.DefaultChannelDesktop {
+			rc, _ = g.routes.Get(b.ChannelID, b.ExternalChatID)
+		}
+		reqCopy := baseReq
+		reqCopy.ChannelID = b.ChannelID
+		reqCopy.ExternalChatID = b.ExternalChatID
+		reqCopy.ChatType = rc.ChatType
+		reqCopy.ThreadID = rc.ThreadID
+		reqCopy.ReplyToMessageID = rc.MessageID
+		reqCopy.Metadata = cloneStringMap(rc.Metadata)
+
+		var resolver sdk.ApprovalResolvingChannelAdapter
+		if b.ChannelID != session.DefaultChannelDesktop {
+			if r, ok := adapter.(sdk.ApprovalResolvingChannelAdapter); ok {
+				resolver = r
+			}
+		}
 		deliveries = append(deliveries, delivery{
-			adapter: adapter,
+			adapter:  adapter,
+			resolver: resolver,
+			req:      reqCopy,
 			msg: sdk.OutboundMessage{
-				ChannelID:      b.ChannelID,
-				ExternalChatID: b.ExternalChatID,
-				SessionID:      targetSessionID,
-				EventType:      OutboundEventApprovalUpdated,
-				Text:           summaryText,
-				Payload:        json.RawMessage(payloadRaw),
+				ChannelID:        b.ChannelID,
+				ExternalChatID:   b.ExternalChatID,
+				SessionID:        targetSessionID,
+				ChatType:         rc.ChatType,
+				ThreadID:         rc.ThreadID,
+				ReplyToMessageID: rc.MessageID,
+				EventType:        OutboundEventApprovalUpdated,
+				Text:             summaryText,
+				Metadata:         cloneStringMap(rc.Metadata),
+				Payload:          json.RawMessage(payloadRaw),
 			},
 		})
 	}
 	g.mu.RUnlock()
 
 	for _, d := range deliveries {
+		if d.resolver != nil {
+			if err := d.resolver.ResolveApprovalCard(g.ctx, d.req, resolution); err == nil {
+				continue
+			}
+		}
 		if err := d.adapter.SendMessage(g.ctx, d.msg); err != nil {
 			g.logger(g.ctx).Warn("failed to send approval status update to channel",
 				slog.String("channel_id", d.msg.ChannelID),
@@ -702,6 +1258,41 @@ func extractSessionEvent(payload any) (*sdk.SessionEvent, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func extractStreamDelta(payload any) (*session.StreamDeltaPayload, bool) {
+	switch v := payload.(type) {
+	case *session.StreamDeltaPayload:
+		return v, v != nil
+	case session.StreamDeltaPayload:
+		cp := v
+		return &cp, true
+	default:
+		return nil, false
+	}
+}
+
+func extractStatusChanged(payload any) (*session.StatusChangedPayload, bool) {
+	switch v := payload.(type) {
+	case *session.StatusChangedPayload:
+		return v, v != nil
+	case session.StatusChangedPayload:
+		cp := v
+		return &cp, true
+	default:
+		return nil, false
+	}
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func extractApprovalRecord(payload any) (*approval.ApprovalRecord, bool) {
@@ -801,6 +1392,76 @@ func formatSessionEventText(se *sdk.SessionEvent) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func formatToolCallEventText(se *sdk.SessionEvent, maxLen int) (string, bool) {
+	var p session.ToolCallPayload
+	if err := json.Unmarshal(se.Payload, &p); err != nil {
+		return "", false
+	}
+	name := strings.TrimSpace(p.ToolName)
+	if name == "" {
+		return "", false
+	}
+	if maxLen <= 0 {
+		maxLen = 200
+	}
+	var compact bytes.Buffer
+	argsStr := strings.TrimSpace(string(p.Arguments))
+	if argsStr != "" && json.Compact(&compact, p.Arguments) == nil {
+		argsStr = compact.String()
+	}
+	if argsStr == "" || argsStr == "{}" || argsStr == "null" {
+		return fmt.Sprintf("🔧 **Tool Call:** `%s`", name), true
+	}
+	return fmt.Sprintf("🔧 **Tool Call:** `%s`\n```json\n%s\n```", name, truncateRunesEllipsis(argsStr, maxLen)), true
+}
+
+func formatToolResultEventText(se *sdk.SessionEvent, maxLen int) (string, bool) {
+	var p session.ToolResultPayload
+	if err := json.Unmarshal(se.Payload, &p); err != nil {
+		return "", false
+	}
+	name := strings.TrimSpace(p.ToolName)
+	if name == "" {
+		name = "tool"
+	}
+	if maxLen <= 0 {
+		maxLen = 500
+	}
+	icon := "✅"
+	label := "Tool Result"
+	if p.IsError {
+		icon = "❌"
+		label = "Tool Error"
+	}
+	content := strings.TrimSpace(p.Content)
+	if content == "" {
+		return fmt.Sprintf("%s **%s:** `%s`", icon, label, name), true
+	}
+	return fmt.Sprintf("%s **%s:** `%s`\n```\n%s\n```", icon, label, name, truncateRunesEllipsis(content, maxLen)), true
+}
+
+func formatThinkingMarkdown(reasoning string, maxRunes int) string {
+	trimmed := strings.TrimSpace(reasoning)
+	if trimmed == "" {
+		return ""
+	}
+	if maxRunes <= 0 {
+		maxRunes = 1200
+	}
+	return "💭 **Thinking**\n" + truncateRunesEllipsis(trimmed, maxRunes)
+}
+
+func truncateRunesEllipsis(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
 }
 
 func formatApprovalResolutionText(rec *approval.ApprovalRecord) string {

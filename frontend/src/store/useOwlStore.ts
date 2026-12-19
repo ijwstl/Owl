@@ -175,6 +175,11 @@ export interface OwlState {
   workspaces: Workspace[];
   sessions: Session[];
   activeSessionId: string | null;
+  draftMode: SessionMode;
+  draftWorkspaceId: string | null;
+  draftIncognito: boolean;
+  draftModelOverride: string | undefined;
+  draftApprovalPolicy: SessionApprovalPolicy;
   eventsBySession: Record<string, SessionEvent[]>;
   loadingSessionEvents: Record<string, boolean>;
   sessionStatusById: Record<string, SessionStatus>;
@@ -198,6 +203,7 @@ export interface OwlState {
   fetchingProviderModels: Record<string, boolean>;
   scheduleRevision: number;
   marketRevision: number;
+  channelRevision: number;
   skillsToolsTab: 'skills' | 'mcp' | 'tools' | 'market';
   commandNoticesBySession: Record<string, CommandNotice[]>;
   pendingDroppedFiles: DroppedFileItem[];
@@ -243,6 +249,15 @@ export interface OwlState {
   consumePendingDroppedFiles: () => DroppedFileItem[];
 
   // Actions: Sessions & Messaging
+  startDraftSession: (opts?: {
+    mode?: SessionMode;
+    workspace_id?: string | null;
+    incognito?: boolean;
+  }) => void;
+  setDraftWorkspace: (workspaceId: string | null) => void;
+  setDraftIncognito: (incognito: boolean) => void;
+  setDraftModelOverride: (providerId: string, modelId: string) => void;
+  setDraftApprovalPolicy: (policy: SessionApprovalPolicy) => void;
   selectSession: (sessionId: string) => Promise<void>;
   loadSessionEvents: (sessionId: string, force?: boolean) => Promise<SessionEvent[]>;
   createSession: (input: {
@@ -341,6 +356,11 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   workspaces: [],
   sessions: [],
   activeSessionId: null,
+  draftMode: 'chat',
+  draftWorkspaceId: null,
+  draftIncognito: false,
+  draftModelOverride: undefined,
+  draftApprovalPolicy: 'default',
   eventsBySession: {},
   loadingSessionEvents: {},
   sessionStatusById: {},
@@ -364,6 +384,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   fetchingProviderModels: {},
   scheduleRevision: 0,
   marketRevision: 0,
+  channelRevision: 0,
   skillsToolsTab: 'skills',
   commandNoticesBySession: {},
   pendingDroppedFiles: [],
@@ -502,7 +523,15 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   refreshWorkspaces: async () => {
     try {
       const workspaces = await owlApi.listWorkspaces();
-      set({ workspaces });
+      set((s) => {
+        const draftWsValid =
+          !s.draftWorkspaceId || workspaces.some((w) => w.id === s.draftWorkspaceId);
+        return {
+          workspaces,
+          draftWorkspaceId: draftWsValid ? s.draftWorkspaceId : null,
+          draftMode: draftWsValid ? s.draftMode : 'chat',
+        };
+      });
     } catch {
       // ignore
     }
@@ -851,6 +880,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           if (state.activeSessionId === targetSid && state.rightPanelTab === 'prompt') {
             void get().loadPromptPreview(targetSid);
           }
+        } else if (targetSid && !get().sessions.some((sess) => sess.id === targetSid)) {
+          void get().refreshSessions();
         }
         return;
       }
@@ -933,11 +964,18 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       case 'session.updated': {
         const updatedSess = parseJsonSafe<Session>(evt.payload);
         if (updatedSess && updatedSess.id) {
-          set((s) => ({
-            sessions: s.sessions.map((item) =>
-              item.id === updatedSess.id ? { ...item, ...updatedSess } : item
-            ),
-          }));
+          if (updatedSess.parent_session_id) {
+            return;
+          }
+          set((s) => {
+            const exists = s.sessions.some((item) => item.id === updatedSess.id);
+            const nextSessions = exists
+              ? s.sessions.map((item) =>
+                  item.id === updatedSess.id ? { ...item, ...updatedSess } : item
+                )
+              : [updatedSess, ...s.sessions];
+            return { sessions: nextSessions };
+          });
         } else {
           void get().refreshSessions();
         }
@@ -1052,6 +1090,11 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'channel.updated': {
+        set((s) => ({ channelRevision: s.channelRevision + 1 }));
+        return;
+      }
+
       case 'window.files_dropped': {
         const p = parseJsonSafe<{ items?: DroppedFileItem[] }>(evt.payload);
         if (p?.items && Array.isArray(p.items) && p.items.length > 0) {
@@ -1067,8 +1110,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         const action = p?.action ?? '';
         const target = p?.target ?? '';
         if (action === 'new_chat' || target === 'new_chat') {
-          get().setActiveAppView('workbench');
-          void get().createSession({ mode: 'chat' });
+          get().startDraftSession({ mode: 'chat' });
         } else if (action === 'open_session' && target) {
           get().setActiveAppView('workbench');
           void get().selectSession(target);
@@ -1137,6 +1179,42 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       }));
       return get().eventsBySession[sessionId] ?? [];
     }
+  },
+
+  startDraftSession: (opts) => {
+    const wsId = opts?.workspace_id ?? null;
+    set({
+      activeSessionId: null,
+      draftWorkspaceId: wsId,
+      draftMode: wsId ? 'task' : opts?.mode ?? 'chat',
+      draftIncognito: Boolean(opts?.incognito),
+      draftModelOverride: undefined,
+      draftApprovalPolicy: 'default',
+      activeAppView: 'workbench',
+      activePluginAppId: null,
+      selectedJobId: null,
+    });
+  },
+
+  setDraftWorkspace: (workspaceId) => {
+    set({
+      draftWorkspaceId: workspaceId,
+      draftMode: workspaceId ? 'task' : 'chat',
+    });
+  },
+
+  setDraftIncognito: (incognito) => {
+    set({ draftIncognito: incognito });
+  },
+
+  setDraftModelOverride: (providerId, modelId) => {
+    const cleanModel = modelId.trim();
+    const override = providerId && cleanModel ? `${providerId}/${cleanModel}` : cleanModel;
+    set({ draftModelOverride: override || undefined });
+  },
+
+  setDraftApprovalPolicy: (policy) => {
+    set({ draftApprovalPolicy: policy });
   },
 
   selectSession: async (sessionId: string) => {

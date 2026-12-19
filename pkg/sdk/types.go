@@ -262,40 +262,153 @@ type ToolResult struct {
 
 // ApprovalRequest represents a pending HITL approval broadcast to UI / IM channels.
 type ApprovalRequest struct {
-	ID              string          `json:"id"`
-	SessionID       string          `json:"session_id"`
-	OriginSessionID string          `json:"origin_session_id,omitempty"`
-	RunID           string          `json:"run_id"`
-	ToolCallID      string          `json:"tool_call_id"`
-	SourceType      string          `json:"source_type"`
-	SourceID        string          `json:"source_id"`
-	ToolName        string          `json:"tool_name"`
-	RiskLevel       RiskLevel       `json:"risk_level"`
-	Summary         json.RawMessage `json:"summary"`
-	Args            json.RawMessage `json:"args"`
-	Status          ApprovalStatus  `json:"status"`
-	CreatedAt       int64           `json:"created_at"`
+	ID               string            `json:"id"`
+	SessionID        string            `json:"session_id"`
+	OriginSessionID  string            `json:"origin_session_id,omitempty"`
+	RunID            string            `json:"run_id"`
+	ToolCallID       string            `json:"tool_call_id"`
+	SourceType       string            `json:"source_type"`
+	SourceID         string            `json:"source_id"`
+	ToolName         string            `json:"tool_name"`
+	RiskLevel        RiskLevel         `json:"risk_level"`
+	Summary          json.RawMessage   `json:"summary"`
+	Args             json.RawMessage   `json:"args"`
+	Status           ApprovalStatus    `json:"status"`
+	CreatedAt        int64             `json:"created_at"`
+	ChannelID        string            `json:"channel_id,omitempty"`
+	ExternalChatID   string            `json:"external_chat_id,omitempty"`
+	ChatType         string            `json:"chat_type,omitempty"`
+	ThreadID         string            `json:"thread_id,omitempty"`
+	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+}
+
+// ApprovalResolution carries the final decision for an approval card update.
+type ApprovalResolution struct {
+	ApprovalID      string         `json:"approval_id"`
+	Status          ApprovalStatus `json:"status"`
+	AllowSession    bool           `json:"allow_session,omitempty"`
+	OperatorChannel string         `json:"operator_channel,omitempty"`
+	OperatorID      string         `json:"operator_id,omitempty"`
+	RejectReason    string         `json:"reject_reason,omitempty"`
+	ResolvedAt      int64          `json:"resolved_at,omitempty"`
+}
+
+// ChannelAttachment describes a media or document file attached to a channel message.
+type ChannelAttachment struct {
+	Kind      string `json:"kind"` // "image" | "file" | "audio" | "video"
+	Path      string `json:"path,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+	MIMEType  string `json:"mime_type,omitempty"`
+	URL       string `json:"url,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+}
+
+// ChannelTarget identifies a specific destination chat/thread on a channel.
+type ChannelTarget struct {
+	ChannelID        string            `json:"channel_id"`
+	ExternalChatID   string            `json:"external_chat_id"`
+	SessionID        string            `json:"session_id,omitempty"`
+	ChatType         string            `json:"chat_type,omitempty"` // "dm" | "group" | "guild"
+	ThreadID         string            `json:"thread_id,omitempty"`
+	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
 }
 
 // ChannelEvent represents an inbound message or interactive callback from a channel.
 type ChannelEvent struct {
-	ChannelID      string          `json:"channel_id"`
-	ExternalChatID string          `json:"external_chat_id"`
-	SenderID       string          `json:"sender_id"`
-	Kind           string          `json:"kind"` // "message" | "approval_action"
-	Text           string          `json:"text,omitempty"`
-	Payload        json.RawMessage `json:"payload,omitempty"`
-	Timestamp      int64           `json:"timestamp"`
+	EventID        string              `json:"event_id,omitempty"`
+	MessageID      string              `json:"message_id,omitempty"`
+	ChannelID      string              `json:"channel_id"`
+	ExternalChatID string              `json:"external_chat_id"`
+	ChatType       string              `json:"chat_type,omitempty"` // "dm" | "group" | "guild"
+	ThreadID       string              `json:"thread_id,omitempty"`
+	SenderID       string              `json:"sender_id"`
+	SenderName     string              `json:"sender_name,omitempty"`
+	Mentioned      bool                `json:"mentioned,omitempty"`
+	Kind           string              `json:"kind"` // "message" | "approval_action"
+	Text           string              `json:"text,omitempty"`
+	Attachments    []ChannelAttachment `json:"attachments,omitempty"`
+	Metadata       map[string]string   `json:"metadata,omitempty"`
+	Payload        json.RawMessage     `json:"payload,omitempty"`
+	Timestamp      int64               `json:"timestamp"`
 }
 
 // OutboundMessage is sent by Core to any ChannelAdapter.
 type OutboundMessage struct {
-	ChannelID      string          `json:"channel_id"`
-	ExternalChatID string          `json:"external_chat_id"`
-	SessionID      string          `json:"session_id"`
-	EventType      string          `json:"event_type"`
-	Text           string          `json:"text,omitempty"`
-	Payload        json.RawMessage `json:"payload,omitempty"`
+	ChannelID        string              `json:"channel_id"`
+	ExternalChatID   string              `json:"external_chat_id"`
+	SessionID        string              `json:"session_id"`
+	ChatType         string              `json:"chat_type,omitempty"`
+	ThreadID         string              `json:"thread_id,omitempty"`
+	ReplyToMessageID string              `json:"reply_to_message_id,omitempty"`
+	EventType        string              `json:"event_type"`
+	Text             string              `json:"text,omitempty"`
+	Attachments      []ChannelAttachment `json:"attachments,omitempty"`
+	Metadata         map[string]string   `json:"metadata,omitempty"`
+	Payload          json.RawMessage     `json:"payload,omitempty"`
+}
+
+// ChannelStreamChunk delivers throttled streaming updates to adapters implementing StreamingChannelAdapter.
+type ChannelStreamChunk struct {
+	ChannelID            string            `json:"channel_id"`
+	ExternalChatID       string            `json:"external_chat_id"`
+	SessionID            string            `json:"session_id"`
+	RunID                string            `json:"run_id"`
+	Phase                string            `json:"phase"` // "start" | "delta" | "end"
+	ContentDelta         string            `json:"content_delta,omitempty"`
+	AccumulatedContent   string            `json:"accumulated_content,omitempty"`
+	ReasoningDelta       string            `json:"reasoning_delta,omitempty"`
+	AccumulatedReasoning string            `json:"accumulated_reasoning,omitempty"`
+	ChatType             string            `json:"chat_type,omitempty"`
+	ThreadID             string            `json:"thread_id,omitempty"`
+	ReplyToMessageID     string            `json:"reply_to_message_id,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+}
+
+// ChannelHealthState describes the live connection state of a channel adapter.
+type ChannelHealthState string
+
+const (
+	ChannelStateStopped      ChannelHealthState = "stopped"
+	ChannelStateConnecting   ChannelHealthState = "connecting"
+	ChannelStateConnected    ChannelHealthState = "connected"
+	ChannelStateReconnecting ChannelHealthState = "reconnecting"
+	ChannelStateError        ChannelHealthState = "error"
+)
+
+// ChannelStatusSnapshot reports live runtime status and diagnostics for a channel adapter.
+type ChannelStatusSnapshot struct {
+	ChannelID   string             `json:"channel_id"`
+	State       ChannelHealthState `json:"state"`
+	LastError   string             `json:"last_error,omitempty"`
+	BotID       string             `json:"bot_id,omitempty"`
+	BotName     string             `json:"bot_name,omitempty"`
+	ConnectedAt int64              `json:"connected_at,omitempty"`
+	LastEventAt int64              `json:"last_event_at,omitempty"`
+	Details     map[string]any     `json:"details,omitempty"`
+}
+
+// ChannelPolicy controls unified host-side access control and group mention gating for a channel.
+type ChannelPolicy struct {
+	DMPolicy       string   `json:"dm_policy,omitempty"`    // "open" | "allowlist"
+	GroupPolicy    string   `json:"group_policy,omitempty"` // "open" | "allowlist"
+	DMDisabled     bool     `json:"dm_disabled,omitempty"`
+	GroupDisabled  bool     `json:"group_disabled,omitempty"`
+	RequireMention bool     `json:"require_mention,omitempty"`
+	AllowFrom      []string `json:"allow_from,omitempty"`
+	DenyMessage    string   `json:"deny_message,omitempty"`
+}
+
+// ChannelDisplayOptions controls how agent output, reasoning, and tool events are rendered to IM users.
+type ChannelDisplayOptions struct {
+	BotPrefix           string `json:"bot_prefix,omitempty"`
+	ShowThinking        bool   `json:"show_thinking,omitempty"`
+	ShowToolCalls       bool   `json:"show_tool_calls,omitempty"`
+	ShowToolResults     bool   `json:"show_tool_results,omitempty"`
+	ToolCallMaxLength   int    `json:"tool_call_max_length,omitempty"`
+	ToolResultMaxLength int    `json:"tool_result_max_length,omitempty"`
+	StreamingEnabled    bool   `json:"streaming_enabled,omitempty"`
 }
 
 // AuditEvent is written to AuditSink for every sensitive agent or plugin operation.

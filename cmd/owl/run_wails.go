@@ -59,6 +59,7 @@ func runDesktop(
 			application.NewService(svcs.Retrieval),
 			application.NewService(svcs.Schedules),
 			application.NewService(svcs.Analytics),
+			application.NewService(svcs.Channels),
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(owl.FrontendDistFS()),
@@ -96,6 +97,7 @@ func runDesktop(
 		BackgroundColour: application.NewRGB(16, 17, 20),
 		URL:              "/",
 		EnableFileDrop:   true,
+		DevToolsEnabled:  true,
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,
 			InvisibleTitleBarHeight: 38,
@@ -146,7 +148,7 @@ func runDesktop(
 
 	// Open WebView DevTools on demand (triggered via rapid clicks on top-left Owl brand icon).
 	k.SetDevToolsHook(func() {
-		mainWin.OpenDevTools()
+		openNativeDevTools(mainWin)
 	})
 
 	// Register Wails v3 native OS directory picker (Finder on macOS / GTK FileChooser on Linux).

@@ -245,6 +245,13 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 	if err != nil {
 		return nil, fmt.Errorf("session: insert session: %w", err)
 	}
+	if s.bus != nil && sess.ParentSessionID == "" {
+		s.bus.Publish(BusEvent{
+			Type:      BusEventSessionUpdated,
+			SessionID: sess.ID,
+			Payload:   *sess,
+		})
+	}
 	return sess, nil
 }
 

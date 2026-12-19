@@ -6,6 +6,8 @@ import type {
   AuditEvent,
   BackgroundJob,
   BusEvent,
+  ChannelBindingView,
+  ChannelView,
   ComposedPrompt,
   CreateScheduledTaskInput,
   EffectiveConfig,
@@ -52,8 +54,11 @@ import type {
   SkillRecord,
   TerminalCompletionResult,
   TerminalSessionMeta,
+  TestChannelInput,
+  TestChannelResult,
   ToolMetadata,
   TraySnapshot,
+  UpdateChannelInput,
   UpdateScheduledTaskInput,
   UploadedAttachment,
   UsageRange,
@@ -1608,6 +1613,61 @@ export const owlApi = {
     );
     return unwrapList(res);
   },
+
+  // ---- Messaging Channels ----
+
+  async listChannels(): Promise<ChannelView[]> {
+    const res = await requestJson<ChannelView[] | { items?: ChannelView[] }>('/api/v1/channels');
+    return unwrapList(res);
+  },
+
+  getChannel(key: string): Promise<ChannelView> {
+    return requestJson<ChannelView>(`/api/v1/channels/${encodeURIComponent(key)}`);
+  },
+
+  updateChannel(key: string, input: UpdateChannelInput): Promise<ChannelView> {
+    return requestJson<ChannelView>(`/api/v1/channels/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  startChannel(key: string): Promise<ChannelView> {
+    return requestJson<ChannelView>(`/api/v1/channels/${encodeURIComponent(key)}/start`, {
+      method: 'POST',
+    });
+  },
+
+  stopChannel(key: string): Promise<ChannelView> {
+    return requestJson<ChannelView>(`/api/v1/channels/${encodeURIComponent(key)}/stop`, {
+      method: 'POST',
+    });
+  },
+
+  testChannel(key: string, input?: TestChannelInput): Promise<TestChannelResult> {
+    return requestJson<TestChannelResult>(`/api/v1/channels/${encodeURIComponent(key)}/test`, {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
+    });
+  },
+
+  async listChannelBindings(key: string): Promise<ChannelBindingView[]> {
+    const res = await requestJson<ChannelBindingView[] | { items?: ChannelBindingView[] }>(
+      `/api/v1/channels/${encodeURIComponent(key)}/bindings`
+    );
+    return unwrapList(res);
+  },
+
+  deleteChannelBinding(key: string, externalChatId: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(key)}/bindings${qs({
+        external_chat_id: externalChatId,
+      })}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
 };
 
 // ---- Auto-reconnecting Real-time SSE Client ----
@@ -1628,6 +1688,7 @@ const SSE_NAMED_EVENTS = [
   'plugin.toast',
   'slots.updated',
   'market.updated',
+  'channel.updated',
   'window.files_dropped',
   'app.navigate',
 ] as const;

@@ -49,7 +49,7 @@ type ModelProvider interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
 
-// ChannelAdapter unifies Desktop UI (channel:desktop) and IM bots (Feishu, Slack, etc.).
+// ChannelAdapter unifies Desktop UI (channel:desktop) and IM bots (Feishu, Telegram, QQ, plugins).
 type ChannelAdapter interface {
 	ID() string
 	Start(ctx context.Context, onEvent func(ChannelEvent)) error
@@ -57,6 +57,45 @@ type ChannelAdapter interface {
 	SendMessage(ctx context.Context, msg OutboundMessage) error
 	SendApprovalCard(ctx context.Context, req ApprovalRequest) error
 	VerifyOperator(ctx context.Context, channelUserID string) (bool, error)
+}
+
+// StreamingChannelAdapter is an optional extension for channels that support real-time
+// incremental streaming cards or message edits (e.g., Feishu CardKit, Telegram editMessage, QQ C2C stream).
+type StreamingChannelAdapter interface {
+	SendStreamChunk(ctx context.Context, chunk ChannelStreamChunk) error
+}
+
+// ApprovalResolvingChannelAdapter is an optional extension for channels that can update
+// an existing interactive approval card/keyboard in place after approval or rejection.
+type ApprovalResolvingChannelAdapter interface {
+	ResolveApprovalCard(ctx context.Context, req ApprovalRequest, resolution ApprovalResolution) error
+}
+
+// TypingChannelAdapter is an optional extension for channels that can display typing/processing indicators.
+type TypingChannelAdapter interface {
+	SendTyping(ctx context.Context, target ChannelTarget) error
+}
+
+// StatusReportingChannelAdapter is an optional extension for channels that report live health snapshots.
+type StatusReportingChannelAdapter interface {
+	Status() ChannelStatusSnapshot
+}
+
+// StatusCallbackChannelAdapter is an optional extension allowing the host to subscribe to live status transitions.
+type StatusCallbackChannelAdapter interface {
+	SetStatusHandler(fn func(ChannelStatusSnapshot))
+}
+
+// TestableChannelAdapter is an optional extension for verifying credentials and platform connectivity.
+type TestableChannelAdapter interface {
+	TestConnection(ctx context.Context) (map[string]any, error)
+}
+
+// ConfigurableChannelAdapter is an optional interface implemented by plugin-hosted
+// channel adapters so ChannelManager can inject persisted non-secret options and
+// Keychain secrets prior to Start / TestConnection.
+type ConfigurableChannelAdapter interface {
+	ConfigureChannel(options map[string]any, secrets map[string]string)
 }
 
 // ApprovalPolicy evaluates the risk level and approval decision for a tool call.

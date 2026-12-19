@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/owl-agent/owl/core/storage"
@@ -359,4 +360,246 @@ func normalizeMarketPluginItem(item sdk.MarketItem, sourceID, sourceName string)
 		item.ID = fmt.Sprintf("%s:%s:%s", sourceID, item.Kind, item.Name)
 	}
 	return item, true
+}
+
+// subprocessChannelAdapter adapts a subprocess plugin with `channels:register` permission into
+// a full-featured sdk.ChannelAdapter + progressive streaming/approval-resolve/typing/status/test interfaces.
+type subprocessChannelAdapter struct {
+	pluginID   string
+	channelKey string
+	channelID  string
+	decl       *ChannelDecl
+	client     *SubprocessClient
+
+	mu            sync.RWMutex
+	onEvent       func(sdk.ChannelEvent)
+	statusHandler func(sdk.ChannelStatusSnapshot)
+	status        sdk.ChannelStatusSnapshot
+	options       map[string]any
+	secrets       map[string]string
+}
+
+var (
+	_ sdk.ChannelAdapter                  = (*subprocessChannelAdapter)(nil)
+	_ sdk.StreamingChannelAdapter         = (*subprocessChannelAdapter)(nil)
+	_ sdk.ApprovalResolvingChannelAdapter = (*subprocessChannelAdapter)(nil)
+	_ sdk.TypingChannelAdapter            = (*subprocessChannelAdapter)(nil)
+	_ sdk.StatusReportingChannelAdapter   = (*subprocessChannelAdapter)(nil)
+	_ sdk.StatusCallbackChannelAdapter    = (*subprocessChannelAdapter)(nil)
+	_ sdk.TestableChannelAdapter          = (*subprocessChannelAdapter)(nil)
+	_ sdk.ConfigurableChannelAdapter      = (*subprocessChannelAdapter)(nil)
+)
+
+func newSubprocessChannelAdapter(pluginID string, decl *ChannelDecl, client *SubprocessClient) *subprocessChannelAdapter {
+	key := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(decl.ChannelKey, "channel:")))
+	if key == "" {
+		key = pluginID
+	}
+	chID := "channel:" + key
+	return &subprocessChannelAdapter{
+		pluginID:   pluginID,
+		channelKey: key,
+		channelID:  chID,
+		decl:       decl,
+		client:     client,
+		status: sdk.ChannelStatusSnapshot{
+			ChannelID: chID,
+			State:     sdk.ChannelStateStopped,
+		},
+	}
+}
+
+func (a *subprocessChannelAdapter) ID() string { return a.channelID }
+
+func (a *subprocessChannelAdapter) SetStatusHandler(fn func(sdk.ChannelStatusSnapshot)) {
+	a.mu.Lock()
+	a.statusHandler = fn
+	a.mu.Unlock()
+}
+
+func (a *subprocessChannelAdapter) Status() sdk.ChannelStatusSnapshot {
+	a.mu.RLock()
+	snap := a.status
+	a.mu.RUnlock()
+	return snap
+}
+
+func (a *subprocessChannelAdapter) updateStatus(snap sdk.ChannelStatusSnapshot) {
+	if snap.ChannelID == "" {
+		snap.ChannelID = a.channelID
+	}
+	a.mu.Lock()
+	a.status = snap
+	cb := a.statusHandler
+	a.mu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
+}
+
+func (a *subprocessChannelAdapter) emitInbound(evt sdk.ChannelEvent) {
+	if strings.TrimSpace(evt.ChannelID) == "" {
+		evt.ChannelID = a.channelID
+	}
+	if evt.Timestamp <= 0 {
+		evt.Timestamp = time.Now().UnixMilli()
+	}
+	a.mu.RLock()
+	cb := a.onEvent
+	a.mu.RUnlock()
+	if cb != nil {
+		cb(evt)
+	}
+}
+
+func (a *subprocessChannelAdapter) ConfigureChannel(options map[string]any, secrets map[string]string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if options != nil {
+		cp := make(map[string]any, len(options))
+		for k, v := range options {
+			cp[k] = v
+		}
+		a.options = cp
+	} else {
+		a.options = nil
+	}
+	if secrets != nil {
+		cp := make(map[string]string, len(secrets))
+		for k, v := range secrets {
+			cp[k] = v
+		}
+		a.secrets = cp
+	} else {
+		a.secrets = nil
+	}
+}
+
+func (a *subprocessChannelAdapter) snapshotConfig() (map[string]any, map[string]string) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var opts map[string]any
+	if a.options != nil {
+		opts = make(map[string]any, len(a.options))
+		for k, v := range a.options {
+			opts[k] = v
+		}
+	}
+	var secs map[string]string
+	if a.secrets != nil {
+		secs = make(map[string]string, len(a.secrets))
+		for k, v := range a.secrets {
+			secs[k] = v
+		}
+	}
+	return opts, secs
+}
+
+func (a *subprocessChannelAdapter) Start(ctx context.Context, onEvent func(sdk.ChannelEvent)) error {
+	a.mu.Lock()
+	a.onEvent = onEvent
+	a.mu.Unlock()
+
+	a.updateStatus(sdk.ChannelStatusSnapshot{
+		ChannelID: a.channelID,
+		State:     sdk.ChannelStateConnecting,
+	})
+	opts, secs := a.snapshotConfig()
+	var res struct {
+		BotID   string         `json:"bot_id,omitempty"`
+		BotName string         `json:"bot_name,omitempty"`
+		Details map[string]any `json:"details,omitempty"`
+	}
+	if err := a.client.Call(ctx, "channel.start", map[string]any{
+		"channel_id":  a.channelID,
+		"channel_key": a.channelKey,
+		"options":     opts,
+		"secrets":     secs,
+	}, &res); err != nil {
+		a.updateStatus(sdk.ChannelStatusSnapshot{
+			ChannelID: a.channelID,
+			State:     sdk.ChannelStateError,
+			LastError: err.Error(),
+		})
+		return err
+	}
+	a.updateStatus(sdk.ChannelStatusSnapshot{
+		ChannelID:   a.channelID,
+		State:       sdk.ChannelStateConnected,
+		BotID:       res.BotID,
+		BotName:     res.BotName,
+		ConnectedAt: time.Now().UnixMilli(),
+		Details:     res.Details,
+	})
+	return nil
+}
+
+func (a *subprocessChannelAdapter) Stop(ctx context.Context) error {
+	a.mu.Lock()
+	a.onEvent = nil
+	a.mu.Unlock()
+	var res any
+	err := a.client.Call(ctx, "channel.stop", map[string]any{
+		"channel_id": a.channelID,
+	}, &res)
+	a.updateStatus(sdk.ChannelStatusSnapshot{
+		ChannelID: a.channelID,
+		State:     sdk.ChannelStateStopped,
+	})
+	return err
+}
+
+func (a *subprocessChannelAdapter) SendMessage(ctx context.Context, msg sdk.OutboundMessage) error {
+	var res any
+	return a.client.Call(ctx, "channel.send", msg, &res)
+}
+
+func (a *subprocessChannelAdapter) SendApprovalCard(ctx context.Context, req sdk.ApprovalRequest) error {
+	var res any
+	return a.client.Call(ctx, "channel.send_approval", req, &res)
+}
+
+func (a *subprocessChannelAdapter) ResolveApprovalCard(ctx context.Context, req sdk.ApprovalRequest, resolution sdk.ApprovalResolution) error {
+	var res any
+	return a.client.Call(ctx, "channel.resolve_approval", map[string]any{
+		"request":    req,
+		"resolution": resolution,
+	}, &res)
+}
+
+func (a *subprocessChannelAdapter) SendStreamChunk(ctx context.Context, chunk sdk.ChannelStreamChunk) error {
+	var res any
+	return a.client.Call(ctx, "channel.stream", chunk, &res)
+}
+
+func (a *subprocessChannelAdapter) SendTyping(ctx context.Context, target sdk.ChannelTarget) error {
+	var res any
+	return a.client.Call(ctx, "channel.typing", target, &res)
+}
+
+func (a *subprocessChannelAdapter) VerifyOperator(ctx context.Context, channelUserID string) (bool, error) {
+	var res struct {
+		Verified bool `json:"verified"`
+	}
+	if err := a.client.Call(ctx, "channel.verify_operator", map[string]any{
+		"channel_id":      a.channelID,
+		"channel_user_id": channelUserID,
+	}, &res); err != nil {
+		// If plugin doesn't implement verify_operator, fall back to Gateway's binding owner check.
+		return true, nil
+	}
+	return res.Verified, nil
+}
+
+func (a *subprocessChannelAdapter) TestConnection(ctx context.Context) (map[string]any, error) {
+	opts, secs := a.snapshotConfig()
+	var res map[string]any
+	if err := a.client.Call(ctx, "channel.test", map[string]any{
+		"channel_id": a.channelID,
+		"options":    opts,
+		"secrets":    secs,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return res, nil
 }

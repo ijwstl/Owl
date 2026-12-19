@@ -154,6 +154,53 @@ func (s *BindingStore) ListForSession(ctx context.Context, sessionID string) ([]
 	return out, nil
 }
 
+// ListByChannel returns all bindings registered for channelID (or all bindings when channelID is empty).
+func (s *BindingStore) ListByChannel(ctx context.Context, channelID string) ([]Binding, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("channel: binding store database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	channelID = strings.TrimSpace(channelID)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if channelID == "" {
+		rows, err = s.db.Reader().QueryContext(ctx, `
+			SELECT channel_id, external_chat_id, session_id, owner_channel_user_id, created_at, updated_at
+			FROM channel_bindings
+			ORDER BY updated_at DESC, channel_id ASC, external_chat_id ASC
+		`)
+	} else {
+		rows, err = s.db.Reader().QueryContext(ctx, `
+			SELECT channel_id, external_chat_id, session_id, owner_channel_user_id, created_at, updated_at
+			FROM channel_bindings
+			WHERE channel_id = ?
+			ORDER BY updated_at DESC, external_chat_id ASC
+		`, channelID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("channel: list bindings for channel %s: %w", channelID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []Binding{}
+	for rows.Next() {
+		b, scanErr := scanBinding(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("channel: scan binding: %w", scanErr)
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("channel: iterate bindings for channel %s: %w", channelID, err)
+	}
+	return out, nil
+}
+
 // SetOwner updates owner_channel_user_id for an existing (channelID, externalChatID) binding.
 // Returns sdk.ErrNotFound if the binding does not exist.
 func (s *BindingStore) SetOwner(ctx context.Context, channelID, externalChatID, ownerUserID string) error {

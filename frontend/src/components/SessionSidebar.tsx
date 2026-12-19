@@ -56,7 +56,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const selectSession = useOwlStore((s) => s.selectSession);
-  const createSession = useOwlStore((s) => s.createSession);
+  const startDraftSession = useOwlStore((s) => s.startDraftSession);
   const renameSession = useOwlStore((s) => s.renameSession);
   const toggleSessionPinned = useOwlStore((s) => s.toggleSessionPinned);
   const deleteSession = useOwlStore((s) => s.deleteSession);
@@ -208,12 +208,12 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
 
   const filteredWorkspaces = workspaces;
 
-  const handleQuickNewConversation = async () => {
-    await createSession({ mode: 'chat' });
+  const handleQuickNewConversation = () => {
+    startDraftSession({ mode: 'chat' });
   };
 
-  const handleNewProjectConversation = async (workspaceId: string) => {
-    await createSession({ mode: 'task', workspace_id: workspaceId });
+  const handleNewProjectConversation = (workspaceId: string) => {
+    startDraftSession({ mode: 'task', workspace_id: workspaceId });
   };
 
   const handleOpenProjectFolder = async (workspaceId: string) => {
@@ -235,7 +235,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       if (wsSessions.length > 0) {
         await selectSession(wsSessions[0].id);
       } else {
-        await createSession({ mode: 'task', workspace_id: workspaceId });
+        startDraftSession({ mode: 'task', workspace_id: workspaceId });
       }
     }
     setRightPanelTab('workspace');
@@ -324,8 +324,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       await refreshWorkspaces();
       setProjectDialogOpen(false);
       pushToast({ level: 'success', title: t('sidebar.projectCreated'), description: ws.name });
-      // Immediately create a first conversation in the newly added project for effortless flow
-      await createSession({ mode: 'task', workspace_id: ws.id });
+      // Enter a clean project-scoped draft conversation without creating an empty sidebar row yet
+      startDraftSession({ mode: 'task', workspace_id: ws.id });
     } catch (err) {
       pushToast({
         level: 'error',

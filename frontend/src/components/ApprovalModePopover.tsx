@@ -6,13 +6,15 @@ import type { SessionApprovalPolicy } from '../types/owl';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 
 interface ApprovalModePopoverProps {
-  sessionId: string;
+  sessionId?: string | null;
   policy?: SessionApprovalPolicy;
+  onSelectDraftPolicy?: (policy: SessionApprovalPolicy) => void;
 }
 
 export const ApprovalModePopover: React.FC<ApprovalModePopoverProps> = ({
   sessionId,
   policy = 'default',
+  onSelectDraftPolicy,
 }) => {
   const { t } = useTranslation();
   const setSessionApprovalPolicy = useOwlStore((s) => s.setSessionApprovalPolicy);
@@ -55,6 +57,11 @@ export const ApprovalModePopover: React.FC<ApprovalModePopoverProps> = ({
   const handleSelect = async (next: SessionApprovalPolicy) => {
     setOpen(false);
     if (next === normalized) return;
+    if (onSelectDraftPolicy) {
+      onSelectDraftPolicy(next);
+      return;
+    }
+    if (!sessionId) return;
     await setSessionApprovalPolicy(sessionId, next);
   };
 

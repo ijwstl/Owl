@@ -52,6 +52,7 @@ type Services struct {
 	Schedules   *ScheduleService
 	Analytics   *AnalyticsService
 	Terminals   *TerminalService
+	Channels    *ChannelService
 }
 
 // Services constructs all service facades sharing the same underlying Kernel instance.
@@ -74,6 +75,7 @@ func (k *Kernel) Services() *Services {
 		Schedules:   NewScheduleService(k),
 		Analytics:   NewAnalyticsService(k),
 		Terminals:   NewTerminalService(k),
+		Channels:    NewChannelService(k),
 	}
 }
 

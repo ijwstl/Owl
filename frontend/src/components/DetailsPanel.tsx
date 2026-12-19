@@ -68,6 +68,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const setSelectedJobId = useOwlStore((s) => s.setSelectedJobId);
 
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
+  const draftWorkspaceId = useOwlStore((s) => s.draftWorkspaceId);
   const sessions = useOwlStore((s) => s.sessions);
   const workspaces = useOwlStore((s) => s.workspaces);
   const jobsBySession = useOwlStore((s) => s.jobsBySession);
@@ -145,12 +146,13 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
     [sessions, activeSessionId]
   );
 
+  const effectiveWorkspaceId = activeSession?.workspace_id ?? draftWorkspaceId ?? undefined;
   const activeWorkspace = useMemo(
     () =>
-      activeSession?.workspace_id
-        ? workspaces.find((w) => w.id === activeSession.workspace_id) ?? null
+      effectiveWorkspaceId
+        ? workspaces.find((w) => w.id === effectiveWorkspaceId) ?? null
         : null,
-    [workspaces, activeSession]
+    [workspaces, effectiveWorkspaceId]
   );
 
   useEffect(() => {

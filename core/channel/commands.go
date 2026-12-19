@@ -22,36 +22,47 @@ const (
 	shortIDLength        = 18
 )
 
+// CommandButton describes a quick-action button rendered by rich IM channels (Telegram InlineKeyboard / Feishu Interactive Card).
+type CommandButton struct {
+	Label   string `json:"label"`
+	Command string `json:"command"`
+	Style   string `json:"style,omitempty"` // "primary" | "default"
+}
+
 // CommandResult describes the outcome of routing an inbound channel message through CommandRouter.
 type CommandResult struct {
-	Handled       bool   `json:"handled"`
-	ReplyText     string `json:"reply_text,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
-	ExportFormat  string `json:"export_format,omitempty"`
-	ExportContent string `json:"export_content,omitempty"`
+	Handled        bool              `json:"handled"`
+	ReplyText      string            `json:"reply_text,omitempty"`
+	SessionID      string            `json:"session_id,omitempty"`
+	ExportFormat   string            `json:"export_format,omitempty"`
+	ExportContent  string            `json:"export_content,omitempty"`
+	Buttons        [][]CommandButton `json:"buttons,omitempty"`
+	BindingChanged bool              `json:"binding_changed,omitempty"`
 }
 
 // CommandRouterDeps bundles collaborators used by built-in slash commands.
 type CommandRouterDeps struct {
-	Bindings    *BindingStore
-	Scheduler   *session.Scheduler
-	Store       *session.Store
-	WsMgr       *workspace.Manager
-	ApprovalMgr *approval.Manager
-	JobMgr      *jobs.Manager
-	CfgMgr      *config.Manager
+	Bindings       *BindingStore
+	Scheduler      *session.Scheduler
+	Store          *session.Store
+	WsMgr          *workspace.Manager
+	ApprovalMgr    *approval.Manager
+	JobMgr         *jobs.Manager
+	CfgMgr         *config.Manager
+	VerifyOperator func(externalChatID string) approval.OperatorVerifier
 }
 
 // CommandRouter parses and executes Owl's built-in slash commands consistently across
 // Desktop UI and all connected IM channels.
 type CommandRouter struct {
-	bindings    *BindingStore
-	scheduler   *session.Scheduler
-	store       *session.Store
-	wsMgr       *workspace.Manager
-	approvalMgr *approval.Manager
-	jobMgr      *jobs.Manager
-	cfgMgr      *config.Manager
+	bindings       *BindingStore
+	scheduler      *session.Scheduler
+	store          *session.Store
+	wsMgr          *workspace.Manager
+	approvalMgr    *approval.Manager
+	jobMgr         *jobs.Manager
+	cfgMgr         *config.Manager
+	verifyOperator func(externalChatID string) approval.OperatorVerifier
 }
 
 // NewCommandRouter constructs a CommandRouter from the supplied dependencies.
@@ -61,13 +72,14 @@ func NewCommandRouter(deps CommandRouterDeps) *CommandRouter {
 		store = deps.Scheduler.Store()
 	}
 	return &CommandRouter{
-		bindings:    deps.Bindings,
-		scheduler:   deps.Scheduler,
-		store:       store,
-		wsMgr:       deps.WsMgr,
-		approvalMgr: deps.ApprovalMgr,
-		jobMgr:      deps.JobMgr,
-		cfgMgr:      deps.CfgMgr,
+		bindings:       deps.Bindings,
+		scheduler:      deps.Scheduler,
+		store:          store,
+		wsMgr:          deps.WsMgr,
+		approvalMgr:    deps.ApprovalMgr,
+		jobMgr:         deps.JobMgr,
+		cfgMgr:         deps.CfgMgr,
+		verifyOperator: deps.VerifyOperator,
 	}
 }
 
@@ -93,6 +105,8 @@ func (r *CommandRouter) Handle(ctx context.Context, evt sdk.ChannelEvent) (Comma
 		return r.handleNew(ctx, channelID, externalChatID, senderID, rest)
 	case "sessions":
 		return r.handleSessions(ctx, channelID, externalChatID, rest)
+	case "workspaces", "ws", "projects":
+		return r.handleWorkspaces(ctx, channelID, externalChatID)
 	case "switch":
 		return r.handleSwitch(ctx, channelID, externalChatID, senderID, rest)
 	case "bind":
@@ -105,6 +119,12 @@ func (r *CommandRouter) Handle(ctx context.Context, evt sdk.ChannelEvent) (Comma
 		return r.handleCancel(ctx, channelID, externalChatID)
 	case "status":
 		return r.handleStatus(ctx, channelID, externalChatID)
+	case "approve":
+		return r.handleApproveOrReject(ctx, channelID, externalChatID, senderID, true, rest)
+	case "reject":
+		return r.handleApproveOrReject(ctx, channelID, externalChatID, senderID, false, rest)
+	case "whoami":
+		return r.handleWhoAmI(channelID, externalChatID, senderID, evt.ChatType, evt.ThreadID), nil
 	default:
 		return CommandResult{
 			Handled:   true,
@@ -117,13 +137,17 @@ func (r *CommandRouter) handleHelp() CommandResult {
 	helpText := strings.Join([]string{
 		"Available commands:",
 		"  /new [chat|task] [workspace]  - Create a new chat or workspace-bound task session and switch to it",
-		"  /sessions [limit]             - List recent sessions (default 10)",
+		"  /sessions [limit]             - List recent sessions (default 10) with quick-switch buttons",
+		"  /workspaces                   - List configured project workspaces (alias: /ws)",
 		"  /switch <id|index>            - Switch this chat to a session by 1-based index, full ID, or unique prefix",
-		"  /bind <workspace>             - Bind a workspace and upgrade the current session to task mode",
+		"  /bind <workspace|index>       - Bind a workspace and upgrade the current session to task mode",
 		"  /export [jsonl|md]            - Export the current session as Markdown (default) or JSONL",
 		"  /compact [focus]              - Summarize earlier messages to free up context window space",
 		"  /cancel                       - Cancel the active run, pending approvals, and background jobs",
 		"  /status                       - Show session mode, status, workspace, model, approvals, and jobs",
+		"  /approve [id] [session]       - Approve a pending tool request (defaults to sole pending approval)",
+		"  /reject [id] [reason]         - Reject a pending tool request with optional reason",
+		"  /whoami                       - Show your channel, chat, and user IDs (useful for allowlist config)",
 		"  /help                         - Show this help message",
 	}, "\n")
 	return CommandResult{
@@ -201,16 +225,18 @@ func (r *CommandRouter) handleNew(ctx context.Context, channelID, externalChatID
 
 	if ws != nil {
 		return CommandResult{
-			Handled:   true,
-			SessionID: sess.ID,
-			ReplyText: formatWorkspaceBindMessage("Created and switched to new task session", sess.ID, ws),
+			Handled:        true,
+			SessionID:      sess.ID,
+			BindingChanged: true,
+			ReplyText:      formatWorkspaceBindMessage("Created and switched to new task session", sess.ID, ws),
 		}, nil
 	}
 
 	return CommandResult{
-		Handled:   true,
-		SessionID: sess.ID,
-		ReplyText: fmt.Sprintf("Created and switched to new chat session %s (mode: %s).", sess.ID, sess.Mode),
+		Handled:        true,
+		SessionID:      sess.ID,
+		BindingChanged: true,
+		ReplyText:      fmt.Sprintf("Created and switched to new chat session %s (mode: %s).", sess.ID, sess.Mode),
 	}, nil
 }
 
@@ -276,6 +302,7 @@ func (r *CommandRouter) handleSessions(ctx context.Context, channelID, externalC
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Recent sessions (%d):", len(sessions))
+	buttons := make([][]CommandButton, 0, len(sessions)+1)
 	for i, s := range sessions {
 		marker := " "
 		currentTag := ""
@@ -288,21 +315,117 @@ func (r *CommandRouter) handleSessions(ctx context.Context, channelID, externalC
 			title = session.DefaultSessionTitle
 		}
 		wsSuffix := ""
+		wsLabel := ""
 		if s.WorkspaceID != "" {
 			if name, ok := wsNames[s.WorkspaceID]; ok {
 				wsSuffix = fmt.Sprintf(" (ws: %s)", name)
+				wsLabel = name
 			} else {
 				wsSuffix = fmt.Sprintf(" (ws: %s)", shortID(s.WorkspaceID))
+				wsLabel = shortID(s.WorkspaceID)
 			}
 		}
 		fmt.Fprintf(&b, "\n%d. %s [%s] %s | %s | %s%s%s",
 			i+1, marker, shortID(s.ID), s.Mode, s.Status, title, wsSuffix, currentTag)
+
+		btnPrefix := fmt.Sprintf("%d. ", i+1)
+		style := "default"
+		if s.ID == boundSessionID {
+			btnPrefix = fmt.Sprintf("✓ %d. ", i+1)
+			style = "primary"
+		}
+		btnTitle := truncateButtonLabel(title, 22)
+		if wsLabel != "" {
+			btnTitle = fmt.Sprintf("📁 %s · %s", truncateButtonLabel(wsLabel, 12), truncateButtonLabel(title, 16))
+		}
+		buttons = append(buttons, []CommandButton{{
+			Label:   btnPrefix + btnTitle,
+			Command: "/switch " + s.ID,
+			Style:   style,
+		}})
 	}
+	buttons = append(buttons, []CommandButton{
+		{Label: "➕ New Chat", Command: "/new chat"},
+		{Label: "📁 Workspaces", Command: "/workspaces"},
+	})
 
 	return CommandResult{
 		Handled:   true,
 		SessionID: boundSessionID,
 		ReplyText: b.String(),
+		Buttons:   buttons,
+	}, nil
+}
+
+func (r *CommandRouter) handleWorkspaces(ctx context.Context, channelID, externalChatID string) (CommandResult, error) {
+	if r.wsMgr == nil {
+		return CommandResult{Handled: true}, errors.New("channel: workspace manager is not configured")
+	}
+
+	var currentWsID string
+	var boundSessionID string
+	if r.bindings != nil && r.store != nil {
+		if b, err := r.bindings.Get(ctx, channelID, externalChatID); err == nil && b != nil {
+			boundSessionID = b.SessionID
+			if sess, sErr := r.store.GetSession(ctx, b.SessionID); sErr == nil && sess != nil {
+				currentWsID = strings.TrimSpace(sess.WorkspaceID)
+			}
+		}
+	}
+
+	workspaces, err := r.wsMgr.List(ctx)
+	if err != nil {
+		return CommandResult{Handled: true}, err
+	}
+	if len(workspaces) == 0 {
+		return CommandResult{
+			Handled:   true,
+			SessionID: boundSessionID,
+			ReplyText: "No workspaces configured yet. Create a project workspace in Owl Desktop first.",
+			Buttons: [][]CommandButton{{
+				{Label: "📋 Sessions", Command: "/sessions"},
+			}},
+		}, nil
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Configured workspaces (%d):", len(workspaces))
+	buttons := make([][]CommandButton, 0, len(workspaces)+1)
+	for i, ws := range workspaces {
+		marker := " "
+		currentTag := ""
+		if ws.ID == currentWsID {
+			marker = "*"
+			currentTag = " [current]"
+		}
+		pathSummary := ""
+		if len(ws.Paths) > 0 {
+			paths := make([]string, 0, len(ws.Paths))
+			for _, wp := range ws.Paths {
+				paths = append(paths, wp.Path)
+			}
+			pathSummary = " | " + strings.Join(paths, ", ")
+		}
+		fmt.Fprintf(&b, "\n%d. %s [%s] %s%s%s",
+			i+1, marker, shortID(ws.ID), ws.Name, pathSummary, currentTag)
+
+		shortName := truncateButtonLabel(ws.Name, 16)
+		buttons = append(buttons, []CommandButton{
+			{Label: "✨ New: " + shortName, Command: "/new task " + ws.ID, Style: "primary"},
+			{Label: "🔗 Bind: " + shortName, Command: "/bind " + ws.ID},
+		})
+	}
+	b.WriteString("\n\nTip: Use /new task <name|index> to start a project task session, or /bind <name|index> to upgrade the current chat.")
+	buttons = append(buttons, []CommandButton{
+		{Label: "📋 Sessions", Command: "/sessions"},
+		{Label: "➕ New Chat", Command: "/new chat"},
+	})
+
+	return CommandResult{
+		Handled:   true,
+		SessionID: boundSessionID,
+		ReplyText: b.String(),
+		Buttons:   buttons,
 	}, nil
 }
 
@@ -344,8 +467,9 @@ func (r *CommandRouter) handleSwitch(ctx context.Context, channelID, externalCha
 		title = session.DefaultSessionTitle
 	}
 	return CommandResult{
-		Handled:   true,
-		SessionID: targetSess.ID,
+		Handled:        true,
+		SessionID:      targetSess.ID,
+		BindingChanged: true,
 		ReplyText: fmt.Sprintf("Switched to session %s (%s | %s | %s).",
 			targetSess.ID, targetSess.Mode, targetSess.Status, title),
 	}, nil
@@ -384,9 +508,10 @@ func (r *CommandRouter) handleBind(ctx context.Context, channelID, externalChatI
 		upgraded, upErr := r.store.UpgradeToTask(ctx, binding.SessionID, ws.ID)
 		if upErr == nil {
 			return CommandResult{
-				Handled:   true,
-				SessionID: upgraded.ID,
-				ReplyText: formatWorkspaceBindMessage("Upgraded session to task mode", upgraded.ID, ws),
+				Handled:        true,
+				SessionID:      upgraded.ID,
+				BindingChanged: true,
+				ReplyText:      formatWorkspaceBindMessage("Upgraded session to task mode", upgraded.ID, ws),
 			}, nil
 		}
 		if errors.Is(upErr, session.ErrSessionBusy) {
@@ -420,9 +545,10 @@ func (r *CommandRouter) handleBind(ctx context.Context, channelID, externalChatI
 	}
 
 	return CommandResult{
-		Handled:   true,
-		SessionID: sess.ID,
-		ReplyText: formatWorkspaceBindMessage("Created and bound new task session", sess.ID, ws),
+		Handled:        true,
+		SessionID:      sess.ID,
+		BindingChanged: true,
+		ReplyText:      formatWorkspaceBindMessage("Created and bound new task session", sess.ID, ws),
 	}, nil
 }
 
@@ -700,6 +826,161 @@ func (r *CommandRouter) handleStatus(ctx context.Context, channelID, externalCha
 	}, nil
 }
 
+func (r *CommandRouter) handleWhoAmI(channelID, externalChatID, senderID, chatType, threadID string) CommandResult {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Channel: %s\n", channelID)
+	fmt.Fprintf(&b, "Chat ID: %s\n", externalChatID)
+	if strings.TrimSpace(chatType) != "" {
+		fmt.Fprintf(&b, "Chat Type: %s\n", strings.TrimSpace(chatType))
+	}
+	if strings.TrimSpace(threadID) != "" {
+		fmt.Fprintf(&b, "Thread ID: %s\n", strings.TrimSpace(threadID))
+	}
+	if strings.TrimSpace(senderID) != "" {
+		fmt.Fprintf(&b, "Sender ID: %s", strings.TrimSpace(senderID))
+	} else {
+		b.WriteString("Sender ID: (unknown)")
+	}
+	return CommandResult{
+		Handled:   true,
+		ReplyText: b.String(),
+	}
+}
+
+func (r *CommandRouter) handleApproveOrReject(ctx context.Context, channelID, externalChatID, senderID string, approved bool, rest string) (CommandResult, error) {
+	if r.scheduler == nil || r.approvalMgr == nil {
+		return CommandResult{Handled: true}, errors.New("channel: approval subsystem is not configured")
+	}
+	if r.bindings == nil {
+		return CommandResult{Handled: true}, errors.New("channel: binding store is not configured")
+	}
+
+	binding, err := r.bindings.Get(ctx, channelID, externalChatID)
+	if errors.Is(err, sdk.ErrNotFound) {
+		return CommandResult{
+			Handled:   true,
+			ReplyText: "No session is currently bound to this chat.",
+		}, nil
+	}
+	if err != nil {
+		return CommandResult{Handled: true}, err
+	}
+
+	pending, err := r.approvalMgr.ListPending(ctx, binding.SessionID)
+	if err != nil {
+		return CommandResult{Handled: true}, err
+	}
+	if len(pending) == 0 {
+		return CommandResult{
+			Handled:   true,
+			SessionID: binding.SessionID,
+			ReplyText: "There are no pending approval requests in the current session.",
+		}, nil
+	}
+
+	firstTok, tail := splitFirstToken(rest)
+	var target *approval.ApprovalRecord
+	var allowSession bool
+	var rejectReason string
+
+	if firstTok == "" {
+		if len(pending) == 1 {
+			cp := pending[0]
+			target = &cp
+		} else {
+			var b strings.Builder
+			fmt.Fprintf(&b, "Multiple pending approvals (%d). Specify an approval ID or prefix:\n", len(pending))
+			for _, p := range pending {
+				fmt.Fprintf(&b, "  - %s (%s, %s)\n", shortID(p.ID), p.ToolName, p.RiskLevel)
+			}
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: strings.TrimSpace(b.String()),
+			}, nil
+		}
+	} else if approved && strings.EqualFold(firstTok, "session") && len(pending) == 1 {
+		cp := pending[0]
+		target = &cp
+		allowSession = true
+	} else {
+		// Match full ID or prefix among pending approvals.
+		lowerTok := strings.ToLower(firstTok)
+		var matches []approval.ApprovalRecord
+		for _, p := range pending {
+			if p.ID == firstTok || strings.HasPrefix(strings.ToLower(p.ID), lowerTok) {
+				matches = append(matches, p)
+			}
+		}
+		if len(matches) == 1 {
+			cp := matches[0]
+			target = &cp
+			if approved {
+				allowSession = strings.EqualFold(strings.TrimSpace(tail), "session")
+			} else {
+				rejectReason = strings.TrimSpace(tail)
+			}
+		} else if len(matches) == 0 && !approved && len(pending) == 1 {
+			// Treat entire rest as rejection reason when there's only one pending approval.
+			cp := pending[0]
+			target = &cp
+			rejectReason = strings.TrimSpace(rest)
+		} else if len(matches) == 0 {
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: fmt.Sprintf("No pending approval matching %q.", firstTok),
+			}, nil
+		} else {
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: fmt.Sprintf("Approval prefix %q is ambiguous (%d matches). Provide more characters.", firstTok, len(matches)),
+			}, nil
+		}
+	}
+
+	var verifier approval.OperatorVerifier
+	if r.verifyOperator != nil {
+		verifier = r.verifyOperator(externalChatID)
+	}
+	rec, err := r.scheduler.ResumeAfterApproval(ctx, approval.ResolveInput{
+		ApprovalID:      target.ID,
+		Approved:        approved,
+		AllowSession:    allowSession,
+		OperatorChannel: channelID,
+		OperatorID:      senderID,
+		RejectReason:    rejectReason,
+	}, verifier)
+	if err != nil {
+		if errors.Is(err, sdk.ErrApprovalAlreadyResolved) {
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: fmt.Sprintf("Approval %s was already resolved.", shortID(target.ID)),
+			}, nil
+		}
+		if errors.Is(err, sdk.ErrUnauthorizedOperator) {
+			return CommandResult{
+				Handled:   true,
+				SessionID: binding.SessionID,
+				ReplyText: "Approval denied: operator identity verification failed.",
+			}, nil
+		}
+		return CommandResult{
+			Handled:   true,
+			SessionID: binding.SessionID,
+			ReplyText: fmt.Sprintf("Failed to resolve approval %s: %v", shortID(target.ID), err),
+		}, nil
+	}
+
+	return CommandResult{
+		Handled:   true,
+		SessionID: binding.SessionID,
+		ReplyText: formatApprovalResolutionText(rec),
+	}, nil
+}
+
 func (r *CommandRouter) resolveSessionTarget(ctx context.Context, target string) (*sdk.Session, string, error) {
 	if sess, err := r.store.GetSession(ctx, target); err == nil {
 		return sess, "", nil
@@ -757,6 +1038,12 @@ func (r *CommandRouter) resolveWorkspace(ctx context.Context, rawQuery string) (
 	workspaces, err := r.wsMgr.List(ctx)
 	if err != nil {
 		return nil, "", err
+	}
+
+	// Support 1-based workspace index matching /workspaces output.
+	if idx, parseErr := strconv.Atoi(query); parseErr == nil && idx >= 1 && idx <= len(workspaces) {
+		chosen := workspaces[idx-1]
+		return &chosen, "", nil
 	}
 
 	var nameMatches []sdk.Workspace
@@ -924,4 +1211,16 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:shortIDLength]
+}
+
+func truncateButtonLabel(s string, maxRunes int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 1 {
+		return "…"
+	}
+	return string(r[:maxRunes-1]) + "…"
 }

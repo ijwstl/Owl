@@ -1204,10 +1204,8 @@ export const SkillsAndToolsView: React.FC = () => {
       <div
         key={skillIdentity(sk)}
         onClick={() => void handleSelectSkill(sk)}
-        className={`rounded-xl border p-2.5 cursor-pointer transition-colors space-y-1.5 ${
-          active
-            ? 'border-hairline-strong bg-active'
-            : 'border-hairline bg-elevated hover:border-hairline-strong'
+        className={`px-3 py-2.5 cursor-pointer transition-colors space-y-1.5 ${
+          active ? 'bg-active' : 'bg-elevated/35 hover:bg-hover/65'
         }`}
       >
         <div className="flex items-center justify-between gap-2">
@@ -1269,11 +1267,8 @@ export const SkillsAndToolsView: React.FC = () => {
     const readOnly = srv.source_kind === 'workspace_dot_owl';
 
     return (
-      <div
-        key={srv.id}
-        className="rounded-xl border border-hairline bg-canvas/70 overflow-hidden"
-      >
-        <div className="p-3.5 flex flex-wrap items-start justify-between gap-3">
+      <div key={srv.id} className="bg-elevated/30">
+        <div className="px-4 py-3.5 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className={`h-2 w-2 rounded-full ${statusColor}`} />
@@ -1544,9 +1539,9 @@ export const SkillsAndToolsView: React.FC = () => {
                         </button>
                       </div>
                       {skillGroupExpanded.global && (
-                        <div className="border-t border-hairline p-2 space-y-2">
+                        <div className="owl-collapse-enter border-t border-hairline divide-y divide-hairline/70">
                           {globalSkills.length === 0 ? (
-                            <div className="rounded-lg border border-dashed border-hairline p-3 text-center space-y-2">
+                            <div className="px-3 py-4 text-center space-y-2">
                               <p className="text-[11px] text-ink-muted">
                                 {t('skillsTools.groupEmptySkills')}
                               </p>
@@ -1610,9 +1605,9 @@ export const SkillsAndToolsView: React.FC = () => {
                             </button>
                           </div>
                           {isExpanded && (
-                            <div className="border-t border-hairline p-2 space-y-2">
+                            <div className="owl-collapse-enter border-t border-hairline divide-y divide-hairline/70">
                               {list.length === 0 ? (
-                                <p className="py-2 text-center text-[11px] text-ink-muted">
+                                <p className="px-3 py-3 text-center text-[11px] text-ink-muted">
                                   {t('skillsTools.groupEmptySkills')}
                                 </p>
                               ) : (
@@ -1818,9 +1813,9 @@ export const SkillsAndToolsView: React.FC = () => {
                         </div>
 
                         {isExpanded && (
-                          <div className="owl-collapse-enter border-t border-hairline p-3.5 space-y-2.5">
+                          <div className="owl-collapse-enter border-t border-hairline divide-y divide-hairline">
                             {list.length === 0 ? (
-                              <div className="rounded-lg border border-dashed border-hairline p-5 text-center space-y-2.5">
+                              <div className="px-4 py-6 text-center space-y-2.5">
                                 <p className="text-xs text-ink-muted">{t('skillsTools.mcpEmpty')}</p>
                                 <div className="flex items-center justify-center gap-2">
                                   <Button
@@ -1902,9 +1897,9 @@ export const SkillsAndToolsView: React.FC = () => {
                         </div>
 
                         {isExpanded && (
-                          <div className="owl-collapse-enter border-t border-hairline p-3.5 space-y-2.5">
+                          <div className="owl-collapse-enter border-t border-hairline divide-y divide-hairline">
                             {servers.length === 0 ? (
-                              <p className="py-3 text-center text-xs text-ink-muted">
+                              <p className="px-4 py-4 text-center text-xs text-ink-muted">
                                 {t('skillsTools.groupEmptyMcp')}
                               </p>
                             ) : (

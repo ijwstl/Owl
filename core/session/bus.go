@@ -59,6 +59,9 @@ const (
 	// BusEventAppNavigate requests the main desktop UI to switch view or open a specific session/action
 	// (e.g. from the macOS menu bar tray popover window).
 	BusEventAppNavigate = "app.navigate"
+
+	// BusEventChannelUpdated is published whenever a messaging channel changes config, status, or bindings.
+	BusEventChannelUpdated = "channel.updated"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

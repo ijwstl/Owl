@@ -85,6 +85,7 @@ func buildAPIEngine(_ *Kernel, svc *Services) *gin.Engine {
 	registerAnalyticsRoutes(v1, svc)
 	registerTerminalRoutes(v1, svc)
 	registerPluginRoutes(v1, svc)
+	registerChannelRoutes(v1, svc)
 
 	engine.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})

@@ -592,6 +592,7 @@ export interface PluginRecord {
   registered_hooks: string[];
   registered_themes?: string[];
   registered_market?: string;
+  registered_channel?: string;
   active_slots: ActivePluginSlot[];
   installed_at: number;
   updated_at: number;
@@ -1217,4 +1218,102 @@ export interface TraySnapshot {
   workspace_count: number;
   daily_trend?: DailyUsagePoint[];
   recent_sessions?: TraySessionItem[];
+}
+
+// ---- Messaging Channels (Built-in Feishu / Telegram / QQ & External Plugin Channels) ----
+
+export type ChannelHealthState =
+  | 'stopped'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export interface ChannelDescriptor {
+  key: string;
+  channel_id: string;
+  name: string;
+  description?: string;
+  source: 'builtin' | 'plugin' | string;
+  plugin_id?: string;
+  capabilities?: string[];
+  secret_fields?: string[];
+  default_options?: Record<string, unknown>;
+  config_schema?: Record<string, unknown>;
+}
+
+export interface ChannelPolicy {
+  dm_policy?: 'open' | 'allowlist' | string;
+  group_policy?: 'open' | 'allowlist' | string;
+  dm_disabled?: boolean;
+  group_disabled?: boolean;
+  require_mention?: boolean;
+  allow_from?: string[];
+  deny_message?: string;
+}
+
+export interface ChannelDisplayOptions {
+  bot_prefix?: string;
+  show_thinking?: boolean;
+  show_tool_calls?: boolean;
+  show_tool_results?: boolean;
+  tool_call_max_length?: number;
+  tool_result_max_length?: number;
+  streaming_enabled?: boolean;
+}
+
+export interface ChannelStatusSnapshot {
+  channel_id: string;
+  state: ChannelHealthState;
+  last_error?: string;
+  bot_id?: string;
+  bot_name?: string;
+  connected_at?: number;
+  last_event_at?: number;
+  details?: Record<string, unknown>;
+}
+
+export interface ChannelView {
+  descriptor: ChannelDescriptor;
+  enabled: boolean;
+  policy: ChannelPolicy;
+  display: ChannelDisplayOptions;
+  options: Record<string, unknown>;
+  secrets_set: Record<string, boolean>;
+  status: ChannelStatusSnapshot;
+  binding_count: number;
+}
+
+export interface UpdateChannelInput {
+  enabled?: boolean;
+  policy?: ChannelPolicy;
+  display?: ChannelDisplayOptions;
+  options?: Record<string, unknown>;
+  secrets?: Record<string, string>;
+  clear_secrets?: string[];
+}
+
+export interface TestChannelInput {
+  options?: Record<string, unknown>;
+  secrets?: Record<string, string>;
+}
+
+export interface TestChannelResult {
+  ok: boolean;
+  channel_id: string;
+  message?: string;
+  details?: Record<string, unknown>;
+  latency_ms: number;
+}
+
+export interface ChannelBindingView {
+  channel_id: string;
+  external_chat_id: string;
+  session_id: string;
+  owner_channel_user_id: string;
+  created_at: number;
+  updated_at: number;
+  session_title?: string;
+  session_mode?: SessionMode;
+  session_status?: SessionStatus;
 }

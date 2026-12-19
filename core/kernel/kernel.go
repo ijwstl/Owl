@@ -13,6 +13,9 @@ import (
 	"time"
 
 	owl "github.com/owl-agent/owl"
+	channelfeishu "github.com/owl-agent/owl/builtin/channel-feishu"
+	channelqq "github.com/owl-agent/owl/builtin/channel-qq"
+	channeltelegram "github.com/owl-agent/owl/builtin/channel-telegram"
 	marketdefault "github.com/owl-agent/owl/builtin/market-default"
 	"github.com/owl-agent/owl/core/agent"
 	"github.com/owl-agent/owl/core/approval"
@@ -80,6 +83,7 @@ type Kernel struct {
 	Schedules      *schedule.Manager
 	Subagents      *subagent.Orchestrator
 	Gateway        *channel.Gateway
+	Channels       *channel.Manager
 	Terminals      *terminal.Manager
 	Plugins        *plugin.Manager
 	DataDir        string
@@ -334,6 +338,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		unsubConfigLog func()
 		db             *storage.DB
 		gateway        *channel.Gateway
+		channelMgr     *channel.Manager
 		bootSucceeded  bool
 	)
 	defer func() {
@@ -341,6 +346,9 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 			return
 		}
 		cancel()
+		if channelMgr != nil {
+			_ = channelMgr.Close()
+		}
 		if gateway != nil {
 			_ = gateway.Close()
 		}
@@ -538,7 +546,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	schedule.RegisterTools(toolReg, scheduleMgr)
 	k.Schedules = scheduleMgr
 
-	// 10. ChannelGateway.
+	// 10. ChannelGateway & Unified ChannelManager (built-in pure-Go Feishu, Telegram, QQ + external plugin channels).
 	gateway = channel.NewGateway(channel.GatewayDeps{
 		DB:          db,
 		Scheduler:   scheduler,
@@ -551,6 +559,21 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		LogMgr:      logMgr,
 	})
 	k.Gateway = gateway
+
+	channelMgr = channel.NewManager(channel.ManagerDeps{
+		AppCtx:  kernelCtx,
+		Gateway: gateway,
+		Config:  cfgMgr,
+		Secrets: secrets,
+		Store:   sessionStore,
+		Bus:     bus,
+		LogMgr:  logMgr,
+		DataDir: dataDir,
+	})
+	_ = channelMgr.RegisterBuiltinDriver(channelfeishu.Descriptor(), channelfeishu.Factory)
+	_ = channelMgr.RegisterBuiltinDriver(channeltelegram.Descriptor(), channeltelegram.Factory)
+	_ = channelMgr.RegisterBuiltinDriver(channelqq.Descriptor(), channelqq.Factory)
+	k.Channels = channelMgr
 
 	// 11. Startup orphan job recovery (posts system_notice to each affected session).
 	recovered, err := jobMgr.RecoverOrphans(ctx)
@@ -604,9 +627,21 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		ToolReg:         toolReg,
 		HookPipe:        hookPipe,
 		MarketRegistrar: marketReg.RegisterProvider,
-		AuditSink:       auditSink,
-		LogMgr:          logMgr,
-		HostContext:     &kernelPluginHostCtx{k: k},
+		ChannelRegistrar: func(reg plugin.ChannelRegistration) (sdk.DisposeFunc, error) {
+			return channelMgr.RegisterPluginChannel(channel.ChannelDescriptor{
+				Key:            reg.Decl.ChannelKey,
+				Name:           reg.Decl.Name,
+				Description:    reg.Decl.Description,
+				PluginID:       reg.PluginID,
+				Capabilities:   append([]string(nil), reg.Decl.Capabilities...),
+				SecretFields:   append([]string(nil), reg.Decl.SecretFields...),
+				DefaultOptions: reg.Decl.DefaultOptions,
+				ConfigSchema:   reg.Decl.ConfigSchema,
+			}, reg.Adapter)
+		},
+		AuditSink:   auditSink,
+		LogMgr:      logMgr,
+		HostContext: &kernelPluginHostCtx{k: k},
 	})
 	pluginMgr.SetEventHandlers(
 		func(rec plugin.PluginRecord) {
@@ -635,6 +670,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		)
 	}
 
+	channelMgr.StartEnabled(kernelCtx)
 	mcpMgr.StartAll(kernelCtx)
 	scheduleMgr.Start(kernelCtx)
 
@@ -677,9 +713,12 @@ func (k *Kernel) Close() error {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer closeCancel()
 
-		// 1. Close ChannelGateway, stop scheduled task ticker, MCP clients, and registered adapters.
+		// 1. Close ChannelManager & ChannelGateway, stop scheduled task ticker, MCP clients, and registered adapters.
 		if k.Schedules != nil {
 			k.Schedules.Stop()
+		}
+		if k.Channels != nil {
+			recordErr(k.Channels.Close())
 		}
 		if k.Gateway != nil {
 			recordErr(k.Gateway.Close())

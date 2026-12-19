@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Cpu,
+  Radio,
   SlidersHorizontal,
   ArrowLeftRight,
   FileSearch,
@@ -12,11 +13,12 @@ import { useOwlStore } from '../store/useOwlStore';
 import { useSlotEntries } from '../slots/registry';
 import { SlotHost } from '../slots/SlotHost';
 import { ModelsSettingsTab } from './settings/ModelsSettingsTab';
+import { ChannelsSettingsTab } from './settings/ChannelsSettingsTab';
 import { RuntimeSettingsTab } from './settings/RuntimeSettingsTab';
 import { PortabilityTab } from './settings/PortabilityTab';
 import { DiagnosticsTab } from './settings/DiagnosticsTab';
 
-type BuiltinSettingsTab = 'models' | 'runtime' | 'portability' | 'diagnostics';
+type BuiltinSettingsTab = 'models' | 'channels' | 'runtime' | 'portability' | 'diagnostics';
 
 export const SettingsView: React.FC = () => {
   const { t } = useTranslation();
@@ -36,6 +38,7 @@ export const SettingsView: React.FC = () => {
 
   const builtinTabs: Array<{ id: BuiltinSettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'models', label: t('settings.tabModels'), icon: <Cpu className="h-4 w-4" /> },
+    { id: 'channels', label: t('settings.tabChannels'), icon: <Radio className="h-4 w-4" /> },
     {
       id: 'runtime',
       label: t('settings.tabRuntime'),
@@ -143,6 +146,7 @@ export const SettingsView: React.FC = () => {
           }`}
         >
           {activeTab === 'models' && <ModelsSettingsTab />}
+          {activeTab === 'channels' && <ChannelsSettingsTab />}
           {activeTab === 'runtime' && <RuntimeSettingsTab />}
           {activeTab === 'portability' && <PortabilityTab />}
           {activeTab === 'diagnostics' && <DiagnosticsTab />}

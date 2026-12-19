@@ -203,6 +203,7 @@ Owl 共定义 **10 项**细粒度权限，所有越权调用均返回未授权�
 | `tools:register` | 向 Agent `ToolRegistry` 注册可执行工具 | `manifest.tools` + `tool.execute` |
 | `hooks:register` | 向 `HookPipeline` 注册 LLM/Tool 拦截钩子 | `manifest.hooks` + `hook.invoke` |
 | `market:provide` | 作为独立来源接入「技能与工具 → 发现市场」 | `manifest.market` + `market.search` + `market.get_item` |
+| `channels:register` | 向统一消息通道网关注册外部 IM 通道适配器 | `manifest.channel` + `channel.*` + `host.channel.emit` / `host.channel.state` |
 
 ---
 
@@ -226,6 +227,15 @@ Owl 共定义 **10 项**细粒度权限，所有越权调用均返回未授权�
 | `ui.command` | 用户点击声明式按钮或前端调用 `plugin.command` | `{ command, payload }` | 任意 JSON 结果 |
 | `market.search` | 用户在市场搜索、切换来源或翻页 | `{ query, kind, tag, page, page_size }` | `{ items: MarketItem[], total, page, page_size, has_more }` |
 | `market.get_item` | 用户点击「安装到全局 / 安装到项目」 | `{ item_id }` | `{ item: MarketItem }` 或直接返回 `MarketItem` |
+| `channel.start` | 用户在「设置 → 消息通道」启用或启动该通道 | `{ channel_id, channel_key, options, secrets }` | `{ bot_id?, bot_name?, details? }` |
+| `channel.stop` | 禁用、停止通道或卸载插件时 | `{ channel_id }` | `{ ok: true }` |
+| `channel.send` | Agent 完成输出或发送文本/系统消息 | `sdk.OutboundMessage` | `{ ok: true }` |
+| `channel.stream` | 流式增量更新（可选） | `sdk.ChannelStreamChunk`（`phase: "start"\|"delta"\|"end"`） | `{ ok: true }` |
+| `channel.typing` | 会话进入运行态时推送输入中状态（可选） | `sdk.ChannelTarget` | `{ ok: true }` |
+| `channel.send_approval` | 命中高危工具 HITL 审批请求 | `sdk.ApprovalRequest` | `{ ok: true }` |
+| `channel.resolve_approval` | 审批完成后的卡片原地更新（可选） | `{ request, resolution }` | `{ ok: true }` |
+| `channel.verify_operator` | 校验 IM 审批操作者身份（可选） | `{ channel_id, channel_user_id }` | `{ verified: boolean }` |
+| `channel.test` | 用户点击「测试连通性」（可选） | `{ channel_id, options, secrets }` | 诊断详情 JSON 对象 |
 | `plugin.shutdown` | 禁用、重启或退出前通知 | `{}` | `{ ok: true }` |
 
 ### 4.3 插件 → 宿主（Plugin calls Host）
@@ -242,6 +252,8 @@ Owl 共定义 **10 项**细粒度权限，所有越权调用均返回未授权�
 | `host.ui.registerSlot` | `ui:slots` | `SlotDecl`（仅允许 `tier: "declarative"`） | `{ ok: true, id }` |
 | `host.ui.unregisterSlot` | `ui:slots` | `{ id }` | `{ ok: true }` |
 | `host.session.list` | `session:read` | `{}` | 会话摘要数组 |
+| `host.channel.emit` | `channels:register` | `sdk.ChannelEvent`（入站消息或审批按钮回调） | `{ ok: true }` |
+| `host.channel.state` | `channels:register` | `sdk.ChannelStatusSnapshot`（`state`, `bot_id`, `bot_name`, `last_error`） | `{ ok: true }` |
 
 > **注意双向并发**：如果插件在处理 `plugin.init` 或 `ui.command` 期间调用 `host.*`，请确保读取响应时不要丢弃来自宿主的其他消息，或在独立线程/协程中读写 `stdin`/`stdout`（下文的完整示例已采用线程安全双工模式）。
 
@@ -717,6 +729,40 @@ async function callAgentSDK(method, params = {}) {
 ```
 
 启用后，该主题会自动出现在「设置 → 外观与主题」中；禁用或卸载插件后，主题会即时移除并回退到默认主题。
+
+---
+
+## 8b. 开发外部消息通道插件（`channels:register`）
+
+Owl 已内置纯 Go 零依赖的 **飞书 / Lark**、**Telegram** 与 **QQ 机器人** 通道；如需接入钉钉、企业微信、Discord、Slack 等其他平台，可编写声明 `channels:register` 权限的子进程插件：
+
+```json
+{
+  "id": "acme.discord-channel",
+  "name": "Discord Channel",
+  "version": "1.0.0",
+  "runtime": "subprocess",
+  "entry": {
+    "command": "python3",
+    "args": ["worker.py"]
+  },
+  "permissions": ["channels:register"],
+  "channel": {
+    "channel_key": "discord",
+    "name": "Discord Bot",
+    "description": "Connect Discord guilds & DMs to Owl",
+    "capabilities": ["streaming", "approval_card", "approval_resolve", "typing", "media"],
+    "secret_fields": ["bot_token"],
+    "default_options": {
+      "guild_id": ""
+    }
+  }
+}
+```
+
+- **密钥隔离**：在 `channel.secret_fields` 中声明的字段会自动在「设置 → 消息通道」中渲染为掩码输入框，并由宿主安全保存至操作系统钥匙串（`SecretStore`），绝不写入明文 `config.json`；宿主会在 `channel.start` 与 `channel.test` 时将配置与密钥下发给子进程。
+- **统一治理能力**：外部插件通道自动获得宿主统一事件去重（`event_id`）、私聊/群聊白名单与 `@` 门控、`/new` `/mode` `/bind` `/whoami` `/approve` `/reject` 斜杠指令路由、多端审批联动与会话绑定管理。
+- **可逆生命周期**：禁用、重启或卸载插件时，`PluginScope` 会自动调用 `channel.stop` 并从 `ChannelGateway` 与「设置 → 消息通道」中干净移除。
 
 ---
 

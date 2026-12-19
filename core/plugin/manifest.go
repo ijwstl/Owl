@@ -28,23 +28,25 @@ const (
 	PermUISlots       = "ui:slots"
 	PermSessionRead   = "session:read"
 	PermSessionSend   = "session:send"
-	PermToolsRegister = "tools:register"
-	PermHooksRegister = "hooks:register"
-	PermThemeRegister = "ui:themes"
-	PermMarketProvide = "market:provide"
+	PermToolsRegister    = "tools:register"
+	PermHooksRegister    = "hooks:register"
+	PermThemeRegister    = "ui:themes"
+	PermMarketProvide    = "market:provide"
+	PermChannelsRegister = "channels:register"
 )
 
 var validPermissions = map[string]bool{
-	PermStorageKV:     true,
-	PermUIToast:       true,
-	PermUIModal:       true,
-	PermUISlots:       true,
-	PermSessionRead:   true,
-	PermSessionSend:   true,
-	PermToolsRegister: true,
-	PermHooksRegister: true,
-	PermThemeRegister: true,
-	PermMarketProvide: true,
+	PermStorageKV:        true,
+	PermUIToast:          true,
+	PermUIModal:          true,
+	PermUISlots:          true,
+	PermSessionRead:      true,
+	PermSessionSend:      true,
+	PermToolsRegister:    true,
+	PermHooksRegister:    true,
+	PermThemeRegister:    true,
+	PermMarketProvide:    true,
+	PermChannelsRegister: true,
 }
 
 var validSlotIDs = map[string]bool{
@@ -153,6 +155,20 @@ type MarketDecl struct {
 	Kinds       []string `json:"kinds,omitempty"` // optional subset of ["skill", "mcp"]
 }
 
+// ChannelDecl declares a messaging channel adapter exposed by a subprocess plugin
+// over JSON-RPC 2.0 (`channel.start`, `channel.stop`, `channel.send`, `channel.send_approval`,
+// `channel.resolve_approval`, `channel.stream`, `channel.typing`, `channel.verify_operator`,
+// `channel.test` + host callbacks `host.channel.emit` and `host.channel.state`).
+type ChannelDecl struct {
+	ChannelKey     string         `json:"channel_key"`
+	Name           string         `json:"name,omitempty"`
+	Description    string         `json:"description,omitempty"`
+	Capabilities   []string       `json:"capabilities,omitempty"`    // e.g. ["streaming", "approval_card", "media", "typing"]
+	SecretFields   []string       `json:"secret_fields,omitempty"`   // keys persisted in host SecretStore
+	DefaultOptions map[string]any `json:"default_options,omitempty"` // default non-secret channel options
+	ConfigSchema   map[string]any `json:"config_schema,omitempty"`   // optional JSON Schema for dynamic UI rendering
+}
+
 // Manifest is the canonical plugin.json schema.
 type Manifest struct {
 	ID           string         `json:"id"`
@@ -169,6 +185,7 @@ type Manifest struct {
 	UI           *UIDecl        `json:"ui,omitempty"`
 	Themes       []ThemeDecl    `json:"themes,omitempty"`
 	Market       *MarketDecl    `json:"market,omitempty"`
+	Channel      *ChannelDecl   `json:"channel,omitempty"`
 	ConfigSchema map[string]any `json:"config_schema,omitempty"`
 }
 
@@ -202,11 +219,12 @@ type PluginRecord struct {
 	LastError       string         `json:"last_error,omitempty"`
 	PID             int            `json:"pid,omitempty"`
 	RestartCount    int            `json:"restart_count,omitempty"`
-	RegisteredTools  []string       `json:"registered_tools"`
-	RegisteredHooks  []string       `json:"registered_hooks"`
-	RegisteredThemes []string       `json:"registered_themes"`
-	RegisteredMarket string         `json:"registered_market,omitempty"`
-	ActiveSlots      []ActiveSlot   `json:"active_slots"`
+	RegisteredTools   []string     `json:"registered_tools"`
+	RegisteredHooks   []string     `json:"registered_hooks"`
+	RegisteredThemes  []string     `json:"registered_themes"`
+	RegisteredMarket  string       `json:"registered_market,omitempty"`
+	RegisteredChannel string       `json:"registered_channel,omitempty"`
+	ActiveSlots       []ActiveSlot `json:"active_slots"`
 	InstalledAt     int64          `json:"installed_at"`
 	UpdatedAt       int64          `json:"updated_at"`
 }
@@ -408,6 +426,26 @@ func (m *Manifest) Validate() error {
 			}
 		}
 		m.Market.Kinds = cleanKinds
+	}
+
+	if m.Channel != nil {
+		if !m.HasPermission(PermChannelsRegister) {
+			return fmt.Errorf("plugin %q: declares channel without %q permission", m.ID, PermChannelsRegister)
+		}
+		if m.Runtime != RuntimeSubprocess && m.Runtime != RuntimeBuiltin {
+			return fmt.Errorf("plugin %q: channel provider requires subprocess or builtin runtime", m.ID)
+		}
+		m.Channel.ChannelKey = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(m.Channel.ChannelKey, "channel:")))
+		if m.Channel.ChannelKey == "" {
+			m.Channel.ChannelKey = m.ID
+		}
+		if m.Channel.ChannelKey == "desktop" || !IsValidPluginID(m.Channel.ChannelKey) {
+			return fmt.Errorf("plugin %q: invalid channel_key %q", m.ID, m.Channel.ChannelKey)
+		}
+		m.Channel.Name = strings.TrimSpace(m.Channel.Name)
+		if m.Channel.Name == "" {
+			m.Channel.Name = m.Name
+		}
 	}
 
 	return nil

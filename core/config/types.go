@@ -161,16 +161,26 @@ type RuntimeConfig struct {
 	DebugDumpLLMIO bool   `json:"debug_dump_llm_io"`
 }
 
+// ChannelConfig stores non-secret runtime settings for a single messaging channel.
+// Sensitive secrets (app_secret, bot_token, client_secret, etc.) are persisted exclusively in sdk.SecretStore.
+type ChannelConfig struct {
+	Enabled bool                      `json:"enabled"`
+	Policy  sdk.ChannelPolicy         `json:"policy"`
+	Display sdk.ChannelDisplayOptions `json:"display"`
+	Options map[string]any            `json:"options,omitempty"`
+}
+
 // EffectiveConfig is the immutable, lock-enforced runtime configuration snapshot.
 type EffectiveConfig struct {
-	AppName        string         `json:"app_name"`
-	AppID          string         `json:"app_id"`
-	Auth           AuthConfig     `json:"auth"`
-	Models         ModelsConfig   `json:"models"`
-	Approval       ApprovalConfig `json:"approval"`
-	Runtime        RuntimeConfig  `json:"runtime"`
-	BuiltinPlugins []string       `json:"builtin_plugins"`
-	LockedPaths    []string       `json:"locked_paths"`
+	AppName        string                   `json:"app_name"`
+	AppID          string                   `json:"app_id"`
+	Auth           AuthConfig               `json:"auth"`
+	Models         ModelsConfig             `json:"models"`
+	Approval       ApprovalConfig           `json:"approval"`
+	Runtime        RuntimeConfig            `json:"runtime"`
+	Channels       map[string]ChannelConfig `json:"channels,omitempty"`
+	BuiltinPlugins []string                 `json:"builtin_plugins"`
+	LockedPaths    []string                 `json:"locked_paths"`
 }
 
 // DefaultEffectiveConfig returns Owl's built-in safe defaults.
@@ -212,6 +222,7 @@ func DefaultEffectiveConfig() *EffectiveConfig {
 			LogLevel:                "info",
 			DebugDumpLLMIO:          false,
 		},
+		Channels:       map[string]ChannelConfig{},
 		BuiltinPlugins: []string{"builtin/channel-desktop"},
 		LockedPaths:    []string{},
 	}

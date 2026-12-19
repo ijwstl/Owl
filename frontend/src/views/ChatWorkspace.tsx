@@ -20,7 +20,6 @@ import {
   AlertTriangle,
   Info,
   Pencil,
-  MessageSquare,
   Plus,
   Gauge,
   Zap,
@@ -319,9 +318,14 @@ CollapsibleUserMessageText.displayName = 'CollapsibleUserMessageText';
 
 export const ChatWorkspace: React.FC = () => {
   const { t } = useTranslation();
+  const appInfo = useOwlStore((s) => s.appInfo);
   const config = useOwlStore((s) => s.config);
   const activeAppView = useOwlStore((s) => s.activeAppView);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
+  const draftWorkspaceId = useOwlStore((s) => s.draftWorkspaceId);
+  const draftIncognito = useOwlStore((s) => s.draftIncognito);
+  const draftModelOverride = useOwlStore((s) => s.draftModelOverride);
+  const draftApprovalPolicy = useOwlStore((s) => s.draftApprovalPolicy);
   const sessions = useOwlStore((s) => s.sessions);
   const workspaces = useOwlStore((s) => s.workspaces);
   const eventsBySession = useOwlStore((s) => s.eventsBySession);
@@ -337,6 +341,12 @@ export const ChatWorkspace: React.FC = () => {
   const compactingBySession = useOwlStore((s) => s.compactingBySession);
 
   const createSession = useOwlStore((s) => s.createSession);
+  const setDraftWorkspace = useOwlStore((s) => s.setDraftWorkspace);
+  const setDraftIncognito = useOwlStore((s) => s.setDraftIncognito);
+  const setDraftModelOverride = useOwlStore((s) => s.setDraftModelOverride);
+  const setDraftApprovalPolicy = useOwlStore((s) => s.setDraftApprovalPolicy);
+  const setSessionModel = useOwlStore((s) => s.setSessionModel);
+  const setSessionApprovalPolicy = useOwlStore((s) => s.setSessionApprovalPolicy);
   const renameSession = useOwlStore((s) => s.renameSession);
   const toggleSessionIncognito = useOwlStore((s) => s.toggleSessionIncognito);
   const upgradeSessionToTask = useOwlStore((s) => s.upgradeSessionToTask);
@@ -357,7 +367,11 @@ export const ChatWorkspace: React.FC = () => {
   const [input, setInput] = useState('');
   const [cursorPos, setCursorPos] = useState(0);
   const [attachedPaths, setAttachedPaths] = useState<AttachedPathRef[]>([]);
+  const [pendingDraftFiles, setPendingDraftFiles] = useState<
+    Array<{ id: string; file: File; isImage: boolean; previewUrl?: string }>
+  >([]);
   const [selectedSkills, setSelectedSkills] = useState<InvokedSkillRef[]>([]);
+  const [composerHeight, setComposerHeight] = useState(148);
   const [sessionSkills, setSessionSkills] = useState<SkillRecord[]>([]);
   const [atFiles, setAtFiles] = useState<WorkspaceFileEntry[]>([]);
   const [loadingAtFiles, setLoadingAtFiles] = useState(false);
@@ -395,6 +409,7 @@ export const ChatWorkspace: React.FC = () => {
   const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerShellRef = useRef<HTMLDivElement | null>(null);
   const autocompleteMenuRef = useRef<HTMLDivElement | null>(null);
   const stickyBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
@@ -418,13 +433,29 @@ export const ChatWorkspace: React.FC = () => {
     [sessions, activeSessionId]
   );
 
+  const effectiveWorkspaceId = activeSession?.workspace_id ?? draftWorkspaceId ?? undefined;
   const activeWorkspace = useMemo(
     () =>
-      activeSession?.workspace_id
-        ? workspaces.find((w) => w.id === activeSession.workspace_id) ?? null
+      effectiveWorkspaceId
+        ? workspaces.find((w) => w.id === effectiveWorkspaceId) ?? null
         : null,
-    [workspaces, activeSession]
+    [workspaces, effectiveWorkspaceId]
   );
+
+  // Track live floating composer height so scrolled messages always clear the bottom floating bar
+  useLayoutEffect(() => {
+    const el = composerShellRef.current;
+    if (!el) return;
+    const update = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) setComposerHeight(h);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeSessionId]);
 
   const events = useMemo(
     () => (activeSessionId ? eventsBySession[activeSessionId] ?? [] : []),
@@ -512,27 +543,44 @@ export const ChatWorkspace: React.FC = () => {
     return map;
   }, [events]);
 
-  // Load active enabled skills for the current session (Global + bound Project) for `/` autocomplete
+  // Load active enabled skills for the current session or draft (Global + bound Project) for `/` autocomplete
   useEffect(() => {
-    if (!activeSessionId) {
-      setSessionSkills([]);
-      return;
-    }
     let cancelled = false;
-    void owlApi
-      .getSessionCapabilities(activeSessionId)
-      .then((caps) => {
-        if (!cancelled) {
-          setSessionSkills((caps.skills ?? []).filter((s) => s.enabled));
+    if (activeSessionId) {
+      void owlApi
+        .getSessionCapabilities(activeSessionId)
+        .then((caps) => {
+          if (!cancelled) {
+            setSessionSkills((caps.skills ?? []).filter((s) => s.enabled));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSessionSkills([]);
+        });
+    } else {
+      const reqs = [owlApi.listSkills({ scope: 'global' }).catch(() => [] as SkillRecord[])];
+      if (draftWorkspaceId) {
+        reqs.push(
+          owlApi
+            .listSkills({ scope: 'workspace', workspace_id: draftWorkspaceId })
+            .catch(() => [] as SkillRecord[])
+        );
+      }
+      void Promise.all(reqs).then((lists) => {
+        if (cancelled) return;
+        const byKey = new Map<string, SkillRecord>();
+        for (const list of lists) {
+          for (const sk of list) {
+            if (sk.enabled) byKey.set(sk.key, sk);
+          }
         }
-      })
-      .catch(() => {
-        if (!cancelled) setSessionSkills([]);
+        setSessionSkills(Array.from(byKey.values()));
       });
+    }
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, activeSession?.mode, activeSession?.workspace_id]);
+  }, [activeSessionId, activeSession?.mode, activeSession?.workspace_id, draftWorkspaceId]);
 
   // Detect active `/` (skills + slash commands) or `@` (workspace / local files) trigger at cursor
   const rawTrigger = useMemo(() => detectComposerTrigger(input, cursorPos), [input, cursorPos]);
@@ -806,13 +854,22 @@ export const ChatWorkspace: React.FC = () => {
     }
     setEditingTitle(false);
     setAttachedPaths([]);
+    setPendingDraftFiles((prev) => {
+      for (const item of prev) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      return [];
+    });
     setSelectedSkills([]);
     setMenuDismissedAtKey(null);
     setExpandedProcessIds({});
     setExpandedUserMsgIds({});
     setOverflowUserMsgIds({});
     setRecallPopoverEventId(null);
-  }, [activeSessionId]);
+    if (!activeSessionId && activeAppView === 'workbench') {
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [activeSessionId, draftWorkspaceId]);
 
   const handleConfirmRecall = async (eventId: string) => {
     if (!activeSession || recallingEventId) return;
@@ -873,10 +930,6 @@ export const ChatWorkspace: React.FC = () => {
     if (activeAppView !== 'workbench' || pendingDroppedFiles.length === 0) {
       return;
     }
-    if (!activeSessionId) {
-      void createSession({ mode: 'chat' });
-      return;
-    }
     const items = consumePendingDroppedFiles();
     if (items.length === 0) return;
     dragDepthRef.current = 0;
@@ -888,14 +941,7 @@ export const ChatWorkspace: React.FC = () => {
         isImage: it.is_image,
       }))
     );
-  }, [
-    activeAppView,
-    activeSessionId,
-    pendingDroppedFiles,
-    createSession,
-    consumePendingDroppedFiles,
-    appendAttachmentItems,
-  ]);
+  }, [activeAppView, pendingDroppedFiles, consumePendingDroppedFiles, appendAttachmentItems]);
 
   const readFileAsBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -909,54 +955,102 @@ export const ChatWorkspace: React.FC = () => {
       reader.readAsDataURL(file);
     });
 
-  const uploadAndAttachFiles = async (files: File[]) => {
-    if (!files.length || !activeSessionId) return;
+  const stageDraftFiles = (files: File[]) => {
     const maxBytes = 15 * 1024 * 1024;
+    const staged: Array<{ id: string; file: File; isImage: boolean; previewUrl?: string }> = [];
+    for (const file of files) {
+      if (file.size === 0) continue;
+      if (file.size > maxBytes) {
+        pushToast({
+          level: 'warn',
+          title: t('chat.attachmentTooLargeTitle'),
+          description: t('chat.attachmentTooLargeDesc', { name: file.name || 'image' }),
+        });
+        continue;
+      }
+      const isImg =
+        file.type.startsWith('image/') || isImageFilePath(file.name || '');
+      staged.push({
+        id: `draft-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        isImage: isImg,
+        previewUrl: isImg ? URL.createObjectURL(file) : undefined,
+      });
+    }
+    if (staged.length > 0) {
+      setPendingDraftFiles((prev) => [...prev, ...staged]);
+      textareaRef.current?.focus();
+    }
+  };
+
+  const removePendingDraftFile = (id: string) => {
+    setPendingDraftFiles((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const uploadFilesToSession = async (
+    targetSessionId: string,
+    files: File[]
+  ): Promise<AttachedPathRef[]> => {
+    const maxBytes = 15 * 1024 * 1024;
+    const uploaded: AttachedPathRef[] = [];
+    for (const file of files) {
+      if (file.size === 0) continue;
+      if (file.size > maxBytes) {
+        pushToast({
+          level: 'warn',
+          title: t('chat.attachmentTooLargeTitle'),
+          description: t('chat.attachmentTooLargeDesc', { name: file.name || 'image' }),
+        });
+        continue;
+      }
+      try {
+        const dataBase64 = await readFileAsBase64(file);
+        const fallbackExt =
+          file.type === 'image/png'
+            ? '.png'
+            : file.type === 'image/jpeg'
+            ? '.jpg'
+            : file.type === 'image/webp'
+            ? '.webp'
+            : file.type === 'image/gif'
+            ? '.gif'
+            : '';
+        const filename = file.name?.trim() || `pasted_${Date.now()}${fallbackExt || '.bin'}`;
+        const saved = await owlApi.uploadAttachment({
+          session_id: targetSessionId,
+          filename,
+          mime_type: file.type || undefined,
+          data_base64: dataBase64,
+        });
+        uploaded.push({
+          path: saved.path,
+          isDir: false,
+          isImage: saved.is_image,
+        });
+      } catch (err) {
+        pushToast({
+          level: 'error',
+          title: t('chat.attachmentUploadFailed'),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return uploaded;
+  };
+
+  const uploadAndAttachFiles = async (files: File[]) => {
+    if (!files.length) return;
+    if (!activeSessionId) {
+      stageDraftFiles(files);
+      return;
+    }
     setUploadingAttachments(true);
     try {
-      const uploaded: AttachedPathRef[] = [];
-      for (const file of files) {
-        if (file.size === 0) continue;
-        if (file.size > maxBytes) {
-          pushToast({
-            level: 'warn',
-            title: t('chat.attachmentTooLargeTitle'),
-            description: t('chat.attachmentTooLargeDesc', { name: file.name || 'image' }),
-          });
-          continue;
-        }
-        try {
-          const dataBase64 = await readFileAsBase64(file);
-          const fallbackExt =
-            file.type === 'image/png'
-              ? '.png'
-              : file.type === 'image/jpeg'
-              ? '.jpg'
-              : file.type === 'image/webp'
-              ? '.webp'
-              : file.type === 'image/gif'
-              ? '.gif'
-              : '';
-          const filename = file.name?.trim() || `pasted_${Date.now()}${fallbackExt || '.bin'}`;
-          const saved = await owlApi.uploadAttachment({
-            session_id: activeSessionId,
-            filename,
-            mime_type: file.type || undefined,
-            data_base64: dataBase64,
-          });
-          uploaded.push({
-            path: saved.path,
-            isDir: false,
-            isImage: saved.is_image,
-          });
-        } catch (err) {
-          pushToast({
-            level: 'error',
-            title: t('chat.attachmentUploadFailed'),
-            description: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
+      const uploaded = await uploadFilesToSession(activeSessionId, files);
       if (uploaded.length > 0) {
         appendAttachmentItems(uploaded);
       }
@@ -1031,15 +1125,7 @@ export const ChatWorkspace: React.FC = () => {
       }
     }
     if (dropped.length > 0) {
-      if (!activeSessionId) {
-        void createSession({ mode: 'chat' }).then((sess) => {
-          if (sess) {
-            void uploadAndAttachFiles(dropped);
-          }
-        });
-      } else {
-        void uploadAndAttachFiles(dropped);
-      }
+      void uploadAndAttachFiles(dropped);
     }
   };
 
@@ -1159,27 +1245,88 @@ export const ChatWorkspace: React.FC = () => {
 
   const handleSend = async () => {
     if (
-      !activeSessionId ||
-      (!input.trim() && attachedPaths.length === 0 && selectedSkills.length === 0) ||
+      (!input.trim() &&
+        attachedPaths.length === 0 &&
+        pendingDraftFiles.length === 0 &&
+        selectedSkills.length === 0) ||
       sending ||
       isCompacting
     ) {
       return;
     }
-    const text = buildUserMessageContent(input, attachedPaths, selectedSkills);
 
-    setInput('');
-    setCursorPos(0);
-    setAttachedPaths([]);
-    setSelectedSkills([]);
-    setMenuDismissedAtKey(null);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
+    const inputSnapshot = input;
+    const attachedSnapshot = [...attachedPaths];
+    const draftFilesSnapshot = [...pendingDraftFiles];
+    const skillsSnapshot = [...selectedSkills];
+
     stickyBottomRef.current = true;
     setSending(true);
     try {
-      await sendMessage(activeSessionId, text);
+      let targetSessionId = activeSessionId;
+      if (!targetSessionId) {
+        const created = await createSession({
+          mode: draftWorkspaceId ? 'task' : 'chat',
+          workspace_id: draftWorkspaceId ?? undefined,
+          incognito: draftIncognito,
+          force: true,
+        });
+        if (!created) {
+          return;
+        }
+        targetSessionId = created.id;
+        if (draftModelOverride) {
+          const slashIdx = draftModelOverride.indexOf('/');
+          if (slashIdx > 0) {
+            await setSessionModel(
+              created.id,
+              draftModelOverride.slice(0, slashIdx),
+              draftModelOverride.slice(slashIdx + 1)
+            );
+          } else {
+            await setSessionModel(created.id, '', draftModelOverride);
+          }
+        }
+        if (draftApprovalPolicy !== 'default') {
+          await setSessionApprovalPolicy(created.id, draftApprovalPolicy);
+        }
+      }
+
+      let finalAttached = attachedSnapshot;
+      if (draftFilesSnapshot.length > 0) {
+        setUploadingAttachments(true);
+        try {
+          const uploaded = await uploadFilesToSession(
+            targetSessionId,
+            draftFilesSnapshot.map((item) => item.file)
+          );
+          if (uploaded.length > 0) {
+            finalAttached = [...finalAttached, ...uploaded];
+          }
+        } finally {
+          setUploadingAttachments(false);
+        }
+      }
+
+      const text = buildUserMessageContent(inputSnapshot, finalAttached, skillsSnapshot);
+      if (!text.trim()) return;
+
+      setInput('');
+      setCursorPos(0);
+      setAttachedPaths([]);
+      setPendingDraftFiles((prev) => {
+        for (const item of prev) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+        return [];
+      });
+      setSelectedSkills([]);
+      setMenuDismissedAtKey(null);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+
+      await sendMessage(targetSessionId, text);
     } finally {
       setSending(false);
     }
@@ -1272,66 +1419,27 @@ export const ChatWorkspace: React.FC = () => {
 
   const handleConfirmUpgrade = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSession || !bindWsId) return;
+    if (!bindWsId) return;
+    if (!activeSession) {
+      setDraftWorkspace(bindWsId);
+      setShowBindModal(false);
+      return;
+    }
     await upgradeSessionToTask(activeSession.id, bindWsId);
     setShowBindModal(false);
   };
 
-  // Empty State (no active conversation — still supports OS drag-and-drop!)
-  if (!activeSession) {
-    return (
-      <main
-        data-file-drop-target="true"
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        className="relative flex flex-1 flex-col items-center justify-center bg-canvas px-6 text-center select-none"
-      >
-        <div
-          data-drag-active={isDragOver ? 'true' : 'false'}
-          className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-600/65 bg-canvas/90 backdrop-blur-sm select-none"
-        >
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-600/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-            <Upload className="h-6 w-6" />
-          </div>
-          <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
-          <p className="text-xs text-ink-muted">{t('chat.dropFilesHint')}</p>
-        </div>
-        <div className="max-w-md space-y-5">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline-strong bg-elevated text-ink">
-            <MessageSquare className="h-6 w-6" />
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-lg font-semibold text-ink">{t('chat.emptyTitle')}</h2>
-            <p className="text-sm text-ink-secondary leading-relaxed">{t('chat.emptySubtitle')}</p>
-          </div>
-          <div className="flex items-center justify-center gap-3 pt-1">
-            <Button onClick={() => void createSession({ mode: 'chat' })}>
-              {t('chat.newPureChat')}
-            </Button>
-            {workspaces.length > 0 && (
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  void createSession({
-                    mode: 'task',
-                    workspace_id: workspaces[0].id,
-                  })
-                }
-              >
-                {t('chat.newTaskInProject')}
-              </Button>
-            )}
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  const isRunning = activeSession.status === 'running';
+  const isDraft = !activeSession;
+  const effectiveIncognito = activeSession ? activeSession.incognito : draftIncognito;
+  const isRunning = activeSession?.status === 'running';
   const isWaitingApproval =
-    activeSession.status === 'waiting_approval' || sessionPendingApprovals.length > 0;
+    activeSession?.status === 'waiting_approval' || sessionPendingApprovals.length > 0;
+  const isEmptyConversation =
+    isDraft ||
+    (timelineItems.length === 0 &&
+      !streamRunId &&
+      sessionPendingApprovals.length === 0 &&
+      (commandNoticesBySession[activeSession.id]?.length ?? 0) === 0);
 
   const defaultMaxCtx = config?.runtime?.default_max_context_tokens || 128000;
   const ctxUsed = activeStats?.context_used_tokens ?? 0;
@@ -1382,7 +1490,7 @@ export const ChatWorkspace: React.FC = () => {
             </>
           )}
 
-          {editingTitle ? (
+          {activeSession && editingTitle ? (
             <input
               type="text"
               value={titleDraft}
@@ -1409,7 +1517,7 @@ export const ChatWorkspace: React.FC = () => {
               className="owl-input h-7 py-0.5 text-sm font-medium w-64"
               autoFocus
             />
-          ) : (
+          ) : activeSession ? (
             <button
               type="button"
               onClick={() => {
@@ -1423,37 +1531,47 @@ export const ChatWorkspace: React.FC = () => {
               </span>
               <Pencil className="h-3 w-3 opacity-0 group-hover:opacity-60 shrink-0" />
             </button>
+          ) : (
+            <span className="font-medium text-ink truncate">
+              {t('sidebar.newConversation')}
+            </span>
           )}
         </div>
 
         {/* Right Header Actions — unified compact pure-icon buttons with tight spacing (2.2) */}
         <div className="flex items-center gap-0.5 shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              setChatSearchOpen((prev) => !prev);
-              window.setTimeout(() => chatSearchInputRef.current?.focus(), 10);
-            }}
-            title={t('chat.findInChatTooltip')}
-            aria-label={t('chat.findInChatTooltip')}
-            className={`h-7 w-7 ${
-              chatSearchOpen ? 'bg-active text-ink' : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Search className="h-4 w-4" />
-          </Button>
+          {activeSession && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                setChatSearchOpen((prev) => !prev);
+                window.setTimeout(() => chatSearchInputRef.current?.focus(), 10);
+              }}
+              title={t('chat.findInChatTooltip')}
+              aria-label={t('chat.findInChatTooltip')}
+              className={`h-7 w-7 ${
+                chatSearchOpen ? 'bg-active text-ink' : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              <Search className="h-4 w-4" />
+            </Button>
+          )}
 
           <Button
             variant="ghost"
             size="icon"
-            onClick={() =>
-              void toggleSessionIncognito(activeSession.id, !activeSession.incognito)
-            }
+            onClick={() => {
+              if (activeSession) {
+                void toggleSessionIncognito(activeSession.id, !activeSession.incognito);
+              } else {
+                setDraftIncognito(!draftIncognito);
+              }
+            }}
             title={t('chat.incognitoTooltip')}
             aria-label={t('chat.incognito')}
             className={`h-7 w-7 ${
-              activeSession.incognito
+              effectiveIncognito
                 ? 'border border-hairline-strong bg-active text-ink'
                 : 'text-ink-muted hover:text-ink'
             }`}
@@ -1472,45 +1590,49 @@ export const ChatWorkspace: React.FC = () => {
             <Terminal className="h-4 w-4" />
           </Button>
 
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => openPromptInspector()}
-            title={t('chat.promptInspector')}
-            aria-label={t('chat.promptInspector')}
-            className="h-7 w-7 text-ink-muted hover:text-ink"
-          >
-            <FileCode2 className="h-4 w-4" />
-          </Button>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
+          {activeSession && (
+            <>
               <Button
                 variant="ghost"
                 size="icon"
-                title={t('chat.exportConversation')}
-                aria-label={t('chat.exportConversation')}
+                onClick={() => openPromptInspector()}
+                title={t('chat.promptInspector')}
+                aria-label={t('chat.promptInspector')}
                 className="h-7 w-7 text-ink-muted hover:text-ink"
               >
-                <Download className="h-4 w-4" />
+                <FileCode2 className="h-4 w-4" />
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => void handleExport('jsonl')}>
-                <span>{t('chat.exportJsonl')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void handleExport('md')}>
-                <span>{t('chat.exportMarkdown')}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
 
-          <SlotHost
-            slotId="conversation.header.actions"
-            sessionId={activeSession.id}
-            workspaceId={activeSession.workspace_id}
-            className="flex items-center gap-0.5"
-          />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={t('chat.exportConversation')}
+                    aria-label={t('chat.exportConversation')}
+                    className="h-7 w-7 text-ink-muted hover:text-ink"
+                  >
+                    <Download className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => void handleExport('jsonl')}>
+                    <span>{t('chat.exportJsonl')}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleExport('md')}>
+                    <span>{t('chat.exportMarkdown')}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <SlotHost
+                slotId="conversation.header.actions"
+                sessionId={activeSession.id}
+                workspaceId={activeSession.workspace_id}
+                className="flex items-center gap-0.5"
+              />
+            </>
+          )}
 
           <Button
             variant="ghost"
@@ -1532,7 +1654,7 @@ export const ChatWorkspace: React.FC = () => {
       </header>
 
       {/* Subtle Incognito Banner */}
-      {activeSession.incognito && (
+      {effectiveIncognito && (
         <div className="flex items-center justify-between border-b border-hairline bg-elevated/60 px-5 py-2 text-xs text-ink-secondary select-none">
           <div className="flex items-center gap-2">
             <EyeOff className="h-3.5 w-3.5 shrink-0 text-ink" />
@@ -1540,7 +1662,13 @@ export const ChatWorkspace: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => void toggleSessionIncognito(activeSession.id, false)}
+            onClick={() => {
+              if (activeSession) {
+                void toggleSessionIncognito(activeSession.id, false);
+              } else {
+                setDraftIncognito(false);
+              }
+            }}
             className="text-ink underline underline-offset-2 hover:opacity-80 shrink-0 ml-3"
           >
             {t('common.close')}
@@ -1548,8 +1676,8 @@ export const ChatWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* Scrollable Reading Column with Quick-Jump Scrollbar Rail & Floating Cmd+F Search */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      {/* Full-Height Scroll Canvas with Floating Composer Overlay */}
+      <div className="relative flex-1 min-h-0 overflow-hidden">
         {/* In-Conversation Search Bar (Cmd/Ctrl + F) */}
         {chatSearchOpen && (
           <div className="absolute right-10 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-hairline-strong bg-elevated/95 px-2.5 py-1.5 shadow-xl backdrop-blur select-none">
@@ -1614,16 +1742,36 @@ export const ChatWorkspace: React.FC = () => {
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto px-5 pr-10 py-4"
+          className="h-full w-full overflow-y-scroll px-8 sm:px-10 pt-5"
         >
-          <div className="mx-auto max-w-[820px] space-y-3.5 owl-chat-column">
-            {timelineItems.length === 0 && !streamRunId && sessionPendingApprovals.length === 0 && (
-              <div className="py-20 text-center space-y-2.5 select-none">
-                <p className="text-base font-medium text-ink">
-                  {activeWorkspace ? activeWorkspace.name : t('chat.modeChat')}
-                </p>
-                <p className="text-sm text-ink-muted max-w-md mx-auto">
-                  {t('chat.emptySubtitle')}
+          <div
+            style={{ paddingBottom: `${composerHeight + 28}px` }}
+            className={`mx-auto w-full max-w-[820px] owl-chat-column ${
+              isEmptyConversation
+                ? 'min-h-full flex flex-col justify-center'
+                : 'space-y-3.5'
+            }`}
+          >
+            {isEmptyConversation && (
+              <div className="flex flex-col items-center justify-center py-10 text-center select-none owl-view-enter">
+                <div className="relative mb-5">
+                  <div className="pointer-events-none absolute -inset-3 rounded-3xl bg-ink/[0.04] blur-xl dark:bg-white/[0.07]" />
+                  <div className="relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-elevated shadow-md ring-1 ring-black/10 dark:ring-white/15">
+                    <img
+                      src="/owl-icon.png"
+                      alt={appInfo?.app_name ?? 'Owl'}
+                      draggable={false}
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                </div>
+                <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink">
+                  {t('chat.welcomeHeading')}
+                </h1>
+                <p className="mt-2.5 max-w-lg text-xs sm:text-sm text-ink-muted leading-relaxed">
+                  {activeWorkspace
+                    ? t('chat.welcomeProjectHint', { name: activeWorkspace.name })
+                    : t('chat.welcomeSubtitle')}
                 </p>
               </div>
             )}
@@ -1695,6 +1843,7 @@ export const ChatWorkspace: React.FC = () => {
                             type="button"
                             disabled={forkingMsgId === item.id}
                             onClick={async () => {
+                              if (!activeSession) return;
                               setForkingMsgId(item.id);
                               try {
                                 await forkSession(activeSession.id, item.event.id);
@@ -1767,7 +1916,7 @@ export const ChatWorkspace: React.FC = () => {
                       result={item.result}
                       timestamp={item.resultEvent?.created_at ?? item.callEvent.created_at}
                       onOpenJobs={(jobId) =>
-                        jobId
+                        jobId && activeSession
                           ? openJobDetails(jobId, activeSession.id)
                           : setRightPanelTab('jobs')
                       }
@@ -1784,7 +1933,7 @@ export const ChatWorkspace: React.FC = () => {
                       completed={item.completed}
                       timestamp={item.spawnEvent.created_at}
                       onOpenJobs={(jobId) =>
-                        jobId
+                        jobId && activeSession
                           ? openJobDetails(jobId, activeSession.id)
                           : setRightPanelTab('jobs')
                       }
@@ -1829,8 +1978,8 @@ export const ChatWorkspace: React.FC = () => {
                                 <div className="flex flex-wrap gap-2">
                                   {imageAtts.map((img) => {
                                     const imgUrl = owlApi.attachmentFileUrl(img.path, {
-                                      sessionId: activeSession.id,
-                                      workspaceId: activeSession.workspace_id,
+                                      sessionId: activeSession?.id,
+                                      workspaceId: activeSession?.workspace_id,
                                     });
                                     const label = basename(img.path) || img.path;
                                     return (
@@ -1890,8 +2039,8 @@ export const ChatWorkspace: React.FC = () => {
                                         onClick={() =>
                                           openFilePreview({
                                             path: att.path,
-                                            sessionId: activeSession.id,
-                                            workspaceId: activeSession.workspace_id,
+                                            sessionId: activeSession?.id,
+                                            workspaceId: activeSession?.workspace_id,
                                           })
                                         }
                                         className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-panel px-2 py-0.5 text-xs text-ink hover:border-hairline-strong hover:bg-hover transition-colors max-w-[240px]"
@@ -2088,7 +2237,7 @@ export const ChatWorkspace: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            p.job_id
+                            p.job_id && activeSession
                               ? openJobDetails(p.job_id, activeSession.id)
                               : setRightPanelTab('jobs')
                           }
@@ -2313,47 +2462,50 @@ export const ChatWorkspace: React.FC = () => {
             })()}
 
             {/* Local Slash Command Outputs (/help, /status, /sessions, etc.) */}
-            {(commandNoticesBySession[activeSession.id] ?? []).map((notice) => (
-              <div
-                key={notice.id}
-                className="rounded-xl border border-hairline bg-panel/75 p-3 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-mono text-ink-secondary">
-                    <Terminal className="h-3.5 w-3.5 text-ink-muted" />
-                    <span className="font-medium text-ink">{notice.command}</span>
-                    <span className="text-ink-muted">· {formatTime(notice.timestamp)}</span>
+            {activeSession &&
+              (commandNoticesBySession[activeSession.id] ?? []).map((notice) => (
+                <div
+                  key={notice.id}
+                  className="rounded-xl border border-hairline bg-panel/75 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 font-mono text-ink-secondary">
+                      <Terminal className="h-3.5 w-3.5 text-ink-muted" />
+                      <span className="font-medium text-ink">{notice.command}</span>
+                      <span className="text-ink-muted">· {formatTime(notice.timestamp)}</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void navigator.clipboard?.writeText(notice.reply)}
+                        title={t('common.copy')}
+                        className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => dismissCommandNotice(activeSession.id, notice.id)}
+                        title={t('common.close')}
+                        className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void navigator.clipboard?.writeText(notice.reply)}
-                      title={t('common.copy')}
-                      className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
-                    >
-                      <Copy className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dismissCommandNotice(activeSession.id, notice.id)}
-                      title={t('common.close')}
-                      className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
+                  <pre className="owl-code-surface rounded-lg border border-zinc-800/90 bg-[#14161a] p-3 font-mono text-xs leading-relaxed text-zinc-200 overflow-x-auto whitespace-pre-wrap select-text cursor-text">
+                    {notice.reply}
+                  </pre>
                 </div>
-                <pre className="owl-code-surface rounded-lg border border-zinc-800/90 bg-[#14161a] p-3 font-mono text-xs leading-relaxed text-zinc-200 overflow-x-auto whitespace-pre-wrap select-text cursor-text">
-                  {notice.reply}
-                </pre>
-              </div>
-            ))}
+              ))}
 
             {/* Isolated Live Streaming Assistant Reply + Live Speed Telemetry */}
-            <LiveStreamingReply
-              sessionId={activeSession.id}
-              onContentUpdate={scheduleStickToBottom}
-            />
+            {activeSession && (
+              <LiveStreamingReply
+                sessionId={activeSession.id}
+                onContentUpdate={scheduleStickToBottom}
+              />
+            )}
 
             {/* Context Compaction Loading Banner (locks new messages until complete) */}
             {isCompacting && (
@@ -2374,24 +2526,22 @@ export const ChatWorkspace: React.FC = () => {
           onScrollToBottom={scrollToBottom}
         />
 
-        {/* Floating Scroll-to-Bottom Button (shadcn AI ConversationScrollButton) */}
-        {showScrollBottom && (
-          <button
-            type="button"
-            onClick={scrollToBottom}
-            title={t('chat.scrollToBottom')}
-            aria-label={t('chat.scrollToBottom')}
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-elevated/95 px-3 py-1.5 text-xs font-medium text-ink shadow-lg backdrop-blur hover:bg-hover transition-colors select-none"
-          >
-            <ArrowDown className="h-3.5 w-3.5" />
-            <span>{t('chat.scrollToBottom')}</span>
-          </button>
-        )}
-      </div>
-
-      {/* Floating Rounded Composer (Antigravity / Codex style) */}
-      <div className="shrink-0 px-5 pb-4 pt-1 select-none">
-        <div className="relative mx-auto max-w-[820px]">
+        {/* Floating Rounded Composer (aligned pixel-for-pixel with message column above; right-[6px] clears scrollbar) */}
+        <div className="pointer-events-none absolute bottom-0 left-0 right-[6px] z-20 px-8 sm:px-10 pb-4 pt-8 bg-gradient-to-t from-canvas via-canvas/90 to-transparent select-none">
+          <div ref={composerShellRef} className="pointer-events-auto relative mx-auto w-full max-w-[820px]">
+            {/* Floating Scroll-to-Bottom Button hovering cleanly above the floating composer */}
+            {showScrollBottom && (
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                title={t('chat.scrollToBottom')}
+                aria-label={t('chat.scrollToBottom')}
+                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-elevated/95 px-3 py-1.5 text-xs font-medium text-ink shadow-lg backdrop-blur hover:bg-hover transition-colors select-none"
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+                <span>{t('chat.scrollToBottom')}</span>
+              </button>
+            )}
           {/* Unified `/` (Skills + Slash Commands) & `@` (Workspace/Local Files) Autocomplete Popover */}
           {activeTrigger && (autocompleteOptions.length > 0 || loadingAtFiles) && (
             <div
@@ -2565,23 +2715,36 @@ export const ChatWorkspace: React.FC = () => {
             </div>
           )}
 
-          {/* Two-Layer Rounded Composer Shell (Fig 4 style) */}
-          <div className="rounded-2xl border border-hairline-strong bg-panel/75 p-1.5 shadow-lg">
+          {/* Two-Layer Rounded Floating Composer Shell */}
+          <div className="rounded-2xl border border-hairline-strong bg-panel/90 p-1.5 shadow-xl backdrop-blur-md">
             {/* Top Context Strip: Bound Project + Selected Skills + Attached Files/Folders */}
             <div className="flex flex-wrap items-center gap-1.5 px-2 pt-0.5 pb-1.5 text-xs">
               {activeWorkspace ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setRightPanelTab('workspace')}
-                    title={activeWorkspace.paths?.map((p) => p.path).join('\n')}
-                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
-                  >
-                    <Folder className="h-3.5 w-3.5 text-ink-muted shrink-0" />
-                    <span className="font-medium truncate max-w-[180px]">
-                      {activeWorkspace.name}
-                    </span>
-                  </button>
+                  <span className="inline-flex items-center rounded-md text-ink-secondary">
+                    <button
+                      type="button"
+                      onClick={() => setRightPanelTab('workspace')}
+                      title={activeWorkspace.paths?.map((p) => p.path).join('\n')}
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 hover:bg-hover hover:text-ink transition-colors"
+                    >
+                      <Folder className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                      <span className="font-medium truncate max-w-[180px]">
+                        {activeWorkspace.name}
+                      </span>
+                    </button>
+                    {isDraft && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftWorkspace(null)}
+                        title={t('common.close')}
+                        aria-label={t('common.close')}
+                        className="rounded p-0.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </span>
                   {activeWorkspace.paths &&
                     activeWorkspace.paths.length > 0 &&
                     (activeWorkspace.paths.length > 1 ||
@@ -2644,8 +2807,8 @@ export const ChatWorkspace: React.FC = () => {
                 const label = basename(item.path) || item.path;
                 if (isImg) {
                   const thumbUrl = owlApi.attachmentFileUrl(item.path, {
-                    sessionId: activeSession.id,
-                    workspaceId: activeSession.workspace_id,
+                    sessionId: activeSession?.id,
+                    workspaceId: effectiveWorkspaceId,
                   });
                   return (
                     <span
@@ -2697,6 +2860,64 @@ export const ChatWorkspace: React.FC = () => {
                       onClick={() =>
                         setAttachedPaths((prev) => prev.filter((p) => p.path !== item.path))
                       }
+                      className="text-ink-muted hover:text-rose-400 transition-colors shrink-0"
+                      aria-label={t('common.delete')}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
+
+              {pendingDraftFiles.map((item) => {
+                const label = item.file.name || 'pasted-file';
+                if (item.isImage && item.previewUrl) {
+                  return (
+                    <span
+                      key={item.id}
+                      title={label}
+                      className="group relative inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated pl-1 pr-1.5 py-0.5 text-xs text-ink max-w-[220px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({
+                            url: item.previewUrl!,
+                            name: label,
+                            path: label,
+                          })
+                        }
+                        className="h-7 w-7 overflow-hidden rounded border border-hairline/70 shrink-0 bg-panel"
+                      >
+                        <img
+                          src={item.previewUrl}
+                          alt={label}
+                          className="h-full w-full object-cover block"
+                        />
+                      </button>
+                      <span className="truncate font-mono text-[11px]">{label}</span>
+                      <button
+                        type="button"
+                        onClick={() => removePendingDraftFile(item.id)}
+                        className="text-ink-muted hover:text-rose-400 transition-colors shrink-0"
+                        aria-label={t('common.delete')}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                }
+                return (
+                  <span
+                    key={item.id}
+                    title={label}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-xs text-ink max-w-[220px]"
+                  >
+                    <FileTypeIcon filename={label} className="h-3 w-3 shrink-0" />
+                    <span className="truncate font-mono">{label}</span>
+                    <button
+                      type="button"
+                      onClick={() => removePendingDraftFile(item.id)}
                       className="text-ink-muted hover:text-rose-400 transition-colors shrink-0"
                       aria-label={t('common.delete')}
                     >
@@ -2787,52 +3008,60 @@ export const ChatWorkspace: React.FC = () => {
 
                   {/* In-session Model Switcher Popover (all configured providers & models) */}
                   <ModelSwitcherPopover
-                    sessionId={activeSession.id}
-                    sessionModelOverride={activeSession.model_override}
+                    sessionId={activeSession?.id}
+                    sessionModelOverride={
+                      activeSession ? activeSession.model_override : draftModelOverride
+                    }
+                    onSelectDraftModel={isDraft ? setDraftModelOverride : undefined}
                   />
 
-                  <SlotHost
-                    slotId="conversation.input.dock"
-                    sessionId={activeSession.id}
-                    workspaceId={activeSession.workspace_id}
-                    className="flex items-center gap-1"
-                  />
+                  {activeSession && (
+                    <SlotHost
+                      slotId="conversation.input.dock"
+                      sessionId={activeSession.id}
+                      workspaceId={activeSession.workspace_id}
+                      className="flex items-center gap-1"
+                    />
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   {/* Inline Context Occupancy + Cache Hit Telemetry Pill */}
-                  <button
-                    type="button"
-                    onClick={() => openPromptInspector()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-mono tabular-nums hover:bg-hover transition-colors ${ctxColor}`}
-                    title={t('telemetry.contextUsage', {
-                      used: ctxUsed.toLocaleString(),
-                      max: ctxMax.toLocaleString(),
-                      pct: ctxPct,
-                    })}
-                  >
-                    <Gauge className="h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      {formatTokenCount(ctxUsed)}/{formatTokenCount(ctxMax)}
-                    </span>
-                    <span className="opacity-80">({ctxPct}%)</span>
-                    {(activeStats?.last_prompt_tokens ?? 0) > 0 &&
-                      (activeStats?.cache_hit_rate ?? 0) > 0 && (
-                        <span className="hidden md:inline-flex items-center gap-0.5 text-emerald-400/90 ml-0.5">
-                          <Layers className="h-3 w-3" />
-                          {formatPercent(activeStats?.cache_hit_rate)}
-                        </span>
-                      )}
-                  </button>
+                  {activeSession && (
+                    <button
+                      type="button"
+                      onClick={() => openPromptInspector()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-mono tabular-nums hover:bg-hover transition-colors ${ctxColor}`}
+                      title={t('telemetry.contextUsage', {
+                        used: ctxUsed.toLocaleString(),
+                        max: ctxMax.toLocaleString(),
+                        pct: ctxPct,
+                      })}
+                    >
+                      <Gauge className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {formatTokenCount(ctxUsed)}/{formatTokenCount(ctxMax)}
+                      </span>
+                      <span className="opacity-80">({ctxPct}%)</span>
+                      {(activeStats?.last_prompt_tokens ?? 0) > 0 &&
+                        (activeStats?.cache_hit_rate ?? 0) > 0 && (
+                          <span className="hidden md:inline-flex items-center gap-0.5 text-emerald-400/90 ml-0.5">
+                            <Layers className="h-3 w-3" />
+                            {formatPercent(activeStats?.cache_hit_rate)}
+                          </span>
+                        )}
+                    </button>
+                  )}
 
                   {/* Per-Session Execution / Approval Policy Switcher (Default / Smart / Allow All) */}
                   <ApprovalModePopover
-                    sessionId={activeSession.id}
-                    policy={activeSession.approval_policy}
+                    sessionId={activeSession?.id}
+                    policy={activeSession ? activeSession.approval_policy : draftApprovalPolicy}
+                    onSelectDraftPolicy={isDraft ? setDraftApprovalPolicy : undefined}
                   />
 
                   {/* Circular Send / Stop / Compacting Loading Button */}
-                  {isRunning && !isCompacting ? (
+                  {activeSession && isRunning && !isCompacting ? (
                     <button
                       type="button"
                       onClick={() => void cancelSession(activeSession.id)}
@@ -2849,6 +3078,7 @@ export const ChatWorkspace: React.FC = () => {
                         isSubmitBusy ||
                         (!input.trim() &&
                           attachedPaths.length === 0 &&
+                          pendingDraftFiles.length === 0 &&
                           selectedSkills.length === 0)
                       }
                       onClick={() => void handleSend()}
@@ -2866,6 +3096,7 @@ export const ChatWorkspace: React.FC = () => {
                 </div>
               </div>
             </div>
+          </div>
           </div>
         </div>
       </div>

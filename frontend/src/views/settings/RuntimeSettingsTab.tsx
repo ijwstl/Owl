@@ -662,12 +662,14 @@ export const RuntimeSettingsTab: React.FC = () => {
             undefined,
             { min: 1, max: 365 }
           )}
-          <div className="space-y-2">
-            <label className="text-xs font-medium text-ink">
-              {t('memory.tabInbox')}
-            </label>
-            <div className="flex items-center justify-between rounded-lg border border-hairline bg-canvas px-3 py-2">
-              <span className="text-xs text-ink-secondary">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-1">
+              <label className="text-xs font-medium text-ink">
+                {t('memory.tabInbox')}
+              </label>
+            </div>
+            <div className="flex h-9 items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas px-3">
+              <span className="text-xs text-ink-secondary truncate">
                 {t('settings.runtime.memoryRequireApproval')}
               </span>
               <Switch
@@ -718,9 +720,11 @@ export const RuntimeSettingsTab: React.FC = () => {
             />
           </div>
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-ink">Debug</label>
-            <div className="flex items-center justify-between rounded-lg border border-hairline bg-canvas px-3 py-2">
-              <span className="text-xs text-ink-secondary">
+            <div className="flex items-center justify-between gap-1">
+              <label className="text-xs font-medium text-ink">Debug</label>
+            </div>
+            <div className="flex h-9 items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas px-3">
+              <span className="text-xs text-ink-secondary truncate">
                 {t('settings.runtime.debugDumpLLM')}
               </span>
               <Switch

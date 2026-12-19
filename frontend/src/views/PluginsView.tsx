@@ -16,6 +16,7 @@ import {
   Layers,
   Palette,
   Puzzle,
+  Radio,
   RefreshCw,
   RotateCw,
   ShieldCheck,
@@ -522,6 +523,12 @@ export const PluginsView: React.FC = () => {
                                   market:{p.registered_market}
                                 </span>
                               )}
+                              {p.registered_channel && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-600 dark:text-sky-300">
+                                  <Radio className="h-2.5 w-2.5" />
+                                  {p.registered_channel}
+                                </span>
+                              )}
                               {p.active_slots.map((sl) => (
                                 <span
                                   key={sl.id}
@@ -556,6 +563,17 @@ export const PluginsView: React.FC = () => {
                               >
                                 <Store className="h-3 w-3" />
                                 <span>{t('plugins.openMarketView')}</span>
+                              </Button>
+                            )}
+                            {p.registered_channel && p.enabled && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => openSettingsTab('channels')}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                <Radio className="h-3 w-3" />
+                                <span>{t('plugins.openChannelSettings')}</span>
                               </Button>
                             )}
                             {sidebarAppSlot && p.enabled && (
