@@ -1,6 +1,9 @@
 package kernel
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,6 +39,67 @@ func registerExtensionRoutes(v1 *gin.RouterGroup, svc *Services) {
 				return
 			}
 			c.JSON(http.StatusCreated, rec)
+		})
+
+		skills.POST("/import-zip", func(c *gin.Context) {
+			const maxImportBodyBytes = 36 * 1024 * 1024
+			rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxImportBodyBytes+1))
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "read body failed: " + err.Error()})
+				return
+			}
+			if len(rawBody) > maxImportBodyBytes {
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "skill archive upload exceeds size limit"})
+				return
+			}
+			var body struct {
+				Scope       string `json:"scope"`
+				WorkspaceID string `json:"workspace_id,omitempty"`
+				Filename    string `json:"filename,omitempty"`
+				DataBase64  string `json:"data_base64"`
+			}
+			if err := json.Unmarshal(rawBody, &body); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON payload: " + err.Error()})
+				return
+			}
+			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(body.DataBase64))
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid data_base64: " + err.Error()})
+				return
+			}
+			res, err := svc.Skills.ImportZip(c.Request.Context(), skill.ImportZipInput{
+				Scope:       body.Scope,
+				WorkspaceID: body.WorkspaceID,
+				Filename:    body.Filename,
+				Data:        decoded,
+			})
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, res)
+		})
+
+		skills.POST("/import-github", func(c *gin.Context) {
+			var body struct {
+				Scope       string `json:"scope"`
+				WorkspaceID string `json:"workspace_id,omitempty"`
+				URL         string `json:"url"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Skills.ImportGitHub(c.Request.Context(), skill.ImportGitHubInput{
+				Scope:       body.Scope,
+				WorkspaceID: body.WorkspaceID,
+				URL:         body.URL,
+			})
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, res)
 		})
 
 		skills.GET("/:key", func(c *gin.Context) {

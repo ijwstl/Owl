@@ -852,6 +852,12 @@ export interface SkillRecord {
   updated_at: number;
 }
 
+export interface SkillImportResult {
+  imported: SkillRecord[];
+  warnings?: string[];
+  source?: string;
+}
+
 export interface SaveSkillInput {
   key?: string;
   scope: ExtensionScope;

@@ -2,20 +2,25 @@ package skill
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-const builtinSeedMarkerFile = ".builtins_seeded_v1"
+const (
+	legacyBuiltinSeedMarkerFile = ".builtins_seeded_v1"
+	builtinSeedStateFile        = ".builtins_seeded.json"
+)
 
-// BuiltinSkillTemplate describes a practical built-in SKILL.md seeded disabled by default.
+// BuiltinSkillTemplate describes a practical built-in SKILL.md seeded into Global Skills.
 type BuiltinSkillTemplate struct {
-	Slug        string
-	DisplayName string
-	Description string
-	Tags        []string
-	Content     string
+	Slug           string
+	DisplayName    string
+	Description    string
+	Tags           []string
+	DefaultEnabled bool
+	Content        string
 }
 
 // BuiltinSkillTemplates returns Owl's curated practical skills (PPT, Word, Excel, PDF)
@@ -164,11 +169,62 @@ tags:
 - 批量处理完成后汇报输出路径、页数与文件大小。
 `,
 	},
+	{
+		Slug:           "make-skill",
+		DisplayName:    "会话沉淀为技能 (Make Skill)",
+		Description:    "将当前对话中验证过的流程、规范、提示词或脚本提炼为标准 SKILL.md，并直接安装启用到 Owl 技能库。",
+		Tags:           []string{"meta", "skill", "workflow", "owl"},
+		DefaultEnabled: true,
+		Content: `---
+name: make-skill
+description: 将当前对话中的工作流、最佳实践、排查步骤或脚手架总结提炼为标准 Owl SKILL.md 技能包，并调用 skill_save 工具直接安装到 Owl 全局或当前项目技能库。
+version: 1.0.0
+tags:
+  - meta
+  - skill
+  - workflow
+  - owl
+---
+
+# 会话沉淀为 Owl 技能指南（Make Skill）
+
+当用户希望把当前会话的经验、SOP、代码规范、调试流程或复用的任务步骤保存为一个可复用 Skill 并安装到 Owl 时，严格遵循以下流程：
+
+## 1. 提炼可复用内核（去噪保真）
+- 回顾当前会话全过程，剔除一次性临时噪音（如偶发拼写错误、临时路径、敏感密钥/Token）。
+- 提炼出可稳定复用的核心要素：
+  1. **适用触发场景（When to use）**：清晰说明什么任务或关键词应触发该 Skill。
+  2. **输入与前置条件**：需要哪些上下文、参数、环境变量或文件。
+  3. **分步执行流程（Workflow）**：按步骤编号给出明确、可执行、无歧义的操作指令与判断分支。
+  4. **约束与避坑清单（Guardrails）**：总结本次对话中踩过的坑、边界条件与禁止事项。
+  5. **验收标准与输出格式**：明确交付物形式及验证方式。
+- 如会话中沉淀出可复用的辅助脚本或参考文档，可整理为 ` + "`scripts/<name>`" + ` 或 ` + "`references/<name>`" + ` 一并随 Skill 打包。
+
+## 2. 生成规范的 SKILL.md
+- 技能标识符 ` + "`key`" + `（目录名）必须为简洁的小写英文 kebab-case（例如 ` + "`release-checklist`" + `、` + "`api-error-triage`" + `、` + "`feishu-bot-debug`" + `）。
+- 文件头部必须包含完整 YAML Frontmatter：
+  - ` + "`name`" + `：与 ` + "`key`" + ` 一致或清晰简称
+  - ` + "`description`" + `：一句话说清技能用途与触发时机（供 Owl 渐进式披露目录检索）
+  - ` + "`version`" + `：默认 ` + "`1.0.0`" + `
+  - ` + "`tags`" + `：2~5 个精炼分类标签
+- 正文保持精炼清晰（建议 40~180 行），指令采用祈使句，避免冗长空话。
+
+## 3. 确定作用域并直接安装到 Owl
+- **作用域判断**：
+  - 若该技能通用跨项目，默认使用 ` + "`scope: \"global\"`" + `（全局技能）。
+  - 若强绑定当前项目仓库的专属目录/构建/架构，且当前处于任务模式（已绑定工作区），优先使用 ` + "`scope: \"workspace\"`" + `；若用户明确指定了全局或项目范围，则严格遵循用户指定。
+- **直接安装**：调用内置工具 **` + "`skill_save`" + `** 将生成的 ` + "`SKILL.md`" + `（及可选 ` + "`scripts`" + ` / ` + "`references`" + `）写入 Owl 并默认启用（` + "`enabled: true`" + `）。
+- **安装后汇报**：安装完成后向用户清晰展示：
+  - 技能名称、` + "`key`" + `、安装作用域与磁盘路径；
+  - 核心内容摘要；
+  - 提示用户后续在任意对话中输入 ` + "`/<key>`" + ` 即可显式调用，或前往「技能与工具」页面随时微调与开关。
+`,
+	},
 }
 
-// EnsureBuiltinSkills seeds Owl's practical built-in global skills (PPT, Word, Excel, PDF)
-// exactly once per data directory, with every built-in skill explicitly DISABLED (enabled = false)
-// by default so users opt-in via the Skills toggle switch whenever they need them.
+// EnsureBuiltinSkills seeds Owl's curated built-in global skills once per slug per data directory,
+// respecting each template's DefaultEnabled setting (e.g. office skills default OFF, make-skill defaults ON)
+// while never overwriting or resurrecting skills the user has toggled or deleted.
 func (m *Manager) EnsureBuiltinSkills(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -178,15 +234,17 @@ func (m *Manager) EnsureBuiltinSkills(ctx context.Context) error {
 	}
 
 	globalDir := m.GlobalSkillsDir()
-	markerPath := filepath.Join(globalDir, builtinSeedMarkerFile)
-	if _, err := os.Stat(markerPath); err == nil {
-		return nil
-	}
 	if err := os.MkdirAll(globalDir, 0o700); err != nil {
 		return err
 	}
 
+	seeded := loadSeededBuiltinSlugs(globalDir)
+	dirty := false
+
 	for _, tmpl := range builtinSkillCatalog {
+		if seeded[tmpl.Slug] {
+			continue
+		}
 		skillDir := filepath.Join(globalDir, tmpl.Slug)
 		skillFile := filepath.Join(skillDir, "SKILL.md")
 		if _, err := os.Stat(skillFile); os.IsNotExist(err) {
@@ -203,13 +261,53 @@ func (m *Manager) EnsureBuiltinSkills(ctx context.Context) error {
 			}); err != nil {
 				return err
 			}
+			if err := m.SetEnabled(ctx, tmpl.Slug, ScopeGlobal, "", tmpl.DefaultEnabled); err != nil {
+				return err
+			}
 		}
-		// Guarantee built-in skills start OFF by default.
-		if err := m.SetEnabled(ctx, tmpl.Slug, ScopeGlobal, "", false); err != nil {
-			return err
-		}
+		seeded[tmpl.Slug] = true
+		dirty = true
 	}
 
-	_ = os.WriteFile(markerPath, []byte("seeded\n"), 0o600)
+	if dirty {
+		saveSeededBuiltinSlugs(globalDir, seeded)
+	}
 	return nil
+}
+
+func loadSeededBuiltinSlugs(globalDir string) map[string]bool {
+	out := make(map[string]bool)
+	statePath := filepath.Join(globalDir, builtinSeedStateFile)
+	if raw, err := os.ReadFile(statePath); err == nil {
+		var list []string
+		if json.Unmarshal(raw, &list) == nil {
+			for _, slug := range list {
+				if s := strings.TrimSpace(slug); s != "" {
+					out[s] = true
+				}
+			}
+			return out
+		}
+	}
+	// Migrate smoothly from legacy v1 marker without resurrecting deleted v1 office skills.
+	if _, err := os.Stat(filepath.Join(globalDir, legacyBuiltinSeedMarkerFile)); err == nil {
+		for _, legacySlug := range []string{"ppt-creator", "word-editor", "excel-analyst", "pdf-toolkit"} {
+			out[legacySlug] = true
+		}
+	}
+	return out
+}
+
+func saveSeededBuiltinSlugs(globalDir string, seeded map[string]bool) {
+	list := make([]string, 0, len(seeded))
+	for slug, ok := range seeded {
+		if ok {
+			list = append(list, slug)
+		}
+	}
+	raw, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(globalDir, builtinSeedStateFile), raw, 0o600)
 }

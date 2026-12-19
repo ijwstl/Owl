@@ -51,6 +51,7 @@ import type {
   SessionMode,
   SessionSearchHit,
   SessionStats,
+  SkillImportResult,
   SkillRecord,
   TerminalCompletionResult,
   TerminalSessionMeta,
@@ -1174,6 +1175,29 @@ export const owlApi = {
     });
   },
 
+  importSkillZip(input: {
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+    filename: string;
+    data_base64: string;
+  }): Promise<SkillImportResult> {
+    return requestJson<SkillImportResult>('/api/v1/skills/import-zip', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  importSkillGitHub(input: {
+    scope: 'global' | 'workspace';
+    workspace_id?: string;
+    url: string;
+  }): Promise<SkillImportResult> {
+    return requestJson<SkillImportResult>('/api/v1/skills/import-github', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   setSkillEnabled(
     key: string,
     input: { scope: 'global' | 'workspace'; workspace_id?: string; enabled: boolean }
@@ -1773,4 +1797,127 @@ export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void 
     }
     callbacks.onStatusChange?.(false);
   };
+}
+
+// ---- Ephemeral Quick Ask ("随时问") Streaming Client ----
+
+export interface QuickAskMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface QuickAskStreamRequest {
+  session_id?: string;
+  selected_text?: string;
+  model_override?: string;
+  messages: QuickAskMessage[];
+}
+
+export interface QuickAskStreamCallbacks {
+  onChunk: (chunk: { content_delta?: string; reasoning_delta?: string }) => void;
+  onDone?: () => void;
+  onError?: (message: string) => void;
+  signal?: AbortSignal;
+}
+
+export async function streamQuickAsk(
+  req: QuickAskStreamRequest,
+  callbacks: QuickAskStreamCallbacks
+): Promise<void> {
+  const resp = await fetch(apiUrl('/api/v1/quick-ask/stream'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(req),
+    signal: callbacks.signal,
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    let message = `${resp.status} ${resp.statusText}`;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) message = parsed.error;
+      } catch {
+        message = text.trim();
+      }
+    }
+    throw new Error(message);
+  }
+
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    callbacks.onDone?.();
+    return;
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finished = false;
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('data:')) return;
+    const jsonPart = line.slice(5).trim();
+    if (!jsonPart) return;
+    try {
+      const frame = JSON.parse(jsonPart) as {
+        content_delta?: string;
+        reasoning_delta?: string;
+        done?: boolean;
+        error?: string;
+      };
+      if (frame.error) {
+        finished = true;
+        callbacks.onError?.(frame.error);
+        return;
+      }
+      if (frame.content_delta || frame.reasoning_delta) {
+        callbacks.onChunk({
+          content_delta: frame.content_delta,
+          reasoning_delta: frame.reasoning_delta,
+        });
+      }
+      if (frame.done) {
+        finished = true;
+        callbacks.onDone?.();
+      }
+    } catch {
+      // Ignore malformed/keepalive lines
+    }
+  };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        processLine(line);
+        if (finished) break;
+      }
+      if (finished) break;
+    }
+    buffer += decoder.decode();
+    if (!finished && buffer.trim()) {
+      for (const line of buffer.split(/\r?\n/)) {
+        processLine(line);
+        if (finished) break;
+      }
+    }
+    if (!finished && !callbacks.signal?.aborted) {
+      callbacks.onDone?.();
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
 }

@@ -1299,9 +1299,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         const { force: _force, ...payload } = input;
         const sess = await owlApi.createSession(payload);
         set((s) => ({
-          sessions: [sess, ...s.sessions],
+          sessions: [sess, ...s.sessions.filter((item) => item.id !== sess.id)],
           activeSessionId: sess.id,
-          eventsBySession: { ...s.eventsBySession, [sess.id]: [] },
+          eventsBySession: {
+            ...s.eventsBySession,
+            [sess.id]: s.eventsBySession[sess.id] ?? [],
+          },
           activeAppView: 'workbench',
           activePluginAppId: null,
         }));

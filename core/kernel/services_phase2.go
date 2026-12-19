@@ -133,6 +133,25 @@ func (s *SkillService) Delete(ctx context.Context, key, scope, workspaceID strin
 	return s.k.Skills.DeleteSkill(defaultCtx(ctx), key, scope, workspaceID)
 }
 
+func (s *SkillService) ImportZip(ctx context.Context, in skill.ImportZipInput) (*skill.ImportSkillResult, error) {
+	if s.k.Skills == nil {
+		return nil, errors.New("skills manager is not initialized")
+	}
+	return s.k.Skills.ImportFromZip(defaultCtx(ctx), in)
+}
+
+func (s *SkillService) ImportGitHub(ctx context.Context, in skill.ImportGitHubInput) (*skill.ImportSkillResult, error) {
+	if s.k.Skills == nil {
+		return nil, errors.New("skills manager is not initialized")
+	}
+	if strings.TrimSpace(in.ProxyURL) == "" && s.k.Config != nil {
+		if eff := s.k.Config.Current(); eff != nil {
+			in.ProxyURL = strings.TrimSpace(eff.Models.ProxyURL)
+		}
+	}
+	return s.k.Skills.ImportFromGitHub(defaultCtx(ctx), in)
+}
+
 // ---------------------------------------------------------------------------
 // 11. MCPService (Scoped Global + Workspace MCP Client + Env Probe)
 // ---------------------------------------------------------------------------

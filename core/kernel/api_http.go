@@ -64,7 +64,7 @@ func NewHTTPMiddleware(k *Kernel) func(http.Handler) http.Handler {
 }
 
 // buildAPIEngine constructs the modular Gin router grouped by domain under /api/v1.
-func buildAPIEngine(_ *Kernel, svc *Services) *gin.Engine {
+func buildAPIEngine(k *Kernel, svc *Services) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
 	engine.Use(gin.Recovery())
@@ -76,6 +76,7 @@ func buildAPIEngine(_ *Kernel, svc *Services) *gin.Engine {
 	registerAppRoutes(v1, svc)
 	registerWorkspaceRoutes(v1, svc)
 	registerSessionRoutes(v1, svc)
+	registerQuickAskRoutes(v1, k)
 	registerApprovalAndJobRoutes(v1, svc)
 	registerMemoryAndRetrievalRoutes(v1, svc)
 	registerModelRoutes(v1, svc)

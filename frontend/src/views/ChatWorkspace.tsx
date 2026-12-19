@@ -34,6 +34,7 @@ import {
   Upload,
   Minimize2,
   Loader2,
+  MessageCircleQuestion,
 } from 'lucide-react';
 import { owlApi, saveTextFile } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -44,6 +45,7 @@ import { ApprovalCard } from '../components/ApprovalCard';
 import { ModelSwitcherPopover } from '../components/ModelSwitcherPopover';
 import { ApprovalModePopover } from '../components/ApprovalModePopover';
 import { ChatNavRail, type ChatNavMarker } from '../components/ChatNavRail';
+import { QuickAskPanel } from '../components/QuickAskPanel';
 import { AIReasoning } from '../components/ai/reasoning';
 import { AITool } from '../components/ai/tool';
 import { AISubagentTrace } from '../components/ai/subagent-trace';
@@ -70,6 +72,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '../components/ui/context-menu';
 import type {
   ApprovalEventPayload,
   ApprovalRecord,
@@ -408,6 +417,13 @@ export const ChatWorkspace: React.FC = () => {
   const [chatSearchMatchIdx, setChatSearchMatchIdx] = useState(0);
   const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Ephemeral Quick Ask ("随时问") floating side dialog state — strictly in-memory, destroyed on close or session switch
+  const [quickAskOpen, setQuickAskOpen] = useState(false);
+  const [quickAskQuote, setQuickAskQuote] = useState('');
+  const [quickAskFocusNonce, setQuickAskFocusNonce] = useState(0);
+  const [contextSelectedText, setContextSelectedText] = useState('');
+
+  const conversationViewportRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerShellRef = useRef<HTMLDivElement | null>(null);
   const autocompleteMenuRef = useRef<HTMLDivElement | null>(null);
@@ -441,6 +457,25 @@ export const ChatWorkspace: React.FC = () => {
         : null,
     [workspaces, effectiveWorkspaceId]
   );
+
+  // Close & destroy ephemeral Quick Ask whenever switching main sessions
+  const prevQuickAskSessionRef = useRef<string | null>(activeSessionId);
+  useEffect(() => {
+    if (prevQuickAskSessionRef.current !== activeSessionId) {
+      prevQuickAskSessionRef.current = activeSessionId;
+      setQuickAskOpen(false);
+      setQuickAskQuote('');
+    }
+  }, [activeSessionId]);
+
+  const openQuickAsk = useCallback((selectedExcerpt: string) => {
+    const trimmed = selectedExcerpt.trim();
+    if (trimmed) {
+      setQuickAskQuote(trimmed);
+    }
+    setQuickAskOpen(true);
+    setQuickAskFocusNonce((n) => n + 1);
+  }, []);
 
   // Track live floating composer height so scrolled messages always clear the bottom floating bar
   useLayoutEffect(() => {
@@ -1677,7 +1712,10 @@ export const ChatWorkspace: React.FC = () => {
       )}
 
       {/* Full-Height Scroll Canvas with Floating Composer Overlay */}
-      <div className="relative flex-1 min-h-0 overflow-hidden">
+      <div
+        ref={conversationViewportRef}
+        className="relative flex-1 min-h-0 overflow-hidden"
+      >
         {/* In-Conversation Search Bar (Cmd/Ctrl + F) */}
         {chatSearchOpen && (
           <div className="absolute right-10 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-hairline-strong bg-elevated/95 px-2.5 py-1.5 shadow-xl backdrop-blur select-none">
@@ -1739,11 +1777,17 @@ export const ChatWorkspace: React.FC = () => {
           </div>
         )}
 
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="h-full w-full overflow-y-scroll px-8 sm:px-10 pt-5"
-        >
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              ref={scrollRef}
+              onScroll={handleScroll}
+              onContextMenu={() => {
+                const selected = window.getSelection()?.toString().trim() ?? '';
+                setContextSelectedText(selected);
+              }}
+              className="h-full w-full overflow-y-scroll px-8 sm:px-10 pt-5"
+            >
           <div
             style={{ paddingBottom: `${composerHeight + 28}px` }}
             className={`mx-auto w-full max-w-[820px] owl-chat-column ${
@@ -2515,7 +2559,51 @@ export const ChatWorkspace: React.FC = () => {
               </div>
             )}
           </div>
-        </div>
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent className="min-w-[12.5rem]">
+            <ContextMenuItem
+              onSelect={() => {
+                openQuickAsk(contextSelectedText);
+              }}
+            >
+              <MessageCircleQuestion className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0" />
+              <span>
+                {contextSelectedText
+                  ? t('chat.quickAskContextMenuSelected')
+                  : t('chat.quickAskContextMenu')}
+              </span>
+            </ContextMenuItem>
+            {contextSelectedText && (
+              <>
+                <ContextMenuSeparator />
+                <ContextMenuItem
+                  onSelect={() => {
+                    void navigator.clipboard.writeText(contextSelectedText).catch(() => {});
+                  }}
+                >
+                  <Copy className="h-4 w-4 text-ink-muted shrink-0" />
+                  <span>{t('common.copy')}</span>
+                </ContextMenuItem>
+              </>
+            )}
+          </ContextMenuContent>
+        </ContextMenu>
+
+        {/* Ephemeral Quick Ask ("随时问") Floating Side Dialog */}
+        <QuickAskPanel
+          open={quickAskOpen}
+          sessionId={activeSession?.id}
+          modelOverride={activeSession ? activeSession.model_override : draftModelOverride}
+          quotedText={quickAskQuote}
+          focusNonce={quickAskFocusNonce}
+          containerRef={conversationViewportRef}
+          onClearQuote={() => setQuickAskQuote('')}
+          onClose={() => {
+            setQuickAskOpen(false);
+            setQuickAskQuote('');
+          }}
+        />
 
         {/* Centered User-Input Quick-Jump Navigation Rail */}
         <ChatNavRail

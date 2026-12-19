@@ -9,10 +9,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileArchive,
   FileCode2,
   FileJson,
   FolderOpen,
   Globe,
+  Link2,
   Loader2,
   Pencil,
   Plug,
@@ -229,14 +231,18 @@ export const SkillsAndToolsView: React.FC = () => {
   const [skillEditorContent, setSkillEditorContent] = useState('');
   const [skillDirty, setSkillDirty] = useState(false);
   const [savingSkill, setSavingSkill] = useState(false);
-  const [showNewSkillDialog, setShowNewSkillDialog] = useState(false);
-  const [newSkillScope, setNewSkillScope] = useState<ExtensionScope>('global');
-  const [newSkillWsId, setNewSkillWsId] = useState('');
-  const [newSkillSlug, setNewSkillSlug] = useState('');
-  const [newSkillName, setNewSkillName] = useState('');
-  const [newSkillDesc, setNewSkillDesc] = useState('');
-  const [newSkillTags, setNewSkillTags] = useState('');
-  const [newSkillBody, setNewSkillBody] = useState('');
+  const [showImportSkillDialog, setShowImportSkillDialog] = useState(false);
+  const [importSkillMode, setImportSkillMode] = useState<'zip' | 'github'>('zip');
+  const [importSkillScope, setImportSkillScope] = useState<ExtensionScope>('global');
+  const [importSkillWsId, setImportSkillWsId] = useState('');
+  const [importSkillFile, setImportSkillFile] = useState<{
+    name: string;
+    size: number;
+    data_base64: string;
+  } | null>(null);
+  const [importSkillGithubUrl, setImportSkillGithubUrl] = useState('');
+  const [importingSkill, setImportingSkill] = useState(false);
+  const skillZipInputRef = useRef<HTMLInputElement | null>(null);
 
   // ---- MCP state (All scopes grouped into collapsible Global + Project cards) ----
   const [allMcpServers, setAllMcpServers] = useState<MCPServerView[]>([]);
@@ -564,15 +570,81 @@ export const SkillsAndToolsView: React.FC = () => {
   };
 
   // ---- Skill handlers ----
-  const openNewSkillDialogFor = (targetScope: ExtensionScope, targetWsId?: string) => {
-    setNewSkillScope(targetScope);
-    setNewSkillWsId(targetScope === 'workspace' ? targetWsId || workspaces[0]?.id || '' : '');
-    setNewSkillSlug('');
-    setNewSkillName('');
-    setNewSkillDesc('');
-    setNewSkillTags('');
-    setNewSkillBody('');
-    setShowNewSkillDialog(true);
+  const openImportSkillDialogFor = (targetScope: ExtensionScope, targetWsId?: string) => {
+    setImportSkillScope(targetScope);
+    setImportSkillWsId(targetScope === 'workspace' ? targetWsId || workspaces[0]?.id || '' : '');
+    setImportSkillMode('zip');
+    setImportSkillFile(null);
+    setImportSkillGithubUrl('');
+    setShowImportSkillDialog(true);
+  };
+
+  const handlePickSkillArchive = async (file: File | null | undefined) => {
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      pushToast({
+        level: 'error',
+        title: t('skillsTools.importSkillFailed'),
+        description: t('skillsTools.importSkillTooLarge'),
+      });
+      return;
+    }
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    setImportSkillFile({
+      name: file.name,
+      size: file.size,
+      data_base64: btoa(binary),
+    });
+  };
+
+  const handleImportSkillSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (importSkillScope === 'workspace' && !importSkillWsId) return;
+    setImportingSkill(true);
+    try {
+      const res =
+        importSkillMode === 'zip'
+          ? await owlApi.importSkillZip({
+              scope: importSkillScope,
+              workspace_id: importSkillScope === 'workspace' ? importSkillWsId : undefined,
+              filename: importSkillFile?.name ?? 'skill.zip',
+              data_base64: importSkillFile?.data_base64 ?? '',
+            })
+          : await owlApi.importSkillGitHub({
+              scope: importSkillScope,
+              workspace_id: importSkillScope === 'workspace' ? importSkillWsId : undefined,
+              url: importSkillGithubUrl.trim(),
+            });
+
+      setShowImportSkillDialog(false);
+      setSkillGroupExpanded((prev) => ({
+        ...prev,
+        [importSkillScope === 'global' ? 'global' : importSkillWsId]: true,
+      }));
+      await loadAllSkills();
+      if (res.imported.length > 0) {
+        await handleSelectSkill(res.imported[0]);
+      }
+      pushToast({
+        level: 'success',
+        title: t('skillsTools.importSkillSuccess', { count: res.imported.length }),
+        description: res.imported.map((s) => s.key).join(', '),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('skillsTools.importSkillFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setImportingSkill(false);
+    }
   };
 
   const handleSelectSkill = async (rec: SkillRecord) => {
@@ -607,44 +679,6 @@ export const SkillsAndToolsView: React.FC = () => {
       setSkillEditorContent(updated.content ?? skillEditorContent);
       setSkillDirty(false);
       await loadAllSkills();
-      pushToast({ level: 'success', title: t('skillsTools.skillSaved') });
-    } catch (err) {
-      pushToast({
-        level: 'error',
-        title: t('toasts.configFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setSavingSkill(false);
-    }
-  };
-
-  const handleCreateSkill = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newSkillName.trim() && !newSkillSlug.trim()) return;
-    if (newSkillScope === 'workspace' && !newSkillWsId) return;
-    setSavingSkill(true);
-    try {
-      const tags = newSkillTags
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const created = await owlApi.saveSkill({
-        key: newSkillSlug.trim() || undefined,
-        scope: newSkillScope,
-        workspace_id: newSkillScope === 'workspace' ? newSkillWsId : undefined,
-        name: newSkillName.trim() || newSkillSlug.trim(),
-        description: newSkillDesc.trim(),
-        tags,
-        body: newSkillBody.trim() || `# ${newSkillName.trim()}\n\n`,
-      });
-      setShowNewSkillDialog(false);
-      setSkillGroupExpanded((prev) => ({
-        ...prev,
-        [newSkillScope === 'global' ? 'global' : newSkillWsId]: true,
-      }));
-      await loadAllSkills();
-      await handleSelectSkill(created);
       pushToast({ level: 'success', title: t('skillsTools.skillSaved') });
     } catch (err) {
       pushToast({
@@ -1492,9 +1526,9 @@ export const SkillsAndToolsView: React.FC = () => {
                 <span className="text-xs font-medium text-ink-secondary">
                   {t('skillsTools.allSkillsCount', { count: totalSkillsCount })}
                 </span>
-                <Button size="sm" onClick={() => openNewSkillDialogFor('global')}>
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t('skillsTools.newSkill')}</span>
+                <Button size="sm" onClick={() => openImportSkillDialogFor('global')}>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{t('skillsTools.importSkill')}</span>
                 </Button>
               </div>
 
@@ -1531,11 +1565,11 @@ export const SkillsAndToolsView: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => openNewSkillDialogFor('global')}
-                          title={t('skillsTools.newSkill')}
+                          onClick={() => openImportSkillDialogFor('global')}
+                          title={t('skillsTools.importSkill')}
                           className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
                         >
-                          <Plus className="h-3.5 w-3.5" />
+                          <Upload className="h-3.5 w-3.5" />
                         </button>
                       </div>
                       {skillGroupExpanded.global && (
@@ -1597,11 +1631,11 @@ export const SkillsAndToolsView: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => openNewSkillDialogFor('workspace', ws.id)}
-                              title={t('skillsTools.newSkill')}
+                              onClick={() => openImportSkillDialogFor('workspace', ws.id)}
+                              title={t('skillsTools.importSkill')}
                               className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
                             >
-                              <Plus className="h-3.5 w-3.5" />
+                              <Upload className="h-3.5 w-3.5" />
                             </button>
                           </div>
                           {isExpanded && (
@@ -2404,127 +2438,177 @@ export const SkillsAndToolsView: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Dialog: Create Pure SKILL.md (with explicit Global / Project selector) */}
-      <Dialog open={showNewSkillDialog} onOpenChange={setShowNewSkillDialog}>
+      {/* Dialog: Import Skill via ZIP / Markdown File or GitHub URL */}
+      <Dialog open={showImportSkillDialog} onOpenChange={setShowImportSkillDialog}>
         <DialogContent className="max-w-xl">
-          <form onSubmit={handleCreateSkill} className="space-y-4">
+          <form onSubmit={handleImportSkillSubmit} className="space-y-4">
             <DialogHeader>
-              <DialogTitle>{t('skillsTools.newSkill')}</DialogTitle>
-              <DialogDescription>{t('skillsTools.skillContentHint')}</DialogDescription>
+              <DialogTitle>{t('skillsTools.importSkill')}</DialogTitle>
+              <DialogDescription>{t('skillsTools.importSkillDesc')}</DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+            {/* Mode Switcher: ZIP Upload vs GitHub URL */}
+            <div className="flex rounded-lg border border-hairline bg-panel p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => setImportSkillMode('zip')}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  importSkillMode === 'zip'
+                    ? 'bg-active text-ink shadow-xs'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                <FileArchive className="h-3.5 w-3.5" />
+                <span>{t('skillsTools.importSkillTabZip')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportSkillMode('github')}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  importSkillMode === 'github'
+                    ? 'bg-active text-ink shadow-xs'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                <span>{t('skillsTools.importSkillTabGitHub')}</span>
+              </button>
+            </div>
+
+            {/* Target Scope Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+              <div className="space-y-1.5">
+                <label className="block text-xs text-ink-secondary">
+                  {t('skillsTools.targetScope')}
+                </label>
+                <SimpleSelect
+                  value={importSkillScope}
+                  onValueChange={(v) => {
+                    const nextScope = v as ExtensionScope;
+                    setImportSkillScope(nextScope);
+                    if (nextScope === 'workspace' && !importSkillWsId && workspaces[0]) {
+                      setImportSkillWsId(workspaces[0].id);
+                    }
+                  }}
+                  options={[
+                    { value: 'global', label: t('skillsTools.scopeGlobal') },
+                    ...(workspaces.length > 0
+                      ? [{ value: 'workspace', label: t('skillsTools.scopeWorkspace') }]
+                      : []),
+                  ]}
+                />
+              </div>
+              {importSkillScope === 'workspace' && (
+                <div className="space-y-1.5">
                   <label className="block text-xs text-ink-secondary">
-                    {t('skillsTools.targetScope')}
+                    {t('skillsTools.selectWorkspace')}
                   </label>
                   <SimpleSelect
-                    value={newSkillScope}
-                    onValueChange={(v) => {
-                      const nextScope = v as ExtensionScope;
-                      setNewSkillScope(nextScope);
-                      if (nextScope === 'workspace' && !newSkillWsId && workspaces[0]) {
-                        setNewSkillWsId(workspaces[0].id);
-                      }
-                    }}
-                    options={[
-                      { value: 'global', label: t('skillsTools.scopeGlobal') },
-                      ...(workspaces.length > 0
-                        ? [{ value: 'workspace', label: t('skillsTools.scopeWorkspace') }]
-                        : []),
-                    ]}
+                    value={importSkillWsId}
+                    onValueChange={setImportSkillWsId}
+                    options={workspaces.map((w) => ({ value: w.id, label: w.name }))}
                   />
                 </div>
-                {newSkillScope === 'workspace' && (
-                  <div className="space-y-1">
-                    <label className="block text-xs text-ink-secondary">
-                      {t('skillsTools.selectWorkspace')}
-                    </label>
-                    <SimpleSelect
-                      value={newSkillWsId}
-                      onValueChange={setNewSkillWsId}
-                      options={workspaces.map((w) => ({ value: w.id, label: w.name }))}
-                    />
-                  </div>
-                )}
-              </div>
+              )}
+            </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-xs text-ink-secondary">
-                    {t('skillsTools.skillName')}
-                  </label>
-                  <Input
-                    required
-                    value={newSkillName}
-                    onChange={(e) => setNewSkillName(e.target.value)}
-                    placeholder={t('skillsTools.skillNamePlaceholder')}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-xs text-ink-secondary">
-                    {t('skillsTools.skillSlug')}
-                  </label>
-                  <Input
-                    value={newSkillSlug}
-                    onChange={(e) => setNewSkillSlug(e.target.value)}
-                    placeholder={t('skillsTools.skillSlugPlaceholder')}
-                    className="font-mono"
-                  />
+            {importSkillMode === 'zip' ? (
+              <div className="space-y-2.5">
+                <input
+                  ref={skillZipInputRef}
+                  type="file"
+                  accept=".zip,.md,application/zip,text/markdown"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    void handlePickSkillArchive(f);
+                    e.target.value = '';
+                  }}
+                />
+                <div
+                  onClick={() => skillZipInputRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const f = e.dataTransfer.files?.[0];
+                    void handlePickSkillArchive(f);
+                  }}
+                  className="cursor-pointer rounded-xl border border-dashed border-hairline-strong bg-panel/60 hover:bg-hover/60 px-5 py-7 text-center transition-colors"
+                >
+                  <FileArchive className="h-7 w-7 mx-auto text-ink-muted mb-2" />
+                  {importSkillFile ? (
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-ink truncate">
+                        {importSkillFile.name}
+                      </p>
+                      <p className="text-xs text-ink-muted">
+                        {(importSkillFile.size / 1024).toFixed(1)} KB ·{' '}
+                        {t('skillsTools.importSkillClickReplace')}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-ink">
+                        {t('skillsTools.importSkillDropTitle')}
+                      </p>
+                      <p className="text-xs text-ink-muted">
+                        {t('skillsTools.importSkillDropHint')}
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
-
-              <div className="space-y-1">
+            ) : (
+              <div className="space-y-2">
                 <label className="block text-xs text-ink-secondary">
-                  {t('skillsTools.skillDesc')}
+                  {t('skillsTools.importSkillGithubLabel')}
                 </label>
                 <Input
                   required
-                  value={newSkillDesc}
-                  onChange={(e) => setNewSkillDesc(e.target.value)}
-                  placeholder={t('skillsTools.skillDescPlaceholder')}
+                  value={importSkillGithubUrl}
+                  onChange={(e) => setImportSkillGithubUrl(e.target.value)}
+                  placeholder="https://github.com/owner/repo/tree/main/skills/my-skill"
+                  className="font-mono text-xs"
                 />
+                <p className="text-[11px] text-ink-muted leading-relaxed">
+                  {t('skillsTools.importSkillGithubHint')}
+                </p>
               </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs text-ink-secondary">
-                  {t('skillsTools.skillTags')}
-                </label>
-                <Input
-                  value={newSkillTags}
-                  onChange={(e) => setNewSkillTags(e.target.value)}
-                  placeholder="sop, review, go"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs text-ink-secondary">
-                  {t('skillsTools.skillContent')}
-                </label>
-                <textarea
-                  rows={7}
-                  value={newSkillBody}
-                  onChange={(e) => setNewSkillBody(e.target.value)}
-                  placeholder="## 执行步骤\n1. …"
-                  className="owl-input font-mono text-xs leading-relaxed"
-                />
-              </div>
-            </div>
+            )}
 
             <DialogFooter>
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => setShowNewSkillDialog(false)}
+                onClick={() => setShowImportSkillDialog(false)}
               >
                 {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
-                disabled={savingSkill || (newSkillScope === 'workspace' && !newSkillWsId)}
+                disabled={
+                  importingSkill ||
+                  (importSkillScope === 'workspace' && !importSkillWsId) ||
+                  (importSkillMode === 'zip'
+                    ? !importSkillFile
+                    : !importSkillGithubUrl.trim())
+                }
               >
-                {savingSkill ? t('common.saving') : t('common.create')}
+                {importingSkill ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{t('skillsTools.importingSkill')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{t('skillsTools.importSkillConfirm')}</span>
+                  </>
+                )}
               </Button>
             </DialogFooter>
           </form>

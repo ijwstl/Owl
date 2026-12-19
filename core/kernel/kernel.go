@@ -95,8 +95,9 @@ type Kernel struct {
 	bgWG           sync.WaitGroup
 	unsubConfigLog func()
 
-	credResolver sdk.CredentialResolver
-	providerMu   sync.RWMutex
+	credResolver  sdk.CredentialResolver
+	modelResolver session.ModelResolver
+	providerMu    sync.RWMutex
 	providers    map[string]sdk.ModelProvider
 	modelCfgMu   sync.Mutex
 	embedMu      sync.Mutex
@@ -446,6 +447,11 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	// 8. ApprovalManager, EventBus, SessionStore, Embedded Terminals.
 	approvalMgr := approval.NewManager(db, cfgMgr, auditSink, nil)
 	bus := session.NewEventBus()
+	toolReg.Register(skill.NewSaveTool(skillMgr, func() {
+		bus.Publish(session.BusEvent{
+			Type: session.BusEventMarketUpdated,
+		})
+	}))
 	marketReg.SetChangeHandler(func() {
 		bus.Publish(session.BusEvent{
 			Type: session.BusEventMarketUpdated,
@@ -515,6 +521,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	if modelResolver == nil {
 		modelResolver = k.defaultModelResolver
 	}
+	k.modelResolver = modelResolver
 
 	scheduler := session.NewScheduler(session.SchedulerDeps{
 		DB:             db,
