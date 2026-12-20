@@ -60,6 +60,7 @@ func runDesktop(
 			application.NewService(svcs.Schedules),
 			application.NewService(svcs.Analytics),
 			application.NewService(svcs.Channels),
+			application.NewService(svcs.Runtimes),
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(owl.FrontendDistFS()),

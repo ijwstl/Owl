@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"github.com/owl-agent/owl/core/approval"
-	"github.com/owl-agent/owl/core/hook"
+	"github.com/owl-agent/owl/core/config"
 	"github.com/owl-agent/owl/core/logging"
 	"github.com/owl-agent/owl/core/memory"
+	"github.com/owl-agent/owl/core/runtime/native"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/core/tools"
 	"github.com/owl-agent/owl/core/workspace"
@@ -59,6 +60,8 @@ type sessionRunner struct {
 	running        bool
 	queue          []*workItem
 	cancelRun      context.CancelFunc
+	activeRunID    string
+	activeRuntime  sdk.AgentRuntime
 	idleCh         chan struct{}
 	lastLLMSeenSeq int64
 }
@@ -108,10 +111,17 @@ func (r *sessionRunner) waitIdle(ctx context.Context) error {
 func (r *sessionRunner) cancelActive() {
 	r.mu.Lock()
 	cancel := r.cancelRun
+	rt := r.activeRuntime
+	runID := r.activeRunID
 	dropped := r.queue
 	r.queue = nil
 	r.mu.Unlock()
 
+	if rt != nil && rt.Kind() != sdk.RuntimeKindNative {
+		cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = rt.Cancel(cancelCtx, r.sessionID, runID)
+		cancelTimeout()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -127,12 +137,28 @@ func (r *sessionRunner) cancelActive() {
 	}
 }
 
+func (r *sessionRunner) setActiveRuntime(rt sdk.AgentRuntime, runID string) {
+	r.mu.Lock()
+	r.activeRuntime = rt
+	r.activeRunID = runID
+	r.mu.Unlock()
+}
+
+func (r *sessionRunner) clearActiveRuntime() {
+	r.mu.Lock()
+	r.activeRuntime = nil
+	r.activeRunID = ""
+	r.mu.Unlock()
+}
+
 func (r *sessionRunner) drainLoop() {
 	for {
 		r.mu.Lock()
 		if len(r.queue) == 0 {
 			r.running = false
 			r.cancelRun = nil
+			r.activeRuntime = nil
+			r.activeRunID = ""
 			if r.idleCh != nil {
 				close(r.idleCh)
 				r.idleCh = nil
@@ -147,6 +173,7 @@ func (r *sessionRunner) drainLoop() {
 		r.mu.Unlock()
 
 		outcome := r.executeItem(runCtx, item)
+		r.clearActiveRuntime()
 		cancel()
 
 		if item.resultCh != nil {
@@ -185,8 +212,6 @@ func (r *sessionRunner) markLLMSeenSeq(seq int64) {
 func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *RunOutcome {
 	switch item.kind {
 	case workKindTurn:
-		// If a user message arrived while an earlier multi-step ReAct turn was running and that
-		// turn's subsequent LLM call already included triggerEventSeq in its prompt, skip a duplicate turn.
 		if item.resultCh == nil && r.isTriggerAlreadySeenByLLM(item.triggerEventSeq) {
 			return &RunOutcome{
 				SessionID: r.sessionID,
@@ -194,7 +219,7 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 				Status:    sdk.SessionStatusIdle,
 			}
 		}
-		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, nil, runPolicyOverride{
+		return r.runRuntimeTurn(runCtx, item.runID, item.sourceChannel, false, nil, runPolicyOverride{
 			approvalPolicy:      item.approvalPolicyOverride,
 			unattendedDenyOnAsk: item.unattendedDenyOnAsk,
 		})
@@ -209,8 +234,6 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 				Err:       err,
 			}
 		}
-		// Do not interrupt a suspended approval batch with an unprompted LLM turn; the
-		// job_callback event is already persisted and will be visible once approval resumes.
 		if sess.Status == sdk.SessionStatusWaitingApproval {
 			return &RunOutcome{
 				SessionID: r.sessionID,
@@ -225,7 +248,7 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 				Status:    sdk.SessionStatusIdle,
 			}
 		}
-		return r.runAgentLoop(runCtx, item.runID, item.sourceChannel, false, item.jobCallback, runPolicyOverride{})
+		return r.runRuntimeTurn(runCtx, item.runID, item.sourceChannel, false, item.jobCallback, runPolicyOverride{})
 
 	case workKindApprovalResume:
 		return r.executeApprovalResume(runCtx, item)
@@ -251,10 +274,13 @@ func (r *sessionRunner) executeApprovalResume(runCtx context.Context, item *work
 		}
 	}
 
-	s := r.scheduler
 	runID := rec.RunID
 	if runID == "" {
 		runID = item.runID
+	}
+	sourceChannel := strings.TrimSpace(item.sourceChannel)
+	if sourceChannel == "" {
+		sourceChannel = DefaultChannelDesktop
 	}
 
 	runCtx = logging.WithTrace(runCtx, logging.TraceFields{
@@ -264,70 +290,46 @@ func (r *sessionRunner) executeApprovalResume(runCtx context.Context, item *work
 		Component: "session",
 	})
 
-	sess, err := s.store.GetSession(runCtx, r.sessionID)
+	rt := r.scheduler.nativeRuntime
+	r.setActiveRuntime(rt, runID)
+
+	sink := r.newNativeStreamSink(runID)
+	res, err := rt.ExecuteApprovalResume(runCtx, sdk.RuntimeTurnRequest{
+		SessionID:     r.sessionID,
+		RunID:         runID,
+		SourceChannel: sourceChannel,
+	}, rec, sink)
 	if err != nil {
-		return r.finishWithError(runCtx, runID, item.sourceChannel, err)
-	}
-	runCtx = attachAuditMeta(runCtx, sess, runID)
-
-	ws, err := s.loadWorkspaceForSession(runCtx, sess)
-	if err != nil {
-		return r.finishWithError(runCtx, runID, item.sourceChannel, err)
-	}
-
-	if err := s.store.UpdateStatus(runCtx, r.sessionID, sdk.SessionStatusRunning); err != nil {
-		return r.finishWithError(runCtx, runID, item.sourceChannel, err)
-	}
-	sess.Status = sdk.SessionStatusRunning
-
-	if rec.Status == sdk.ApprovalApproved {
-		var (
-			tool sdk.Tool
-			ok   bool
-		)
-		if s.toolReg != nil {
-			tool, ok = s.toolReg.Get(rec.ToolName)
-		}
-		if !ok {
-			if _, appendErr := s.store.AppendEvent(runCtx, r.sessionID, runID, item.sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: rec.ToolCallID,
-				ToolName:   rec.ToolName,
-				Content:    fmt.Sprintf("Approved tool %q is no longer registered.", rec.ToolName),
-				IsError:    true,
-			}); appendErr != nil {
-				return r.finishWithError(runCtx, runID, item.sourceChannel, appendErr)
-			}
-		} else {
-			call := sdk.ToolCall{
-				ID:        rec.ToolCallID,
-				Name:      rec.ToolName,
-				Arguments: normalizeRawJSON(rec.Args),
-			}
-			if execErr := r.executeApprovedTool(runCtx, sess, ws, runID, item.sourceChannel, tool, call); execErr != nil {
-				return r.finishWithError(runCtx, runID, item.sourceChannel, execErr)
+		if errors.Is(err, ErrMaxToolTurns) && res != nil {
+			return &RunOutcome{
+				SessionID: r.sessionID,
+				RunID:     runID,
+				Status:    res.Status,
+				Content:   res.Content,
+				Reasoning: res.Reasoning,
+				Err:       err,
 			}
 		}
-	} else {
-		msg := fmt.Sprintf("User rejected tool call %q.", rec.ToolName)
-		if reason := strings.TrimSpace(rec.RejectReason); reason != "" {
-			msg = fmt.Sprintf("User rejected tool call %q. Reason: %s", rec.ToolName, reason)
-		}
-		if _, appendErr := s.store.AppendEvent(runCtx, r.sessionID, runID, item.sourceChannel, sdk.EventToolResult, ToolResultPayload{
-			ToolCallID: rec.ToolCallID,
-			ToolName:   rec.ToolName,
-			Content:    msg,
-			IsError:    true,
-		}); appendErr != nil {
-			return r.finishWithError(runCtx, runID, item.sourceChannel, appendErr)
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+	if res == nil {
+		return &RunOutcome{
+			SessionID: r.sessionID,
+			RunID:     runID,
+			Status:    sdk.SessionStatusIdle,
 		}
 	}
-
-	// Continue draining any remaining pending tool_calls in the same assistant_message batch
-	// and then resume the ReAct LLM loop seamlessly (works identically after process restart).
-	return r.runAgentLoop(runCtx, runID, item.sourceChannel, true, nil, runPolicyOverride{})
+	return &RunOutcome{
+		SessionID:         r.sessionID,
+		RunID:             runID,
+		Status:            res.Status,
+		Content:           res.Content,
+		Reasoning:         res.Reasoning,
+		PendingApprovalID: res.PendingApprovalID,
+	}
 }
 
-func (r *sessionRunner) runAgentLoop(
+func (r *sessionRunner) runRuntimeTurn(
 	runCtx context.Context,
 	runID, sourceChannel string,
 	startFromPending bool,
@@ -353,7 +355,81 @@ func (r *sessionRunner) runAgentLoop(
 	if err != nil {
 		return r.finishWithError(runCtx, runID, sourceChannel, err)
 	}
-	runCtx = attachAuditMeta(runCtx, sess, runID)
+
+	rt, err := s.resolveRuntime(runCtx, sess.RuntimeID)
+	if err != nil {
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+	r.setActiveRuntime(rt, runID)
+
+	if rt.Kind() == sdk.RuntimeKindNative {
+		return r.runNativeTurn(runCtx, rt, runID, sourceChannel, startFromPending, trailingCallback, policyOverride)
+	}
+	return r.runExternalRuntimeTurn(runCtx, sess, rt, runID, sourceChannel, trailingCallback, policyOverride)
+}
+
+func (r *sessionRunner) runNativeTurn(
+	runCtx context.Context,
+	rt sdk.AgentRuntime,
+	runID, sourceChannel string,
+	startFromPending bool,
+	trailingCallback *JobCallbackPayload,
+	policyOverride runPolicyOverride,
+) *RunOutcome {
+	var trailingCtx string
+	if trailingCallback != nil {
+		trailingCtx = formatJobCallbackForModel(*trailingCallback)
+	}
+
+	sink := r.newNativeStreamSink(runID)
+	res, err := rt.RunTurn(runCtx, sdk.RuntimeTurnRequest{
+		SessionID:           r.sessionID,
+		RunID:               runID,
+		SourceChannel:       sourceChannel,
+		ApprovalPolicy:      policyOverride.approvalPolicy,
+		UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
+		StartFromPending:    startFromPending,
+		TrailingContext:     trailingCtx,
+	}, sink)
+	if err != nil {
+		if errors.Is(err, ErrMaxToolTurns) && res != nil {
+			return &RunOutcome{
+				SessionID: r.sessionID,
+				RunID:     runID,
+				Status:    res.Status,
+				Content:   res.Content,
+				Reasoning: res.Reasoning,
+				Err:       err,
+			}
+		}
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+	if res == nil {
+		return &RunOutcome{
+			SessionID: r.sessionID,
+			RunID:     runID,
+			Status:    sdk.SessionStatusIdle,
+		}
+	}
+	return &RunOutcome{
+		SessionID:         r.sessionID,
+		RunID:             runID,
+		Status:            res.Status,
+		Content:           res.Content,
+		Reasoning:         res.Reasoning,
+		PendingApprovalID: res.PendingApprovalID,
+	}
+}
+
+func (r *sessionRunner) runExternalRuntimeTurn(
+	runCtx context.Context,
+	sess *sdk.Session,
+	rt sdk.AgentRuntime,
+	runID, sourceChannel string,
+	trailingCallback *JobCallbackPayload,
+	policyOverride runPolicyOverride,
+) *RunOutcome {
+	s := r.scheduler
 
 	ws, err := s.loadWorkspaceForSession(runCtx, sess)
 	if err != nil {
@@ -367,264 +443,52 @@ func (r *sessionRunner) runAgentLoop(
 		sess.Status = sdk.SessionStatusRunning
 	}
 
-	// If resuming from a suspended approval, first drain any remaining unexecuted tool_calls
-	// belonging to the same assistant_message batch before calling the LLM again.
-	if startFromPending {
-		events, err := s.store.ListActiveBranchEvents(runCtx, r.sessionID)
-		if err != nil {
-			return r.finishWithError(runCtx, runID, sourceChannel, err)
-		}
-		_, pendingCalls := ProjectChatMessages(events)
-		if len(pendingCalls) > 0 {
-			suspended, approvalID, batchErr := r.executeToolBatch(runCtx, sess, ws, runID, sourceChannel, pendingCalls, policyOverride)
-			if batchErr != nil {
-				return r.finishWithError(runCtx, runID, sourceChannel, batchErr)
-			}
-			if suspended {
-				return &RunOutcome{
-					SessionID:         r.sessionID,
-					RunID:             runID,
-					Status:            sdk.SessionStatusWaitingApproval,
-					PendingApprovalID: approvalID,
-				}
-			}
-		}
+	effectivePolicy := sess.ApprovalPolicy
+	if policyOverride.approvalPolicy != "" {
+		effectivePolicy = policyOverride.approvalPolicy
 	}
+
+	spec := s.buildRuntimeSessionSpec(runCtx, sess, ws, effectivePolicy, policyOverride.unattendedDenyOnAsk)
+
+	extSessID, err := rt.EnsureSession(runCtx, spec)
+	if err != nil {
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+	extSessID = strings.TrimSpace(extSessID)
+	if extSessID != "" && extSessID != sess.ExternalSessionID {
+		_ = s.store.SetExternalSessionID(runCtx, sess.ID, extSessID)
+		sess.ExternalSessionID = extSessID
+		spec.ExternalSessionID = extSessID
+	}
+
+	// Determine the latest prompt text to deliver to the external runtime.
+	events, err := s.store.ListActiveBranchEvents(runCtx, r.sessionID)
+	if err != nil {
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+	var maxSeenSeq int64
+	if len(events) > 0 {
+		maxSeenSeq = events[len(events)-1].Seq
+	}
+	promptText := extractLatestPromptText(events, trailingCallback)
+	r.markLLMSeenSeq(maxSeenSeq)
 
 	var (
-		turns         int
-		lastContent   string
-		lastReasoning string
-	)
-
-	for {
-		if err := runCtx.Err(); err != nil {
-			return r.finishWithError(runCtx, runID, sourceChannel, err)
-		}
-
-		// Hot-read latest config snapshot every ReAct turn so runtime parameter edits apply live.
-		cfg := s.currentConfig()
-		maxTurns := cfg.Runtime.MaxToolTurns
-		if maxTurns <= 0 {
-			maxTurns = defaultMaxToolTurns
-		}
-		if turns >= maxTurns {
-			msg := fmt.Sprintf("Reached maximum tool turns (%d); stopping execution.", maxTurns)
-			_, _ = s.store.AppendEvent(runCtx, r.sessionID, runID, sourceChannel, sdk.EventSystemNotice, SystemNoticePayload{
-				Level:   "warn",
-				Message: msg,
-			})
-			_ = s.store.UpdateStatus(runCtx, r.sessionID, sdk.SessionStatusIdle)
-			return &RunOutcome{
-				SessionID: r.sessionID,
-				RunID:     runID,
-				Status:    sdk.SessionStatusIdle,
-				Content:   lastContent,
-				Reasoning: lastReasoning,
-				Err:       ErrMaxToolTurns,
-			}
-		}
-		turns++
-
-		if s.modelResolver == nil {
-			return r.finishWithError(runCtx, runID, sourceChannel, errors.New("session: model resolver is not configured"))
-		}
-		provider, modelName, err := s.modelResolver(runCtx, cfg, sess)
-		if err != nil {
-			return r.finishWithError(runCtx, runID, sourceChannel, fmt.Errorf("session: resolve model: %w", err))
-		}
-		if provider == nil {
-			return r.finishWithError(runCtx, runID, sourceChannel, errors.New("session: model resolver returned nil provider"))
-		}
-		if strings.TrimSpace(modelName) == "" {
-			modelName = strings.TrimSpace(sess.ModelOverride)
-		}
-
-		turnCtx := hook.WithAuditMeta(runCtx, hook.AuditMeta{
-			ProviderID: provider.ID(),
-			Model:      modelName,
-		})
-
-		// Assemble messages: dynamic System Prompt (if PromptComposer attached) + projected branch events.
-		events, err := s.store.ListActiveBranchEvents(turnCtx, r.sessionID)
-		if err != nil {
-			return r.finishWithError(turnCtx, runID, sourceChannel, err)
-		}
-		var maxSeenSeq int64
-		if len(events) > 0 {
-			maxSeenSeq = events[len(events)-1].Seq
-		}
-		historyMsgs, _ := ProjectChatMessages(events)
-		historyMsgs = SanitizeMessagesForLLM(historyMsgs)
-
-		// If a job callback arrived while the previous turn was mid-stream, its persisted event
-		// may precede that turn's assistant_message. Ensure the wakeup LLM request ends on a
-		// user message carrying the job callback summary.
-		if turns == 1 && trailingCallback != nil && len(historyMsgs) > 0 && historyMsgs[len(historyMsgs)-1].Role == "assistant" {
-			historyMsgs = append(historyMsgs, sdk.ChatMessage{
-				Role:    "user",
-				Content: formatJobCallbackForModel(*trailingCallback),
-			})
-		}
-
-		messages := make([]sdk.ChatMessage, 0, len(historyMsgs)+1)
-		if s.promptComposer != nil {
-			var skillSummaries []string
-			if s.skillSummaries != nil {
-				skillSummaries, _ = s.skillSummaries(turnCtx, sess.Mode, ws)
-			}
-			effectivePolicy := sess.ApprovalPolicy
-			if policyOverride.approvalPolicy != "" {
-				effectivePolicy = policyOverride.approvalPolicy
-			}
-			composed, err := s.promptComposer.Compose(turnCtx, memory.ComposeInput{
-				Mode:           sess.Mode,
-				Workspace:      ws,
-				Incognito:      sess.Incognito,
-				ApprovalPolicy: effectivePolicy,
-				SubagentRole:   sess.SubagentRole,
-				ActiveTools:    s.activeToolDescriptorsForSession(sess),
-				SkillSummaries: skillSummaries,
-			})
-			if err != nil {
-				return r.finishWithError(turnCtx, runID, sourceChannel, fmt.Errorf("session: compose system prompt: %w", err))
-			}
-			if composed != nil && strings.TrimSpace(composed.FullPrompt) != "" {
-				sysContent := composed.FullPrompt
-				if explicitBlock := s.buildExplicitSkillsBlock(turnCtx, sess, ws, historyMsgs); explicitBlock != "" {
-					sysContent += "\n\n" + explicitBlock
-				}
-				messages = append(messages, sdk.ChatMessage{
-					Role:    "system",
-					Content: sysContent,
-				})
-			} else if explicitBlock := s.buildExplicitSkillsBlock(turnCtx, sess, ws, historyMsgs); explicitBlock != "" {
-				messages = append(messages, sdk.ChatMessage{
-					Role:    "system",
-					Content: explicitBlock,
-				})
-			}
-		} else if explicitBlock := s.buildExplicitSkillsBlock(turnCtx, sess, ws, historyMsgs); explicitBlock != "" {
-			messages = append(messages, sdk.ChatMessage{
-				Role:    "system",
-				Content: explicitBlock,
-			})
-		}
-		messages = append(messages, historyMsgs...)
-
-		modelCaps := cfg.ResolveModelCapabilities(provider.ID(), modelName)
-		if modelCaps.Vision {
-			s.attachVisionImages(messages, ws)
-		}
-		chatReq := sdk.ChatRequest{
-			SessionID:      r.sessionID,
-			RunID:          runID,
-			ProviderID:     provider.ID(),
-			Model:          modelName,
-			Messages:       messages,
-			Tools:          s.toolSchemasForSession(sess),
-			MaxTokens:      modelCaps.MaxOutputTokens,
-			ThinkingEffort: modelCaps.ThinkingEffort,
-		}
-
-		if s.hookPipe != nil {
-			if err := s.hookPipe.BeforeLLMCall(turnCtx, &chatReq); err != nil {
-				return r.finishWithError(turnCtx, runID, sourceChannel, err)
-			}
-		}
-
-		chunkCh, err := provider.ChatStream(turnCtx, chatReq)
-		if err != nil {
-			return r.finishWithError(turnCtx, runID, sourceChannel, err)
-		}
-		r.markLLMSeenSeq(maxSeenSeq)
-
-		chatResp, err := r.consumeStream(turnCtx, runID, chunkCh)
-		if err != nil {
-			return r.finishWithError(turnCtx, runID, sourceChannel, err)
-		}
-
-		if s.hookPipe != nil {
-			if err := s.hookPipe.AfterLLMCall(turnCtx, &chatResp); err != nil {
-				return r.finishWithError(turnCtx, runID, sourceChannel, err)
-			}
-		}
-
-		lastContent = chatResp.Content
-		lastReasoning = chatResp.Reasoning
-
-		if _, err := s.store.AppendEvent(turnCtx, r.sessionID, runID, sourceChannel, sdk.EventAssistantMessage, AssistantMessagePayload{
-			Content:            chatResp.Content,
-			Reasoning:          chatResp.Reasoning,
-			ToolCalls:          chatResp.ToolCalls,
-			FinishReason:       chatResp.FinishReason,
-			Model:              chatReq.Model,
-			ProviderID:         provider.ID(),
-			PromptTokens:       chatResp.PromptTokens,
-			CachedPromptTokens: chatResp.CachedPromptTokens,
-			OutputTokens:       chatResp.OutputTokens,
-			DurationMs:         chatResp.DurationMs,
-			FirstTokenMs:       chatResp.FirstTokenMs,
-			TokensPerSec:       chatResp.TokensPerSec,
-			ContextMaxTokens:   resolveMaxContextTokens(cfg, provider.ID(), chatReq.Model),
-		}); err != nil {
-			return r.finishWithError(turnCtx, runID, sourceChannel, err)
-		}
-
-		// Final text turn with no tool calls: transition cleanly back to idle.
-		if len(chatResp.ToolCalls) == 0 {
-			if err := s.store.UpdateStatus(turnCtx, r.sessionID, sdk.SessionStatusIdle); err != nil {
-				return r.finishWithError(turnCtx, runID, sourceChannel, err)
-			}
-			return &RunOutcome{
-				SessionID: r.sessionID,
-				RunID:     runID,
-				Status:    sdk.SessionStatusIdle,
-				Content:   chatResp.Content,
-				Reasoning: chatResp.Reasoning,
-			}
-		}
-
-		// Execute requested tool_calls sequentially; may suspend statelessly if any hits L2/L3 approval.
-		suspended, approvalID, batchErr := r.executeToolBatch(turnCtx, sess, ws, runID, sourceChannel, chatResp.ToolCalls, policyOverride)
-		if batchErr != nil {
-			return r.finishWithError(turnCtx, runID, sourceChannel, batchErr)
-		}
-		if suspended {
-			return &RunOutcome{
-				SessionID:         r.sessionID,
-				RunID:             runID,
-				Status:            sdk.SessionStatusWaitingApproval,
-				Content:           chatResp.Content,
-				Reasoning:         chatResp.Reasoning,
-				PendingApprovalID: approvalID,
-			}
-		}
-	}
-}
-
-func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh <-chan sdk.ChatChunk) (sdk.ChatResponse, error) {
-	if chunkCh == nil {
-		return sdk.ChatResponse{}, errors.New("session: model provider returned nil stream channel")
-	}
-
-	var (
+		mu                 sync.Mutex
 		contentBuf         strings.Builder
 		reasoningBuf       strings.Builder
-		toolCalls          []sdk.ToolCall
-		finishReason       string
+		pendingContent     strings.Builder
+		pendingReasoning   strings.Builder
+		streamStart        = time.Now()
+		firstTokenAt       time.Time
+		lastPublishAt      time.Time
 		promptTokens       int
 		cachedPromptTokens int
 		outputTokens       int
 		estOutTokens       int
-		streamStart        = time.Now()
-		firstTokenAt       time.Time
-		lastPublishAt      time.Time
-		pendingContent     strings.Builder
-		pendingReasoning   strings.Builder
 	)
 
-	flushPendingDelta := func(force bool) {
+	flushDeltaLocked := func(force bool) {
 		if pendingContent.Len() == 0 && pendingReasoning.Len() == 0 {
 			return
 		}
@@ -636,13 +500,15 @@ func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh
 			estOut = estOutTokens
 		}
 		var liveTps float64
+		var firstTokenMs int64
 		if !firstTokenAt.IsZero() {
+			firstTokenMs = firstTokenAt.Sub(streamStart).Milliseconds()
 			if elapsed := time.Since(firstTokenAt).Seconds(); elapsed >= 0.1 && estOut > 0 {
 				liveTps = roundOneDecimal(float64(estOut) / elapsed)
 			}
 		}
-		if r.scheduler.bus != nil {
-			r.scheduler.bus.Publish(BusEvent{
+		if s.bus != nil {
+			s.bus.Publish(BusEvent{
 				Type:      BusEventStreamDelta,
 				SessionID: r.sessionID,
 				Payload: StreamDeltaPayload{
@@ -651,7 +517,7 @@ func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh
 					ContentDelta:   pendingContent.String(),
 					ReasoningDelta: pendingReasoning.String(),
 					OutputTokens:   estOut,
-					FirstTokenMs:   firstTokenAt.Sub(streamStart).Milliseconds(),
+					FirstTokenMs:   firstTokenMs,
 					TokensPerSec:   liveTps,
 				},
 			})
@@ -661,439 +527,274 @@ func (r *sessionRunner) consumeStream(ctx context.Context, runID string, chunkCh
 		lastPublishAt = time.Now()
 	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return sdk.ChatResponse{}, ctx.Err()
-		case chunk, ok := <-chunkCh:
-			if !ok {
-				flushPendingDelta(true)
-				totalElapsed := time.Since(streamStart)
-				durationMs := totalElapsed.Milliseconds()
-				var firstTokenMs int64
-				if !firstTokenAt.IsZero() {
-					firstTokenMs = firstTokenAt.Sub(streamStart).Milliseconds()
-				}
-				contentStr := contentBuf.String()
-				reasoningStr := reasoningBuf.String()
-				effectiveOut := outputTokens
-				if effectiveOut == 0 && (contentStr != "" || reasoningStr != "") {
-					effectiveOut = memory.EstimateTokens(contentStr + reasoningStr)
-				}
-				var tokPerSec float64
-				if effectiveOut > 0 {
-					genStart := firstTokenAt
-					if genStart.IsZero() {
-						genStart = streamStart
-					}
-					elapsedSec := time.Since(genStart).Seconds()
-					if elapsedSec < 0.05 {
-						elapsedSec = totalElapsed.Seconds()
-					}
-					if elapsedSec < 0.001 {
-						elapsedSec = 0.001
-					}
-					tokPerSec = float64(effectiveOut) / elapsedSec
-				}
-				return sdk.ChatResponse{
-					Content:            contentStr,
-					Reasoning:          reasoningStr,
-					ToolCalls:          toolCalls,
-					FinishReason:       finishReason,
-					PromptTokens:       promptTokens,
-					CachedPromptTokens: cachedPromptTokens,
-					OutputTokens:       effectiveOut,
-					DurationMs:         durationMs,
-					FirstTokenMs:       firstTokenMs,
-					TokensPerSec:       roundOneDecimal(tokPerSec),
-				}, nil
-			}
-			if chunk.Err != nil {
-				return sdk.ChatResponse{}, chunk.Err
-			}
-
-			if chunk.ContentDelta != "" || chunk.ReasoningDelta != "" {
-				if firstTokenAt.IsZero() {
-					firstTokenAt = time.Now()
-				}
-				if chunk.ContentDelta != "" {
-					contentBuf.WriteString(chunk.ContentDelta)
-					pendingContent.WriteString(chunk.ContentDelta)
-					estOutTokens += memory.EstimateTokens(chunk.ContentDelta)
-				}
-				if chunk.ReasoningDelta != "" {
-					reasoningBuf.WriteString(chunk.ReasoningDelta)
-					pendingReasoning.WriteString(chunk.ReasoningDelta)
-					estOutTokens += memory.EstimateTokens(chunk.ReasoningDelta)
-				}
-				flushPendingDelta(false)
-			}
-
-			if len(chunk.ToolCalls) > 0 {
-				flushPendingDelta(true)
-			}
-			for _, tc := range chunk.ToolCalls {
-				if firstTokenAt.IsZero() {
-					firstTokenAt = time.Now()
-				}
-				if strings.TrimSpace(tc.ID) == "" {
-					tc.ID = storage.NewID()
-				}
-				tc.Arguments = normalizeRawJSON(tc.Arguments)
-				toolCalls = append(toolCalls, tc)
-			}
-			if chunk.FinishReason != "" {
-				finishReason = chunk.FinishReason
-			}
-			if chunk.PromptTokens > 0 {
-				promptTokens = chunk.PromptTokens
-			}
-			if chunk.CachedPromptTokens > 0 {
-				cachedPromptTokens = chunk.CachedPromptTokens
-			}
-			if chunk.OutputTokens > 0 {
-				outputTokens = chunk.OutputTokens
-			}
+	sink := sdk.RuntimeEventSinkFunc(func(emitCtx context.Context, ev sdk.RuntimeEvent) error {
+		rtID := strings.TrimSpace(ev.RuntimeID)
+		if rtID == "" {
+			rtID = rt.ID()
 		}
-	}
-}
-
-func (r *sessionRunner) executeToolBatch(
-	ctx context.Context,
-	sess *sdk.Session,
-	ws *sdk.Workspace,
-	runID, sourceChannel string,
-	calls []sdk.ToolCall,
-	policyOverride runPolicyOverride,
-) (suspended bool, approvalID string, err error) {
-	s := r.scheduler
-	filter := s.toolFilterFor(sess.ID)
-
-	for _, rawCall := range calls {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, "", ctxErr
-		}
-
-		call := cloneToolCall(rawCall)
-		if strings.TrimSpace(call.ID) == "" {
-			call.ID = storage.NewID()
-		}
-
-		var (
-			tool sdk.Tool
-			ok   bool
-		)
-		if s.toolReg != nil {
-			tool, ok = s.toolReg.Get(call.Name)
-		}
-		if !ok {
-			if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    fmt.Sprintf("Tool %q is not registered.", call.Name),
-				IsError:    true,
-			}); appendErr != nil {
-				return false, "", appendErr
+		switch ev.Kind {
+		case sdk.RuntimeEventThinkingDelta:
+			if ev.Delta == "" {
+				return nil
 			}
-			continue
-		}
-
-		if sess.Mode == sdk.SessionModeChat && !tool.AllowedInChat() {
-			if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    fmt.Sprintf("Tool %q is not allowed in chat mode. Upgrade the session to task mode with a workspace first.", call.Name),
-				IsError:    true,
-			}); appendErr != nil {
-				return false, "", appendErr
+			mu.Lock()
+			if firstTokenAt.IsZero() {
+				firstTokenAt = time.Now()
 			}
-			continue
-		}
+			reasoningBuf.WriteString(ev.Delta)
+			pendingReasoning.WriteString(ev.Delta)
+			estOutTokens += memory.EstimateTokens(ev.Delta)
+			flushDeltaLocked(false)
+			mu.Unlock()
 
-		wsScopeID := ""
-		if sess.Mode == sdk.SessionModeTask {
-			wsScopeID = sess.WorkspaceID
-		}
-		if s.toolReg != nil {
-			if _, allowedInScope := s.toolReg.GetForSession(call.Name, sess.Mode, wsScopeID); !allowedInScope {
-				if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-					ToolCallID: call.ID,
-					ToolName:   call.Name,
-					Content:    fmt.Sprintf("Tool %q is disabled or outside this session's workspace scope.", call.Name),
-					IsError:    true,
-				}); appendErr != nil {
-					return false, "", appendErr
-				}
-				continue
+		case sdk.RuntimeEventContentDelta:
+			if ev.Delta == "" {
+				return nil
 			}
-		}
-
-		if filter != nil && !filter(tool, sess) {
-			if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    fmt.Sprintf("Tool %q is not permitted in this session.", call.Name),
-				IsError:    true,
-			}); appendErr != nil {
-				return false, "", appendErr
+			mu.Lock()
+			if firstTokenAt.IsZero() {
+				firstTokenAt = time.Now()
 			}
-			continue
-		}
+			contentBuf.WriteString(ev.Delta)
+			pendingContent.WriteString(ev.Delta)
+			estOutTokens += memory.EstimateTokens(ev.Delta)
+			flushDeltaLocked(false)
+			mu.Unlock()
 
-		effectiveApprovalPolicy := sess.ApprovalPolicy
-		if policyOverride.approvalPolicy != "" {
-			effectiveApprovalPolicy = policyOverride.approvalPolicy
-		}
-
-		execCtx := sdk.ToolExecContext{
-			SessionID:           sess.ID,
-			RunID:               runID,
-			SourceChannel:       sourceChannel,
-			Mode:                sess.Mode,
-			Workspace:           ws,
-			Incognito:           sess.Incognito,
-			ApprovalPolicy:      effectiveApprovalPolicy,
-			UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
-		}
-
-		var (
-			risk     sdk.RiskLevel
-			decision sdk.Decision
-			summary  json.RawMessage
-			evalErr  error
-		)
-		if s.approvalMgr != nil {
-			risk, decision, summary, evalErr = s.approvalMgr.EvaluateToolCall(ctx, execCtx, tool, call.Arguments)
-		} else {
-			risk, summary, evalErr = tool.EvaluateRisk(ctx, execCtx, call.Arguments)
-			if evalErr == nil {
-				if risk == sdk.RiskL1Auto {
-					decision = sdk.DecisionAllow
-				} else {
-					decision = sdk.DecisionDeny
-				}
+		case sdk.RuntimeEventObservedToolCall:
+			mu.Lock()
+			flushDeltaLocked(true)
+			mu.Unlock()
+			toolCallID := strings.TrimSpace(ev.ToolCallID)
+			if toolCallID == "" {
+				toolCallID = storage.NewID()
 			}
-		}
-
-		// Risk evaluation hard-stops (e.g., sdk.ErrProtectedMemoryFile or invalid arguments)
-		// are fed back to the LLM as error tool_result events rather than crashing the loop.
-		if evalErr != nil {
-			if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    fmt.Sprintf("Tool call denied: %v", evalErr),
-				IsError:    true,
-			}); appendErr != nil {
-				return false, "", appendErr
+			toolName := strings.TrimSpace(ev.ToolName)
+			if toolName == "" {
+				toolName = "acp_tool"
 			}
-			continue
-		}
-
-		switch decision {
-		case sdk.DecisionDeny:
-			if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    fmt.Sprintf("Tool %q is denied by approval policy.", call.Name),
-				IsError:    true,
-			}); appendErr != nil {
-				return false, "", appendErr
-			}
-			continue
-
-		case sdk.DecisionAsk:
-			if policyOverride.unattendedDenyOnAsk {
-				if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-					ToolCallID: call.ID,
-					ToolName:   call.Name,
-					Content:    fmt.Sprintf("Tool %q requires manual approval, which is blocked under this scheduled task's unattended smart_deny policy. Report this limitation and complete the run without executing it.", call.Name),
-					IsError:    true,
-				}); appendErr != nil {
-					return false, "", appendErr
-				}
-				continue
-			}
-
-			if s.approvalMgr == nil {
-				if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-					ToolCallID: call.ID,
-					ToolName:   call.Name,
-					Content:    fmt.Sprintf("Tool %q requires approval, but no approval manager is configured.", call.Name),
-					IsError:    true,
-				}); appendErr != nil {
-					return false, "", appendErr
-				}
-				continue
-			}
-
-			rootID, err := s.store.ResolveRootSessionID(ctx, sess.ID)
-			if err != nil {
-				return false, "", fmt.Errorf("session: resolve root session for approval bubbling: %w", err)
-			}
-
-			sourceType := approval.SourceTypeAgent
-			sourceID := "core"
-			if sess.ParentSessionID != "" {
-				sourceType = approval.SourceTypeSubagent
-				if strings.TrimSpace(sess.SubagentRole) != "" {
-					sourceID = strings.TrimSpace(sess.SubagentRole)
-				}
-			}
-
-			rec, err := s.approvalMgr.CreatePending(ctx, approval.CreateApprovalInput{
-				SessionID:       rootID,
-				OriginSessionID: sess.ID,
-				RunID:           runID,
-				ToolCallID:      call.ID,
-				SourceType:      sourceType,
-				SourceID:        sourceID,
-				ToolName:        call.Name,
-				RiskLevel:       risk,
-				Summary:         summary,
-				Args:            call.Arguments,
+			_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventToolCall, ToolCallPayload{
+				ToolCallID: toolCallID,
+				ToolName:   toolName,
+				Arguments:  normalizeRawJSON(ev.Arguments),
+				Observed:   true,
+				RuntimeID:  rtID,
+				ToolKind:   ev.ToolKind,
 			})
-			if err != nil {
-				return false, "", fmt.Errorf("session: create pending approval: %w", err)
+			return err
+
+		case sdk.RuntimeEventObservedToolResult:
+			mu.Lock()
+			flushDeltaLocked(true)
+			mu.Unlock()
+			toolCallID := strings.TrimSpace(ev.ToolCallID)
+			if toolCallID == "" {
+				toolCallID = storage.NewID()
 			}
-
-			if _, err := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventApprovalRequested, ApprovalEventPayload{
-				ApprovalID:      rec.ID,
-				SessionID:       rec.SessionID,
-				OriginSessionID: rec.OriginSessionID,
-				ToolCallID:      rec.ToolCallID,
-				ToolName:        rec.ToolName,
-				RiskLevel:       rec.RiskLevel,
-				Status:          rec.Status,
-				Summary:         rec.Summary,
-			}); err != nil {
-				return false, "", fmt.Errorf("session: append approval_requested event: %w", err)
+			toolName := strings.TrimSpace(ev.ToolName)
+			if toolName == "" {
+				toolName = "acp_tool"
 			}
-
-			if err := s.store.UpdateStatus(ctx, sess.ID, sdk.SessionStatusWaitingApproval); err != nil {
-				return false, "", err
+			content := ev.Content
+			const maxPersistedToolResultBytes = 64 * 1024
+			if len(content) > maxPersistedToolResultBytes {
+				content = tools.TruncateHeadTail(content, maxPersistedToolResultBytes)
 			}
-
-			if s.bus != nil {
-				s.bus.Publish(BusEvent{
-					Type:          BusEventApprovalUpdated,
-					SessionID:     rec.OriginSessionID,
-					RootSessionID: rec.SessionID,
-					Payload:       rec,
-				})
-			}
-
-			// Stateless suspension: exit turn goroutine immediately without holding memory state.
-			return true, rec.ID, nil
-
-		case sdk.DecisionAllow:
-			if execErr := r.executeApprovedTool(ctx, sess, ws, runID, sourceChannel, tool, call); execErr != nil {
-				return false, "", execErr
-			}
-
-		default:
-			if _, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: call.ID,
-				ToolName:   call.Name,
-				Content:    fmt.Sprintf("Tool %q returned unsupported approval decision %q.", call.Name, decision),
-				IsError:    true,
-			}); appendErr != nil {
-				return false, "", appendErr
-			}
-		}
-	}
-
-	return false, "", nil
-}
-
-func (r *sessionRunner) executeApprovedTool(
-	ctx context.Context,
-	sess *sdk.Session,
-	ws *sdk.Workspace,
-	runID, sourceChannel string,
-	tool sdk.Tool,
-	call sdk.ToolCall,
-) error {
-	s := r.scheduler
-	callCopy := cloneToolCall(call)
-
-	if _, err := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolCall, ToolCallPayload{
-		ToolCallID: callCopy.ID,
-		ToolName:   callCopy.Name,
-		Arguments:  callCopy.Arguments,
-	}); err != nil {
-		return err
-	}
-
-	if s.hookPipe != nil {
-		if err := s.hookPipe.BeforeToolCall(ctx, &callCopy); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			_, appendErr := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-				ToolCallID: callCopy.ID,
-				ToolName:   callCopy.Name,
-				Content:    fmt.Sprintf("Tool execution blocked by lifecycle hook: %v", err),
-				IsError:    true,
+			_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
+				ToolCallID: toolCallID,
+				ToolName:   toolName,
+				Content:    content,
+				IsError:    ev.IsError,
+				Observed:   true,
+				RuntimeID:  rtID,
 			})
-			return appendErr
-		}
-	}
+			return err
 
-	execCtx := sdk.ToolExecContext{
-		SessionID:     sess.ID,
-		RunID:         runID,
-		SourceChannel: sourceChannel,
-		Mode:          sess.Mode,
-		Workspace:     ws,
-		Incognito:     sess.Incognito,
-	}
-
-	res, execErr := tool.Execute(ctx, execCtx, callCopy.Arguments)
-	res.ToolCallID = callCopy.ID
-	if strings.TrimSpace(res.ToolName) == "" {
-		res.ToolName = callCopy.Name
-	}
-
-	if execErr != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		res.IsError = true
-		if strings.TrimSpace(res.Content) == "" {
-			res.Content = execErr.Error()
-		}
-	}
-
-	if s.hookPipe != nil {
-		if hookErr := s.hookPipe.AfterToolCall(ctx, &res); hookErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		case sdk.RuntimeEventPlanUpdate:
+			msg := formatPlanNotice(ev.Plan)
+			if msg == "" {
+				return nil
 			}
-			if errors.Is(hookErr, sdk.ErrBlockedByHook) {
-				res.IsError = true
-				res.Content = fmt.Sprintf("Tool result blocked by lifecycle hook: %v", hookErr)
-			} else {
-				s.logger(ctx).Warn("after_tool_call hook returned error",
-					slog.String("tool_name", callCopy.Name),
-					slog.String("error", hookErr.Error()),
-				)
+			_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventSystemNotice, SystemNoticePayload{
+				Level:     "info",
+				Message:   msg,
+				RuntimeID: rtID,
+				Plan:      ev.Plan,
+			})
+			return err
+
+		case sdk.RuntimeEventNotice:
+			if strings.TrimSpace(ev.Message) == "" {
+				return nil
 			}
+			level := strings.TrimSpace(ev.Level)
+			if level == "" {
+				level = "info"
+			}
+			_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventSystemNotice, SystemNoticePayload{
+				Level:     level,
+				Message:   ev.Message,
+				RuntimeID: rtID,
+			})
+			return err
+
+		case sdk.RuntimeEventUsage:
+			mu.Lock()
+			if ev.PromptTokens > 0 {
+				promptTokens = ev.PromptTokens
+			}
+			if ev.CachedPromptTokens > 0 {
+				cachedPromptTokens = ev.CachedPromptTokens
+			}
+			if ev.OutputTokens > 0 {
+				outputTokens = ev.OutputTokens
+			}
+			mu.Unlock()
 		}
-	}
-
-	const maxPersistedToolResultBytes = 64 * 1024
-	if len(res.Content) > maxPersistedToolResultBytes {
-		res.Content = tools.TruncateHeadTail(res.Content, maxPersistedToolResultBytes)
-	}
-
-	_, err := s.store.AppendEvent(ctx, sess.ID, runID, sourceChannel, sdk.EventToolResult, ToolResultPayload{
-		ToolCallID: res.ToolCallID,
-		ToolName:   res.ToolName,
-		Content:    res.Content,
-		IsError:    res.IsError,
-		JobID:      res.JobID,
+		return nil
 	})
-	return err
+
+	turnRes, err := rt.RunTurn(runCtx, sdk.RuntimeTurnRequest{
+		SessionID:           r.sessionID,
+		ExternalSessionID:   sess.ExternalSessionID,
+		RunID:               runID,
+		SourceChannel:       sourceChannel,
+		Prompt:              promptText,
+		SessionSpec:         spec,
+		ApprovalPolicy:      effectivePolicy,
+		UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
+	}, sink)
+
+	mu.Lock()
+	flushDeltaLocked(true)
+	finalContent := contentBuf.String()
+	finalReasoning := reasoningBuf.String()
+	finalPromptToks := promptTokens
+	finalCachedToks := cachedPromptTokens
+	finalOutputToks := outputTokens
+	firstTokAt := firstTokenAt
+	mu.Unlock()
+
+	if err != nil {
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+
+	if turnRes != nil {
+		if strings.TrimSpace(turnRes.ExternalSessionID) != "" && turnRes.ExternalSessionID != sess.ExternalSessionID {
+			_ = s.store.SetExternalSessionID(runCtx, sess.ID, turnRes.ExternalSessionID)
+		}
+		if finalContent == "" && turnRes.Content != "" {
+			finalContent = turnRes.Content
+		}
+		if finalReasoning == "" && turnRes.Reasoning != "" {
+			finalReasoning = turnRes.Reasoning
+		}
+		if turnRes.PromptTokens > 0 {
+			finalPromptToks = turnRes.PromptTokens
+		}
+		if turnRes.CachedPromptTokens > 0 {
+			finalCachedToks = turnRes.CachedPromptTokens
+		}
+		if turnRes.OutputTokens > 0 {
+			finalOutputToks = turnRes.OutputTokens
+		}
+	}
+
+	durationMs := time.Since(streamStart).Milliseconds()
+	var firstTokenMs int64
+	if !firstTokAt.IsZero() {
+		firstTokenMs = firstTokAt.Sub(streamStart).Milliseconds()
+	}
+	if finalOutputToks == 0 && (finalContent != "" || finalReasoning != "") {
+		finalOutputToks = memory.EstimateTokens(finalContent + finalReasoning)
+	}
+	var tokPerSec float64
+	if finalOutputToks > 0 {
+		elapsedSec := time.Since(streamStart).Seconds()
+		if !firstTokAt.IsZero() {
+			if e := time.Since(firstTokAt).Seconds(); e >= 0.05 {
+				elapsedSec = e
+			}
+		}
+		if elapsedSec < 0.001 {
+			elapsedSec = 0.001
+		}
+		tokPerSec = roundOneDecimal(float64(finalOutputToks) / elapsedSec)
+	}
+
+	stopReason := "end_turn"
+	if turnRes != nil && strings.TrimSpace(turnRes.StopReason) != "" {
+		stopReason = turnRes.StopReason
+	}
+
+	if turnRes == nil || !turnRes.PersistedByRuntime {
+		if _, err := s.store.AppendEvent(runCtx, r.sessionID, runID, sourceChannel, sdk.EventAssistantMessage, AssistantMessagePayload{
+			Content:            finalContent,
+			Reasoning:          finalReasoning,
+			FinishReason:       stopReason,
+			ProviderID:         rt.ID(),
+			Model:              sess.ModelOverride,
+			PromptTokens:       finalPromptToks,
+			CachedPromptTokens: finalCachedToks,
+			OutputTokens:       finalOutputToks,
+			DurationMs:         durationMs,
+			FirstTokenMs:       firstTokenMs,
+			TokensPerSec:       tokPerSec,
+			RuntimeID:          rt.ID(),
+			Observed:           true,
+		}); err != nil {
+			return r.finishWithError(runCtx, runID, sourceChannel, err)
+		}
+	}
+
+	if err := s.store.UpdateStatus(runCtx, r.sessionID, sdk.SessionStatusIdle); err != nil {
+		return r.finishWithError(runCtx, runID, sourceChannel, err)
+	}
+
+	return &RunOutcome{
+		SessionID: r.sessionID,
+		RunID:     runID,
+		Status:    sdk.SessionStatusIdle,
+		Content:   finalContent,
+		Reasoning: finalReasoning,
+	}
+}
+
+func (r *sessionRunner) newNativeStreamSink(runID string) sdk.RuntimeEventSink {
+	return sdk.RuntimeEventSinkFunc(func(_ context.Context, ev sdk.RuntimeEvent) error {
+		if r.scheduler.bus == nil {
+			return nil
+		}
+		switch ev.Kind {
+		case sdk.RuntimeEventThinkingDelta:
+			r.scheduler.bus.Publish(BusEvent{
+				Type:      BusEventStreamDelta,
+				SessionID: r.sessionID,
+				Payload: StreamDeltaPayload{
+					SessionID:      r.sessionID,
+					RunID:          runID,
+					ReasoningDelta: ev.Delta,
+					OutputTokens:   ev.OutputTokens,
+					FirstTokenMs:   ev.FirstTokenMs,
+					TokensPerSec:   ev.TokensPerSec,
+				},
+			})
+		case sdk.RuntimeEventContentDelta:
+			r.scheduler.bus.Publish(BusEvent{
+				Type:      BusEventStreamDelta,
+				SessionID: r.sessionID,
+				Payload: StreamDeltaPayload{
+					SessionID:    r.sessionID,
+					RunID:        runID,
+					ContentDelta: ev.Delta,
+					OutputTokens: ev.OutputTokens,
+					FirstTokenMs: ev.FirstTokenMs,
+					TokensPerSec: ev.TokensPerSec,
+				},
+			})
+		}
+		return nil
+	})
 }
 
 func (r *sessionRunner) finishWithError(runCtx context.Context, runID, sourceChannel string, err error) *RunOutcome {
@@ -1135,28 +836,242 @@ func (r *sessionRunner) finishWithError(runCtx context.Context, runID, sourceCha
 	}
 }
 
-func attachAuditMeta(ctx context.Context, sess *sdk.Session, runID string) context.Context {
-	source := approval.SourceTypeAgent
-	if sess != nil && sess.ParentSessionID != "" {
-		if role := strings.TrimSpace(sess.SubagentRole); role != "" {
-			source = "subagent:" + role
-		} else {
-			source = approval.SourceTypeSubagent
+func extractLatestPromptText(events []sdk.SessionEvent, trailingCallback *JobCallbackPayload) string {
+	if trailingCallback != nil {
+		return formatJobCallbackForModel(*trailingCallback)
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].EventType == sdk.EventUserMessage {
+			var p UserMessagePayload
+			if err := json.Unmarshal(events[i].Payload, &p); err == nil {
+				return p.Content
+			}
 		}
 	}
-	return hook.WithAuditMeta(ctx, hook.AuditMeta{
-		Actor:     "local",
-		Source:    source,
-		SessionID: sess.ID,
-		RunID:     runID,
+	return ""
+}
+
+func formatPlanNotice(entries []sdk.RuntimePlanEntry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Execution Plan:")
+	for _, entry := range entries {
+		status := strings.TrimSpace(entry.Status)
+		if status == "" {
+			status = "pending"
+		}
+		b.WriteString("\n- [")
+		b.WriteString(status)
+		b.WriteString("] ")
+		b.WriteString(strings.TrimSpace(entry.Content))
+	}
+	return b.String()
+}
+
+func (s *Scheduler) buildRuntimeSessionSpec(
+	ctx context.Context,
+	sess *sdk.Session,
+	ws *sdk.Workspace,
+	effectivePolicy sdk.SessionApprovalPolicy,
+	unattendedDenyOnAsk bool,
+) sdk.RuntimeSessionSpec {
+	spec := sdk.RuntimeSessionSpec{
+		OwlSessionID:        sess.ID,
+		ExternalSessionID:   sess.ExternalSessionID,
+		ModelOverride:       sess.ModelOverride,
+		ApprovalPolicy:      effectivePolicy,
+		UnattendedDenyOnAsk: unattendedDenyOnAsk,
+	}
+
+	if ws != nil {
+		spec.WorkspaceName = ws.Name
+		primaryIdx := -1
+		for i, wp := range ws.Paths {
+			if !wp.Readonly && strings.TrimSpace(wp.Path) != "" {
+				primaryIdx = i
+				break
+			}
+		}
+		if primaryIdx < 0 && len(ws.Paths) > 0 {
+			primaryIdx = 0
+		}
+		if primaryIdx >= 0 {
+			spec.PrimaryCWD = ws.Paths[primaryIdx].Path
+			spec.PrimaryReadOnly = ws.Paths[primaryIdx].Readonly
+			for i, wp := range ws.Paths {
+				if i == primaryIdx || strings.TrimSpace(wp.Path) == "" {
+					continue
+				}
+				spec.AdditionalDirs = append(spec.AdditionalDirs, sdk.WorkspaceRoot{
+					Path:     wp.Path,
+					ReadOnly: wp.Readonly,
+				})
+			}
+		}
+	}
+
+	if strings.TrimSpace(spec.PrimaryCWD) == "" {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			spec.PrimaryCWD = home
+		} else if s.dataDir != "" {
+			spec.PrimaryCWD = s.dataDir
+		} else {
+			spec.PrimaryCWD = os.TempDir()
+		}
+	}
+
+	if s.mcpServerProvider != nil {
+		spec.MCPServers = s.mcpServerProvider(ctx, ws)
+	}
+	return spec
+}
+
+// nativeSessionHost adapts Scheduler to native.SessionHost so OwlNativeRuntime executes
+// without creating a circular import between core/runtime/native and core/session.
+type nativeSessionHost struct {
+	s *Scheduler
+}
+
+var _ native.SessionHost = (*nativeSessionHost)(nil)
+
+func (h *nativeSessionHost) CurrentConfig() *config.EffectiveConfig {
+	return h.s.currentConfig()
+}
+
+func (h *nativeSessionHost) Logger(ctx context.Context) *slog.Logger {
+	return h.s.logger(ctx)
+}
+
+func (h *nativeSessionHost) GetSession(ctx context.Context, sessionID string) (*sdk.Session, error) {
+	return h.s.store.GetSession(ctx, sessionID)
+}
+
+func (h *nativeSessionHost) LoadWorkspace(ctx context.Context, sess *sdk.Session) (*sdk.Workspace, error) {
+	return h.s.loadWorkspaceForSession(ctx, sess)
+}
+
+func (h *nativeSessionHost) UpdateStatus(ctx context.Context, sessionID string, status sdk.SessionStatus) error {
+	return h.s.store.UpdateStatus(ctx, sessionID, status)
+}
+
+func (h *nativeSessionHost) ResolveRootSessionID(ctx context.Context, sessionID string) (string, error) {
+	return h.s.store.ResolveRootSessionID(ctx, sessionID)
+}
+
+func (h *nativeSessionHost) AppendEvent(ctx context.Context, sessionID, runID, sourceChannel string, evType sdk.EventType, payload any) (*sdk.SessionEvent, error) {
+	return h.s.store.AppendEvent(ctx, sessionID, runID, sourceChannel, evType, payload)
+}
+
+func (h *nativeSessionHost) ProjectHistory(ctx context.Context, sessionID string) ([]sdk.ChatMessage, []sdk.ToolCall, int64, error) {
+	events, err := h.s.store.ListActiveBranchEvents(ctx, sessionID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	var maxSeenSeq int64
+	if len(events) > 0 {
+		maxSeenSeq = events[len(events)-1].Seq
+	}
+	msgs, pending := ProjectChatMessages(events)
+	msgs = SanitizeMessagesForLLM(msgs)
+	return msgs, pending, maxSeenSeq, nil
+}
+
+func (h *nativeSessionHost) ComposeSystemPrompt(ctx context.Context, sess *sdk.Session, ws *sdk.Workspace, effectivePolicy sdk.SessionApprovalPolicy, history []sdk.ChatMessage) (string, error) {
+	explicitBlock := h.s.buildExplicitSkillsBlock(ctx, sess, ws, history)
+	if h.s.promptComposer == nil {
+		return explicitBlock, nil
+	}
+	var skillSummaries []string
+	if h.s.skillSummaries != nil {
+		skillSummaries, _ = h.s.skillSummaries(ctx, sess.Mode, ws)
+	}
+	composed, err := h.s.promptComposer.Compose(ctx, memory.ComposeInput{
+		Mode:           sess.Mode,
+		Workspace:      ws,
+		Incognito:      sess.Incognito,
+		ApprovalPolicy: effectivePolicy,
+		SubagentRole:   sess.SubagentRole,
+		ActiveTools:    h.s.activeToolDescriptorsForSession(sess),
+		SkillSummaries: skillSummaries,
 	})
+	if err != nil {
+		return "", fmt.Errorf("session: compose system prompt: %w", err)
+	}
+	if composed != nil && strings.TrimSpace(composed.FullPrompt) != "" {
+		if explicitBlock != "" {
+			return composed.FullPrompt + "\n\n" + explicitBlock, nil
+		}
+		return composed.FullPrompt, nil
+	}
+	return explicitBlock, nil
+}
+
+func (h *nativeSessionHost) AttachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {
+	h.s.attachVisionImages(messages, ws)
+}
+
+func (h *nativeSessionHost) ResolveModel(ctx context.Context, cfg *config.EffectiveConfig, sess *sdk.Session) (sdk.ModelProvider, string, error) {
+	if h.s.modelResolver == nil {
+		return nil, "", errors.New("session: model resolver is not configured")
+	}
+	return h.s.modelResolver(ctx, cfg, sess)
+}
+
+func (h *nativeSessionHost) ToolSchemasForSession(sess *sdk.Session) []sdk.ToolSchema {
+	return h.s.toolSchemasForSession(sess)
+}
+
+func (h *nativeSessionHost) LookupTool(sess *sdk.Session, name string) (sdk.Tool, string) {
+	if h.s.toolReg == nil {
+		return nil, fmt.Sprintf("Tool %q is not registered.", name)
+	}
+	tool, ok := h.s.toolReg.Get(name)
+	if !ok {
+		return nil, fmt.Sprintf("Tool %q is not registered.", name)
+	}
+	if sess.Mode == sdk.SessionModeChat && !tool.AllowedInChat() {
+		return nil, fmt.Sprintf("Tool %q is not allowed in chat mode. Upgrade the session to task mode with a workspace first.", name)
+	}
+	wsScopeID := ""
+	if sess.Mode == sdk.SessionModeTask {
+		wsScopeID = sess.WorkspaceID
+	}
+	if _, allowedInScope := h.s.toolReg.GetForSession(name, sess.Mode, wsScopeID); !allowedInScope {
+		return nil, fmt.Sprintf("Tool %q is disabled or outside this session's workspace scope.", name)
+	}
+	if filter := h.s.toolFilterFor(sess.ID); filter != nil && !filter(tool, sess) {
+		return nil, fmt.Sprintf("Tool %q is not permitted in this session.", name)
+	}
+	return tool, ""
+}
+
+func (h *nativeSessionHost) MarkLLMSeenSeq(sessionID string, seq int64) {
+	if r := h.s.getRunner(sessionID); r != nil {
+		r.markLLMSeenSeq(seq)
+	}
+}
+
+func (h *nativeSessionHost) PublishApprovalUpdated(rec *approval.ApprovalRecord) {
+	if h.s.bus != nil && rec != nil {
+		h.s.bus.Publish(BusEvent{
+			Type:          BusEventApprovalUpdated,
+			SessionID:     rec.OriginSessionID,
+			RootSessionID: rec.SessionID,
+			Payload:       rec,
+		})
+	}
+}
+
+func (h *nativeSessionHost) ResolveMaxContextTokens(cfg *config.EffectiveConfig, providerID, model string) int {
+	return resolveMaxContextTokens(cfg, providerID, model)
 }
 
 func (s *Scheduler) buildExplicitSkillsBlock(ctx context.Context, sess *sdk.Session, ws *sdk.Workspace, history []sdk.ChatMessage) string {
 	if s == nil || s.skillLoader == nil || sess == nil || len(history) == 0 {
 		return ""
 	}
-	// Find the most recent user message to extract explicitly invoked `[Skill: <key>]` directives.
 	var lastUser string
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role == "user" {

@@ -62,6 +62,87 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, sess)
 		})
 
+		sessions.PATCH("/:id", func(c *gin.Context) {
+			var body struct {
+				Title          *string                    `json:"title"`
+				Incognito      *bool                      `json:"incognito"`
+				ModelOverride  *string                    `json:"model_override"`
+				ApprovalPolicy *sdk.SessionApprovalPolicy `json:"approval_policy"`
+				RuntimeID      *string                    `json:"runtime_id"`
+				Pinned         *bool                      `json:"pinned"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			ctx := c.Request.Context()
+			if body.Title != nil {
+				if err := svc.Sessions.UpdateTitle(ctx, sessID, *body.Title); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			}
+			if body.Incognito != nil {
+				if err := svc.Sessions.SetIncognito(ctx, sessID, *body.Incognito); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			}
+			if body.ModelOverride != nil {
+				if err := svc.Sessions.SetModelOverride(ctx, sessID, *body.ModelOverride); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			}
+			if body.ApprovalPolicy != nil {
+				if err := svc.Sessions.SetApprovalPolicy(ctx, sessID, *body.ApprovalPolicy); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			}
+			if body.RuntimeID != nil {
+				if err := svc.Sessions.SetRuntimeID(ctx, sessID, *body.RuntimeID); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			}
+			if body.Pinned != nil {
+				if err := svc.Sessions.SetPinned(ctx, sessID, *body.Pinned); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			}
+			sess, err := svc.Sessions.Get(ctx, sessID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, sess)
+		})
+
+		setRuntime := func(c *gin.Context) {
+			var body struct {
+				RuntimeID string `json:"runtime_id"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.SetRuntimeID(c.Request.Context(), sessID, body.RuntimeID); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/runtime", setRuntime)
+		sessions.PUT("/:id/runtime", setRuntime)
+
 		sessions.DELETE("/:id", func(c *gin.Context) {
 			if err := svc.Sessions.Delete(c.Request.Context(), c.Param("id")); err != nil {
 				respondServiceError(c, err)

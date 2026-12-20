@@ -115,10 +115,12 @@ type Session struct {
 	Incognito       bool                  `json:"incognito"`
 	HeadEventID     string                `json:"head_event_id,omitempty"`
 	Title           string                `json:"title"`
-	Status          SessionStatus         `json:"status"`
-	ModelOverride   string                `json:"model_override,omitempty"`
-	ApprovalPolicy  SessionApprovalPolicy `json:"approval_policy"`
-	Pinned          bool                  `json:"pinned"`
+	Status            SessionStatus         `json:"status"`
+	ModelOverride     string                `json:"model_override,omitempty"`
+	ApprovalPolicy    SessionApprovalPolicy `json:"approval_policy"`
+	RuntimeID         string                `json:"runtime_id,omitempty"`
+	ExternalSessionID string                `json:"external_session_id,omitempty"`
+	Pinned            bool                  `json:"pinned"`
 	PinnedAt        int64                 `json:"pinned_at,omitempty"`
 	CreatedAt       int64                 `json:"created_at"`
 	UpdatedAt       int64                 `json:"updated_at"`

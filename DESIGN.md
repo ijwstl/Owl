@@ -1,7 +1,7 @@
-# Owl — 详细技术设计文档（v1.1 / Phase 1 落地版）
+# Owl — 详细技术设计文档（v1.2 / 含 Phase 5 ACP 与局域网群聊设计）
 
-> **关联需求文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.4）  
-> **设计范围**：覆盖 Owl 整体核心底座契约（确保 Phase 2–4 平滑扩展），并针对 **Phase 1（纯 Go 内核与桌面闭环）** 细化到可直接编码的 DDL、实时配置热更新、分层提示词与防污染分级记忆、子智能体/长任务回调状态机、Wails v3 桥接与前端插槽架构。
+> **关联需求文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.5）  
+> **设计范围**：覆盖 Owl 整体核心底座契约（确保 Phase 2–5 平滑扩展），细化 Phase 1 核心实现，并在第 11–12 章补充 **Phase 5（纯 ACP 可插拔 `AgentRuntime` 与局域网多 Owl 联机群聊 / 注册中心演进）** 的完整协议、接口与存储设计。
 
 ---
 
@@ -776,3 +776,342 @@ export interface SlotRegistration {
 | **M1.3 事件流、并发调度、审批、子智能体与长任务回调** | `core/session`（Append-only `session_events`、Chat→Task 升级、无痕模式、多会话并发 `Scheduler`、JSONL/Markdown 导出）、`core/approval`（持久化挂起状态机 + 原子防重 + 断电重启恢复）、`core/jobs`（长耗时 `shell_exec` 自动后台化 + 完成回调唤醒/排队 + 重启孤儿检测）、`core/subagent`（Child Session 派发 + 审批冒泡 + 级联取消 + 深度限流）、`core/channel`（EventBus + 斜杠指令路由器） | 集成测试验证：3 会话并行不互锁；L3 挂起后模拟进程重启仍可批准续跑；长耗时 Shell 超过阈值自动转后台并在结束后回调唤醒 Agent；子智能体 L3 审批正确冒泡至主会话并随主会话级联取消 |
 | **M1.4 Wails v3 桌面外壳与前端工作台** | `cmd/owl`（Wails v3 入口、9 个 Services、系统托盘、`/plugins/*` CSP 中间件）、`builtin/channel-desktop`、`frontend/`（React+TS+Tailwind、三层 `SlotRegistry` 与 Keep-Alive 容器、三栏工作台、60fps 流式对话、Diff/命令审批卡、后台终端日志面板、Prompt 白盒预览、记忆工作台与待审收件箱、实时运行设置/导入导出/日志诊断页） | `wails3 dev` / `wails3 build` 在 macOS/Linux 成功运行；冷启动 < 1s；关闭窗口最小化到托盘；UI 正确显示锁定配置只读态与待审记忆提醒 |
 | **M1.5 端到端闭环验收** | 全链路手工 + 自动化回归验收 | 1. 实时修改模型超时/重试/日志级别与 `AGENTS.md`，下一轮立即生效无需重启；<br>2. 纯对话 `/bind` 升级多目录任务，同时并发跑 2 个会话 + 派发 1 个调研子智能体；<br>3. 触发长耗时 Shell（如 `sleep 15 && echo done`）自动转后台，结束后回调自动唤醒 Agent 回复；<br>4. 触发 L2 Diff 审批与 L3 Shell 审批，**重启 Owl 后挂起审批仍可批准续跑**；<br>5. 记忆工作台审核采纳候选记忆、直接编辑 `MEMORY.md`，并在无痕会话验证不读不写记忆；<br>6. 一键导出会话（JSONL/MD）、配置包（脱敏）与诊断日志包（`owl-diagnostics.zip`） |
+
+---
+
+## 11. Phase 5A：可插拔 Agent Runtime 与纯 ACP 标准协议设计（`core/runtime`）
+
+### 11.1 架构分层：从 ReAct 耦合到 `AgentRuntime` 抽象
+
+在现有架构中，`core/session/runner.go` 直接耦合了 Owl 自研 ReAct 循环（`PromptComposer` → `ModelProvider.ChatStream` → `tools.Registry` → `approval.Manager`）。Phase 5A 将「单轮执行引擎」从 `sessionRunner` 中抽离为独立的 **`AgentRuntime`** 接口：
+
+```text
+SessionScheduler（并发调度 / 队列 / 持久化 / 定时任务 / IM 渠道 / LAN 群聊）
+        │
+        ▼
+  sdk.AgentRuntime 接口（统一 Turn 生命周期 + 统一事件流）
+   ├── core/runtime/native  (OwlNativeRuntime：保留现有完整 ReAct、记忆、Skills、Subagent)
+   └── core/runtime/acp     (ACPAgentRuntime：纯 Go ACP JSON-RPC 2.0 over stdio 客户端)
+        ├── Preset: claude-code (claude-code-acp)
+        ├── Preset: codex       (codex-acp)
+        ├── Preset: gemini      (gemini --acp)
+        ├── Preset: dsh         (dsh --profile acp — DeepSeek Harness)
+        └── Custom ACP Command  (用户自定义命令 + 参数 + 环境变量)
+```
+
+> **设计原则**：坚持**纯 ACP 标准协议**，不在内核编写各家 CLI 的私有 stdout/JSONL 文本解析器；复用 `core/plugin/jsonrpc.go` 的纯 Go 双向 `stdio` JSON-RPC 2.0 传输与跨平台进程组回收机制，保持 `CGO_ENABLED=0`。
+
+### 11.2 核心 Go 接口与统一事件流（`pkg/sdk/runtime.go`）
+
+```go
+package sdk
+
+import "context"
+
+// AgentRuntime 抽象单个会话的一轮完整 Agent 执行（含思考、工具观测与权限回调）
+type AgentRuntime interface {
+	ID() string
+	Kind() string // "native" | "acp"
+	Capabilities(ctx context.Context) (RuntimeCapabilities, error)
+
+	// EnsureSession 为指定 Owl 会话建立或恢复底层运行态，返回需持久化的外部会话 ID（native 返回空串）
+	EnsureSession(ctx context.Context, spec RuntimeSessionSpec) (externalSessionID string, err error)
+
+	// RunTurn 执行单轮输入并通过 sink 持续输出统一流式事件
+	RunTurn(ctx context.Context, req RuntimeTurnRequest, sink RuntimeEventSink) (*RuntimeTurnResult, error)
+
+	// Cancel 中止正在运行的 Turn（ACP 映射为 session/cancel）
+	Cancel(ctx context.Context, sessionID, runID string) error
+
+	// Close 回收该会话关联的子进程/句柄
+	Close(ctx context.Context, sessionID string) error
+}
+
+type RuntimeCapabilities struct {
+	SupportsMultiRoot     bool     // ACP initialize 协商出的 additionalDirectories 能力
+	SupportsLoadSession   bool     // 是否支持 session/load 或 session/resume
+	SupportsMCPServers    bool     // 是否支持 session/new 透传 mcpServers
+	SupportsApprovalBridge bool    // 是否支持 session/request_permission 反向权限请求
+	AvailableModels       []string // 可选：外部 Agent 暴露的可切换模型列表
+}
+
+type RuntimeSessionSpec struct {
+	OwlSessionID      string
+	ExternalSessionID string
+	PrimaryCWD        string           // Workspace 首个可写路径
+	AdditionalDirs    []WorkspaceRoot  // 其余路径（含 Readonly 标记）
+	ModelOverride     string
+	ApprovalPolicy    ApprovalPolicy   // allow_all | smart_deny | ask
+	MCPServers        []MCPServerSpec  // 按需透传给 ACP Agent
+}
+```
+
+* **观测态工具事件（`Observed` 语义）**：
+  * `OwlNativeRuntime` 执行的工具调用保持现有 `tool_call` / `tool_result` 流程；
+  * `ACPAgentRuntime` 从 `session/update` 收到外部工具调用/进度/结果后，向 `session_events` 写入相同 `event_type`，但在 `payload_json` 中附加 `"observed": true, "runtime_id": "<id>"`。Owl 内核**绝不对 `observed: true` 的事件二次执行工具**，前端直接复用 `AITool` / `AIReasoning` / `SubagentTrace` 组件呈现完整轨迹。
+
+### 11.3 纯 ACP 协议映射与 Multi-root 多目录工作区处理
+
+#### 1. 协议生命周期映射
+
+| 阶段 | Owl → ACP Agent（JSON-RPC 请求） | ACP Agent → Owl（通知 / 反向请求） |
+| :--- | :--- | :--- |
+| **启动握手** | `initialize`（声明 Owl 客户端能力） | 返回 `agentCapabilities`（记录是否支持 `additionalDirectories`、`loadSession`、MCP 透传） |
+| **建会话/恢复** | `session/new`（或存在 `external_session_id` 时调用 `session/load` / `session/resume`） | 返回 `sessionId`，持久化到 `sessions.external_session_id` |
+| **执行对话** | `session/prompt`（携带本轮用户输入与附件上下文） | 持续推送 `session/update`（`agent_thought_chunk`、`agent_message_chunk`、`tool_call`、`tool_call_update`、`plan`） |
+| **权限审批桥接** | 返回 `session/request_permission` 裁决结果（`allow_once` / `allow_always` / `reject_once` 等） | 反向发起 `session/request_permission` → Owl 映射为 `approval.Ticket` |
+| **中断取消** | `session/cancel` | 结束当前 Turn 并返回 `stopReason: "cancelled"` |
+
+#### 2. Multi-root 多目录工作区（对应 Zed Add Folder 与 ACP 规范）
+
+ACP 协议已通过 **Additional Workspace Roots RFD** 正式支持多目录工作区，Owl 的 `workspaces` + `workspace_paths` 与之对齐策略如下：
+
+1. **主目录与附加目录映射**：
+   * 选取当前 Project 的首个 `readonly = 0` 路径作为 `cwd`（若全部只读则取首个路径）；
+   * 其余所有关联路径按序组成 `additionalDirectories: []string`。
+2. **能力协商与降级策略**：
+   * **标准路径（Agent 声明支持 `additionalDirectories`）**：直接在 `session/new` / `session/load` / `session/resume` 中传递 `cwd` + `additionalDirectories`：
+     ```json
+     {
+       "jsonrpc": "2.0",
+       "id": 2,
+       "method": "session/new",
+       "params": {
+         "cwd": "/work/frontend",
+         "additionalDirectories": ["/work/shared-types", "/work/api-docs"],
+         "mcpServers": []
+       }
+     }
+     ```
+   * **老版本 Adapter 兼容降级（未声明支持 `additionalDirectories`）**：
+     * 仅传递主 `cwd`；
+     * 若当前预设配置了可选的附加目录启动参数模板（如 Claude Code 适配器支持透传 `--add-dir <path>`），则在拉起子进程时按模板注入；
+     * 若预设无降级参数，则在会话顶部与运行详情栏清晰提示「当前 ACP 引擎仅支持单主目录，已挂载主路径 `<name>`」，避免静默丢路径误导用户。
+3. **只读路径二次守卫（Read-only Enforcement）**：
+   * 因 ACP `additionalDirectories` 仅传递路径数组而不携带只读标志，当 ACP Agent 发起 `session/request_permission` 且目标文件路径落入 `workspace_paths.readonly = 1` 目录下的写/删操作时，Owl 权限桥接层强制将其升级为 **L3 高危人工审批**（即便是 `smart_deny` 模式也不自动放行），并高亮提示「目标位于项目只读路径」。
+
+### 11.4 审批桥接策略
+
+当 `ACPAgentRuntime` 收到 `session/request_permission` 时，统一路由至 Owl 的策略判定器（复用于桌面会话、定时任务与局域网群聊）：
+
+* **`allow_all`（全自动）**：自动选择协议允许的放行选项直接应答（写入审计日志）；
+* **`smart_deny`（智能）**：若请求归类为只读/工作区内低风险操作（且不在 `readonly = 1` 路径内），自动放行；涉及写文件、删除、Shell 执行或越界访问时，挂起并创建持久化审批单推送给桌面端/IM 端；
+* **`ask`（审批模式）**：一律挂起等待用户审批卡片确认后再回传 JSON-RPC 响应。
+
+### 11.5 数据库增量迁移（`migrations/007_agent_runtimes.sql`）
+
+```sql
+-- 1. 用户配置/内置的 ACP Runtime 注册表
+CREATE TABLE IF NOT EXISTS agent_runtimes (
+    id              TEXT PRIMARY KEY,          -- 如 'owl-native', 'acp-claude', 'acp-codex', 'acp-gemini', 'acp-dsh'
+    name            TEXT NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('native', 'acp')),
+    preset          TEXT NOT NULL DEFAULT '',  -- 'claude_code' | 'codex' | 'gemini' | 'dsh' | 'custom'
+    command         TEXT NOT NULL DEFAULT '',  -- 如 'dsh', 'gemini', 'claude-code-acp'
+    args_json       TEXT NOT NULL DEFAULT '[]',-- 如 '["--profile","acp"]'
+    env_json        TEXT NOT NULL DEFAULT '{}',-- 非敏感附加环境变量（敏感凭证仍走系统密钥链）
+    add_dir_flag    TEXT NOT NULL DEFAULT '',  -- 可选降级参数，如 '--add-dir'
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+
+-- 2. sessions 表扩展 Runtime 绑定与外部会话映射
+ALTER TABLE sessions ADD COLUMN runtime_id TEXT NOT NULL DEFAULT 'owl-native';
+ALTER TABLE sessions ADD COLUMN external_session_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_sessions_runtime ON sessions(runtime_id);
+```
+
+---
+
+## 12. Phase 5B & 5C：局域网多 Owl 联机群聊与注册中心设计（`core/lanroom`）
+
+### 12.1 架构核心：发现层与房间层解耦（三阶段平滑演进）
+
+为保证 Phase 5B（Host 零部署）能零返工平滑演进到 Phase 5C（内网注册中心 + 按需中继），系统严格解耦为 **Discovery（发现层）** 与 **Transport / RoomHub（房间层）**：
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    PeerDiscovery 发现层（可插拔）                         │
+│  [Phase 5B] 手动邀请码 + 局域网 mDNS 广播发现 (纯 Go)                     │
+│  [Phase 5C] RegistryClient（连接内网 owl-registry，心跳上线 + 通讯录拉群） │
+└─────────────────────────────────┬───────────────────────────────────────┘
+                                  │ 解析出 RoomEndpoint + JoinToken
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│               RoomTransport & RoomHub 房间层（同一套 WS 协议）            │
+│  [Phase 5B & 5C-1] Host-Spoke：建群同事的 Owl 内置 RoomHub，其余直连房主   │
+│  [Phase 5C-2 可选] owl-relay：将同一 core/lanroom/hub 独立编译为无头中继   │
+└─────────────────────────────────┬───────────────────────────────────────┘
+                                  │ 复用 builtin/channel-lan-room 适配器
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│          各同事本机 Owl（每台电脑独立执行、独立项目路径、独立审批）         │
+│  [Session (type='lan_group', workspace_id=本机项目)] -> [AgentRuntime]   │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+* 复用项目已引入的纯 Go WebSocket 库 `github.com/coder/websocket`，全程 `CGO_ENABLED=0`。
+* 在每个参与节点视角下，局域网群聊本质上对应一个**绑定本机 1 个 Workspace 的独立会话**（`session_type = 'lan_group'`），历史消息在各端本地 SQLite 独立持久化；**房间解散后仅将房间状态置为 `ended`（只读归档），不自动删除本地会话记录**，由用户自行决定去留。
+
+### 12.2 统一用户身份层与登录接口预留（User vs Peer 分离）
+
+为确保个人免登录模式能够无缝演进到企业内部 **SSO（OIDC）** 或 **LDAP/AD** 认证体系，群聊与全局审计严格将**「真实用户（User）」**与**「本机运行节点（Peer）」**解耦：
+
+1. **`pkg/sdk` 身份契约扩展（向后兼容现有 `AuthProvider`）**：
+   * 扩展 `sdk.UserSession`：在现有 `UserID`、`DisplayName`、`Email`、`AccessToken` 基础上补齐 **`UserName`（登录账号，如 LDAP `uid` / SSO `preferred_username`）**、`AuthProvider`（`local` | `oidc` | `ldap`）、`Department`、`AvatarURL`；
+   * 预留可选接口 `sdk.IdentityTokenVerifier`（`VerifyIdentityToken(ctx, token) (*UserIdentityClaim, error)`）：在企业开启统一登录后，Host RoomHub 与 `owl-registry` 可直接校验节点携带的登录令牌，防止局域网内通过篡改昵称冒充其他同事。
+2. **本地模式与企业模式统一落库（`users` 表）**：
+   * **本地模式（`auth_provider = 'local'`）**：首次启动自动生成稳定的 `user_id`（如 `local_<ulid>`），默认取操作系统用户名初始化 `user_name` 与 `display_name`（用户可在个人资料设置中修改）；
+   * **企业登录模式（`auth_provider = 'oidc' | 'ldap'`）**：通过 `AuthProvider.Login()` 登录后，将企业权威的 `user_id`（工号 / SSO `sub` / LDAP `uid`）、`user_name`、`display_name`、`email`、`department` 写入/更新同一张 `users` 表（`is_local = 1`）；
+   * 同事通过局域网群聊或注册中心同步来的他人名片，也以缓存行形式落入 `users`（`is_local = 0`），用于离线历史展示、同人多设备聚合与 `approvals.operator_id` / `AuditSink` 全链路归口。
+
+### 12.3 安全边界与节点名片（Zero RCE）
+
+1. **绝不暴露远程工具接口**：房间协议**不包含**任何 `tool_call` / `exec` / `fs_read` 类指令，仅流转聊天消息、`@` 路由元数据、状态同步与用户/Agent 主动发出的文本摘要或接口契约附件。
+2. **PeerCard（安全名片：用户身份 + 节点能力，不含本地路径）**：
+   ```json
+   {
+     "peer_id": "peer_01J...",
+     "user": {
+       "user_id": "emp_1024",
+       "user_name": "wangqi",
+       "display_name": "王同学",
+       "department": "交易研发部",
+       "avatar_url": "",
+       "auth_provider": "oidc"
+     },
+     "agent_handle": "order-api",
+     "project_name": "order-service",
+     "project_summary": "订单中心后端 Go 微服务与数据库 Schema",
+     "runtime_label": "Codex (ACP)",
+     "state": "online"
+   }
+   ```
+   `state` 枚举：`online` | `thinking` | `waiting_approval` | `draft_pending` | `offline`。成员栏可直观看到「真实同事（含账号消歧）+ 所管项目 + 使用引擎 + 当前状态」。
+
+### 12.4 WebSocket 房间协议帧（`core/lanroom/protocol.go`）
+
+房主（或未来 `owl-relay`）是该房间消息序号 `seq` 的**唯一权威定序源**，彻底消除 P2P 乱序与脑裂：
+
+| 帧类型 (`type`) | 方向 | 说明 |
+| :--- | :--- | :--- |
+| `room.join` | Peer → Hub | 携带 `join_token`、可选企业身份令牌 `auth_token`（开启企业校验时由 Hub 核验 `user_id`）、`PeerCard` 与 `last_seq`（断线重连断点） |
+| `room.snapshot` | Hub → Peer | 返回房间元信息、当前成员 `PeerCard[]` 及 `seq > last_seq` 的增量补齐消息 |
+| `room.peer_state` | 双向广播 | 成员上下线、修改名片、`thinking` / `waiting_approval` 状态同步 |
+| `room.msg_post` | Peer → Hub | 发送消息，含 `client_msg_id`（幂等去重）、`sender_user_id`、`sender_user_name`、`sender_display_name`、`sender_peer_id`、`sender_kind`（`human` \| `agent`）、`mentions`（`[]handle`）、`hop_count`、`content`、`attachments` |
+| `room.msg_broadcast` | Hub → All | Hub 校验并分配单调递增 `seq` 与服务端时间戳后广播给全员（含发送方 ACK） |
+| `room.invite_push` | Registry / Hub → Peer | Phase 5C 注册中心在线拉群通知（携带邀请人 `user_id`/`display_name`），被邀请同事本机弹窗选择绑定项目后一键加入 |
+| `room.dissolve` | Host → All | 房主解散房间，各节点将本地 `lan_rooms.status` 置为 `ended`，**完整保留本地会话记录** |
+
+### 12.5 视角投影、路由门控与三档协同策略
+
+#### 1. 视角投影（Perspective Projection）
+当本机 Owl 被群里 `@` 唤醒执行 `AgentRuntime.RunTurn` 时，系统自动将群聊事件流投影为当前节点的模型上下文：
+* 群系统注入（房间花名册）：注入所有在线成员的 `display_name (user_name)`、`@handle`、`project_name`、`project_summary` 与当前节点自身身份声明；
+* **本机 Agent 自己发过的消息** → 映射为 `assistant` 角色；
+* **其他同事（Human）与其他同事的 Owl（Agent）发的消息** → 统一映射为 `user` 角色并附带结构化前缀：
+  * `[张同学 (zhangsan) · Human]: 请 @order-api 给创建订单接口新增 tracking_no 字段`
+  * `[@web-fe · Agent · 归属: 李同学 (lisi) · frontend-web]: 已同步前端类型，请确认返回结构`
+* 本地工具执行轨迹与思考过程默认仅保留在本机 `session_events` 中用于本机审查与后续续跑，**不会自动刷屏到群里**；仅最终回复（或用户手动分享的摘要/Diff）作为 `room.msg_post` 外发。
+
+#### 2. 路由门控与环路熔断（Loop Guard）
+* **显式 `@` 唤醒**：默认仅当消息 `mentions` 命中本机 `agent_handle` 或 `@all` 时才触发本机 Owl；普通人类闲聊仅落库同步上下文，不消耗 Token。
+* **环路熔断 (`max_auto_hops`，房间可配，默认 3)**：
+  * 人类发出的消息 `hop_count = 0`；
+  * 由某条消息自动触发的 Agent 回复继承 `hop_count = trigger.hop_count + 1`；
+  * 当收到的 Agent 消息 `hop_count >= max_auto_hops` 且再次 `@` 本机时，**停止自动触发**，在群消息下展示熔断提示，等待任意人类发言将 `hop_count` 重置为 `0`。
+
+#### 3. 复用三档权限策略（`allow_all` / `smart_deny` / `ask`）
+
+每个同事在加入房间时可独立为本机节点设置（并随时在群顶栏切换）本机的群聊策略：
+
+| 策略档位 | 被 `@` 触发接收 | 本机工具调用（Native / ACP 统一） | 回复外发到群聊 |
+| :--- | :--- | :--- | :--- |
+| **`ask`（审批模式）** | 弹出本机任务确认（拒绝则不运行） | 所有写/高危工具走本机审批卡片 | 进入 `draft_pending` 草稿态，**本机同事预览/微调并点确认后才发到群里** |
+| **`smart_deny`（智能，默认）** | 自动接收并启动只读分析 | 只读自动放行；写文件/写命令/只读路径写操作走本机审批 | 若本轮仅涉及只读分析则自动发出；若本轮修改了代码或触发过 L2/L3 审批，可选自动发摘要或先草稿确认 |
+| **`allow_all`（全自动）** | 自动接收并执行 | 按本机工作区边界自动放行 | 自动发回群聊（仍严格受 `max_auto_hops` 熔断保护） |
+
+### 12.6 可选注册中心契约（Phase 5C：`owl-registry`）
+
+注册中心是一个**无状态内存态（或轻量 SQLite）纯 Go HTTP/WS 服务**，**不经过、不存储任何群聊内容**：
+* `POST /api/v1/register`：同事 Owl 启动且配置了 `registry_url` + 团队 `registry_token`（或企业 SSO/LDAP `auth_token`）后上报 `PeerCard`（含 `user_id`/`user_name`/`display_name`/`department`、可公开的项目列表摘要与局域网可达地址 `lan_addr`）；若开启企业认证，服务端通过 `IdentityTokenVerifier` 强校验 `user_id` 与令牌一致；
+* `POST /api/v1/heartbeat`：每 15s 续租，45s 无心跳自动摘除离线；
+* `GET /api/v1/peers?q=<keyword>&department=<dept>`：支持按 `user_name`、`display_name`、`department` 或 `project_name` 检索在线同事，按 `user_id` 聚合展示其名下在线的 Owl 节点供建群弹窗勾选；
+* `POST /api/v1/invite`（经 WS 下行通知目标节点）：建群房主向选定在线同事推送入群邀请（携带房主 `ws://` 地址与一次性 `join_token`），目标同事确认并选定本机绑定项目后直连房主 RoomHub。
+
+### 12.7 数据库增量迁移（`migrations/008_users_and_lan_rooms.sql`）
+
+```sql
+-- 1. 统一用户身份表（兼容 local 免登录 + 企业 OIDC SSO / LDAP；兼作群聊同事身份缓存）
+CREATE TABLE IF NOT EXISTS users (
+    user_id          TEXT PRIMARY KEY,          -- local_<ulid> 或企业权威工号 / SSO sub / LDAP uid
+    auth_provider    TEXT NOT NULL DEFAULT 'local'
+                     CHECK (auth_provider IN ('local', 'oidc', 'ldap', 'custom')),
+    external_subject TEXT NOT NULL DEFAULT '',  -- 外部身份源唯一标识（如 OIDC iss+sub / LDAP DN）
+    user_name        TEXT NOT NULL,             -- 登录账号/唯一句柄（如 wangqi）
+    display_name     TEXT NOT NULL,             -- 展示姓名（如 王同学）
+    email            TEXT NOT NULL DEFAULT '',
+    department       TEXT NOT NULL DEFAULT '',
+    avatar_url       TEXT NOT NULL DEFAULT '',
+    is_local         INTEGER NOT NULL DEFAULT 0,-- 1 = 当前本机登录身份，0 = 同步缓存的远端同事
+    last_login_at    INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_users_local ON users(is_local);
+CREATE INDEX IF NOT EXISTS idx_users_username ON users(user_name);
+
+-- 2. 局域网群聊房间元信息（与本地独立群聊会话 1:1 绑定，关联本机 users 身份）
+CREATE TABLE IF NOT EXISTS lan_rooms (
+    room_id             TEXT PRIMARY KEY,
+    session_id          TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+    workspace_id        TEXT NOT NULL REFERENCES workspaces(id) ON DELETE RESTRICT,
+    local_user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
+    role                TEXT NOT NULL CHECK (role IN ('host', 'peer')),
+    room_name           TEXT NOT NULL,
+    hub_url             TEXT NOT NULL DEFAULT '',     -- Host 模式存本机监听地址，Peer 存房主 WS 地址
+    join_token_ref      TEXT NOT NULL DEFAULT '',     -- 密钥链引用键（不存明文 Token）
+    local_peer_id       TEXT NOT NULL,
+    local_agent_handle  TEXT NOT NULL,
+    approval_policy     TEXT NOT NULL DEFAULT 'smart_deny'
+                        CHECK (approval_policy IN ('allow_all', 'smart_deny', 'ask')),
+    max_auto_hops       INTEGER NOT NULL DEFAULT 3,
+    last_synced_seq     INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active', 'disconnected', 'ended')),
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+
+-- 3. 房间成员缓存表（绑定 user_id，支持同人多机节点、离线历史展示与姓名消歧）
+CREATE TABLE IF NOT EXISTS lan_room_peers (
+    room_id         TEXT NOT NULL REFERENCES lan_rooms(room_id) ON DELETE CASCADE,
+    peer_id         TEXT NOT NULL,
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
+    user_name       TEXT NOT NULL,
+    display_name    TEXT NOT NULL,
+    agent_handle    TEXT NOT NULL,
+    project_name    TEXT NOT NULL DEFAULT '',
+    project_summary TEXT NOT NULL DEFAULT '',
+    runtime_label   TEXT NOT NULL DEFAULT '',
+    state           TEXT NOT NULL DEFAULT 'offline',
+    last_seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (room_id, peer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lan_room_peers_user ON lan_room_peers(room_id, user_id);
+
+-- 4. sessions 表扩展会话类型（向后兼容现有 chat/task）
+-- 注：在 session 现有 mode 约束外新增 session_kind 字段避免重建表破坏外键
+ALTER TABLE sessions ADD COLUMN session_kind TEXT NOT NULL DEFAULT 'standard'
+    CHECK (session_kind IN ('standard', 'lan_group'));
+CREATE INDEX IF NOT EXISTS idx_sessions_kind ON sessions(session_kind);
+```
+
+### 12.8 Phase 5 分期验收清单
+
+| 里程碑 | 核心产物 | 验收标准 |
+| :--- | :--- | :--- |
+| **M5.1 纯 ACP AgentRuntime** | `pkg/sdk/runtime.go`、`core/runtime/native`、`core/runtime/acp`、迁移 `007`、内置 4 大预设（Claude Code / Codex / Gemini / DSH）与设置页探活、多根目录 `additionalDirectories` 协商与只读守卫、审批桥接 | 1. 同一 Owl 中可并发跑 1 个 Owl Native 会话 + 1 个 ACP 会话（如 `dsh --profile acp` 或 `claude-code-acp`）；<br>2. Multi-root 项目正确协商透传 `cwd` + `additionalDirectories`（不支持时清晰提示或降级）；<br>3. ACP 写文件/执行命令命中 Owl 审批卡片，取消与重启行为一致；<br>4. `CGO_ENABLED=0 go test ./core/... ./pkg/... ./builtin/...` 全绿 |
+| **M5.2 局域网群聊（Host 模式）** | `users` 统一用户表与 `sdk.UserSession`/`IdentityTokenVerifier` 扩展、`core/lanroom`（协议、内置 RoomHub、Peer 客户端、mDNS 发现）、`builtin/channel-lan-room`、迁移 `008`、视角投影与 `max_auto_hops` 熔断、三档策略与外发草稿确认 UI | 1. 本地模式自动生成稳定 `users` 身份，群聊消息与名片清晰展示 `display_name (user_name)` 与 `@handle`/项目归属；<br>2. 局域网 2–3 台电脑各绑定本机不同项目入群（至少混用 1 个 Owl Native + 1 个 ACP Runtime）；<br>3. `@` 同事 Owl 后仅在对方本机执行、审批弹在对方屏幕，且不暴露本地路径；<br>4. 连续互 `@` 超过 `max_auto_hops` 正确熔断暂停；<br>5. 房主解散房间后，所有节点本地群聊会话完整保留为只读历史，可手动删除 |
+| **M5.3 注册中心与中继演进** | `cmd/owl-registry`（支持按人/部门检索与可选企业 Token 核验的在线通讯录及入群推送）、前端注册中心设置与在线同事勾选建群；按需抽取 `cmd/owl-relay` | 配置同一注册中心后，同事 Owl 上线自动按 `user_id`/`user_name` 聚合可见、搜索同事勾选即可拉群无需手动复制 IP；接入 SSO/LDAP 时令牌校验防冒名生效；切换至独立 Relay 节点时群聊消息流与断线补拉 0 改动兼容 |

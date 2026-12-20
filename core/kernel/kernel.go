@@ -29,6 +29,8 @@ import (
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/plugin"
 	"github.com/owl-agent/owl/core/retrieval"
+	owlruntime "github.com/owl-agent/owl/core/runtime"
+	"github.com/owl-agent/owl/core/runtime/acp"
 	"github.com/owl-agent/owl/core/schedule"
 	"github.com/owl-agent/owl/core/session"
 	"github.com/owl-agent/owl/core/skill"
@@ -80,6 +82,7 @@ type Kernel struct {
 	Bus            *session.EventBus
 	Sessions       *session.Store
 	Scheduler      *session.Scheduler
+	Runtimes       *owlruntime.Registry
 	Schedules      *schedule.Manager
 	Subagents      *subagent.Orchestrator
 	Gateway        *channel.Gateway
@@ -543,6 +546,59 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	})
 	k.Scheduler = scheduler
 
+	runtimeReg := owlruntime.NewRegistry()
+	runtimeReg.Register(scheduler.NativeRuntime())
+	runtimeReg.SetResolver(func(rCtx context.Context, runtimeID string) (sdk.AgentRuntime, error) {
+		cfg, err := db.GetRuntime(rCtx, runtimeID)
+		if err != nil {
+			return nil, err
+		}
+		if !cfg.Enabled {
+			return nil, fmt.Errorf("runtime %q is disabled", cfg.ID)
+		}
+		if cfg.Kind == sdk.RuntimeKindNative {
+			return scheduler.NativeRuntime(), nil
+		}
+		if cfg.Kind == sdk.RuntimeKindACP {
+			return acp.New(acp.Options{
+				Config:         *cfg,
+				ClientVersion:  appVersion,
+				Logger:         logMgr.ForContext(kernelCtx, "acp"),
+				ApprovalBridge: &kernelACPApprovalBridge{k: k},
+				AuditSink:      auditSink,
+			}), nil
+		}
+		return nil, fmt.Errorf("unsupported runtime kind %q", cfg.Kind)
+	})
+	k.Runtimes = runtimeReg
+	scheduler.SetRuntimeResolver(runtimeReg.Get)
+	scheduler.SetMCPServerProvider(func(mCtx context.Context, ws *sdk.Workspace) []sdk.MCPServerSpec {
+		if mcpMgr == nil {
+			return nil
+		}
+		mode := sdk.SessionModeChat
+		if ws != nil {
+			mode = sdk.SessionModeTask
+		}
+		active := mcpMgr.ActiveServersForSession(mCtx, mode, ws)
+		if len(active) == 0 {
+			return nil
+		}
+		specs := make([]sdk.MCPServerSpec, 0, len(active))
+		for _, srv := range active {
+			specs = append(specs, sdk.MCPServerSpec{
+				Name:    srv.Name,
+				Type:    srv.Transport,
+				Command: srv.Command,
+				Args:    append([]string(nil), srv.Args...),
+				Env:     srv.Env,
+				URL:     srv.URL,
+				Headers: srv.Headers,
+			})
+		}
+		return specs
+	})
+
 	// 9. SubagentOrchestrator + spawn_subagent tool registration.
 	subagents := subagent.NewOrchestrator(scheduler, jobMgr, cfgMgr)
 	toolReg.Register(subagent.NewSpawnTool(subagents))
@@ -738,6 +794,9 @@ func (k *Kernel) Close() error {
 		}
 		if k.Plugins != nil {
 			recordErr(k.Plugins.Close())
+		}
+		if k.Runtimes != nil {
+			k.Runtimes.CloseAll(closeCtx)
 		}
 
 		// 2. Kill all running background jobs cleanly before cancelling kernelCtx so shell

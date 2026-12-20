@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Bot,
   Cpu,
   Radio,
   SlidersHorizontal,
@@ -13,12 +14,19 @@ import { useOwlStore } from '../store/useOwlStore';
 import { useSlotEntries } from '../slots/registry';
 import { SlotHost } from '../slots/SlotHost';
 import { ModelsSettingsTab } from './settings/ModelsSettingsTab';
+import { AgentRuntimesTab } from './settings/AgentRuntimesTab';
 import { ChannelsSettingsTab } from './settings/ChannelsSettingsTab';
 import { RuntimeSettingsTab } from './settings/RuntimeSettingsTab';
 import { PortabilityTab } from './settings/PortabilityTab';
 import { DiagnosticsTab } from './settings/DiagnosticsTab';
 
-type BuiltinSettingsTab = 'models' | 'channels' | 'runtime' | 'portability' | 'diagnostics';
+type BuiltinSettingsTab =
+  | 'models'
+  | 'agent_runtimes'
+  | 'channels'
+  | 'runtime'
+  | 'portability'
+  | 'diagnostics';
 
 export const SettingsView: React.FC = () => {
   const { t } = useTranslation();
@@ -38,6 +46,11 @@ export const SettingsView: React.FC = () => {
 
   const builtinTabs: Array<{ id: BuiltinSettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'models', label: t('settings.tabModels'), icon: <Cpu className="h-4 w-4" /> },
+    {
+      id: 'agent_runtimes',
+      label: t('settings.tabAgentRuntimes'),
+      icon: <Bot className="h-4 w-4" />,
+    },
     { id: 'channels', label: t('settings.tabChannels'), icon: <Radio className="h-4 w-4" /> },
     {
       id: 'runtime',
@@ -146,6 +159,7 @@ export const SettingsView: React.FC = () => {
           }`}
         >
           {activeTab === 'models' && <ModelsSettingsTab />}
+          {activeTab === 'agent_runtimes' && <AgentRuntimesTab />}
           {activeTab === 'channels' && <ChannelsSettingsTab />}
           {activeTab === 'runtime' && <RuntimeSettingsTab />}
           {activeTab === 'portability' && <PortabilityTab />}

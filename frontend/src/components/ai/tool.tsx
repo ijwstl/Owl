@@ -137,6 +137,14 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
     call.tool_name === 'fs_edit' ||
     call.tool_name === 'fs_delete';
   const openFilePreview = useOwlStore((s) => s.openFilePreview);
+  const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
+  const observedRuntimeLabel = useMemo(() => {
+    const rtId = call.runtime_id || result?.runtime_id;
+    if (!call.observed && !result?.observed) return '';
+    if (!rtId) return 'ACP';
+    const found = agentRuntimes.find((r) => r.id === rtId);
+    return found?.name || rtId;
+  }, [call.observed, call.runtime_id, result?.observed, result?.runtime_id, agentRuntimes]);
 
   return (
     <Collapsible
@@ -166,6 +174,14 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
               <Wrench className="h-3.5 w-3.5 text-ink-muted shrink-0" />
             )}
             <span className="font-mono font-medium text-ink shrink-0">{call.tool_name}</span>
+            {observedRuntimeLabel && (
+              <span
+                className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
+                title={t('runtimes.observedBadgeTooltip')}
+              >
+                {observedRuntimeLabel}
+              </span>
+            )}
             {argPreview &&
               (isFileTool ? (
                 <span

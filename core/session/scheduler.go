@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"github.com/owl-agent/owl/core/jobs"
 	"github.com/owl-agent/owl/core/logging"
 	"github.com/owl-agent/owl/core/memory"
+	"github.com/owl-agent/owl/core/runtime/native"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/core/tools"
 	"github.com/owl-agent/owl/core/workspace"
@@ -61,51 +63,77 @@ type SkillSummaryProvider func(ctx context.Context, mode sdk.SessionMode, ws *sd
 // SkillInstructionLoader resolves full SKILL.md instructions for an explicitly invoked `/skill` key.
 type SkillInstructionLoader func(ctx context.Context, nameOrKey string, mode sdk.SessionMode, ws *sdk.Workspace) (string, error)
 
+// RuntimeResolver resolves a configured sdk.AgentRuntime by its runtime ID.
+type RuntimeResolver func(ctx context.Context, runtimeID string) (sdk.AgentRuntime, error)
+
+// MCPServerProvider resolves active MCP server descriptors to forward to external runtimes.
+type MCPServerProvider func(ctx context.Context, ws *sdk.Workspace) []sdk.MCPServerSpec
+
+// LiveApprovalInput describes a live permission approval requested by an in-flight external runtime
+// (such as ACP session/request_permission) that waits for user resolution before replying.
+type LiveApprovalInput struct {
+	SessionID     string
+	RunID         string
+	SourceChannel string
+	SourceID      string
+	ToolCallID    string
+	ToolName      string
+	RiskLevel     sdk.RiskLevel
+	Summary       json.RawMessage
+	Args          json.RawMessage
+}
+
 // SchedulerDeps bundles all microkernel collaborators wired into a Scheduler.
 type SchedulerDeps struct {
-	DB             *storage.DB
-	Store          *Store
-	CfgMgr         *config.Manager
-	LogMgr         *logging.Manager
-	WsMgr          *workspace.Manager
-	ToolReg        *tools.Registry
-	HookPipe       *hook.Pipeline
-	ApprovalMgr    *approval.Manager
-	JobMgr         *jobs.Manager
-	PromptComposer *memory.PromptComposer
-	SkillSummaries SkillSummaryProvider
-	SkillLoader    SkillInstructionLoader
-	Bus            *EventBus
-	ModelResolver  ModelResolver
-	DataDir        string
-	AppCtx         context.Context
+	DB                *storage.DB
+	Store             *Store
+	CfgMgr            *config.Manager
+	LogMgr            *logging.Manager
+	WsMgr             *workspace.Manager
+	ToolReg           *tools.Registry
+	HookPipe          *hook.Pipeline
+	ApprovalMgr       *approval.Manager
+	JobMgr            *jobs.Manager
+	PromptComposer    *memory.PromptComposer
+	SkillSummaries    SkillSummaryProvider
+	SkillLoader       SkillInstructionLoader
+	Bus               *EventBus
+	ModelResolver     ModelResolver
+	RuntimeResolver   RuntimeResolver
+	MCPServerProvider MCPServerProvider
+	DataDir           string
+	AppCtx            context.Context
 }
 
 // Scheduler orchestrates concurrent multi-session execution: distinct sessions run completely
 // in parallel, while work items targeting the same sessionID execute serially in FIFO order.
 type Scheduler struct {
-	db             *storage.DB
-	store          *Store
-	cfgMgr         *config.Manager
-	logMgr         *logging.Manager
-	wsMgr          *workspace.Manager
-	toolReg        *tools.Registry
-	hookPipe       *hook.Pipeline
-	approvalMgr    *approval.Manager
-	jobMgr         *jobs.Manager
-	promptComposer *memory.PromptComposer
-	skillSummaries SkillSummaryProvider
-	skillLoader    SkillInstructionLoader
-	bus            *EventBus
-	modelResolver  ModelResolver
-	dataDir        string
-	appCtx         context.Context
+	db                *storage.DB
+	store             *Store
+	cfgMgr            *config.Manager
+	logMgr            *logging.Manager
+	wsMgr             *workspace.Manager
+	toolReg           *tools.Registry
+	hookPipe          *hook.Pipeline
+	approvalMgr       *approval.Manager
+	jobMgr            *jobs.Manager
+	promptComposer    *memory.PromptComposer
+	skillSummaries    SkillSummaryProvider
+	skillLoader       SkillInstructionLoader
+	bus               *EventBus
+	modelResolver     ModelResolver
+	runtimeResolver   RuntimeResolver
+	mcpServerProvider MCPServerProvider
+	nativeRuntime     *native.Runtime
+	dataDir           string
+	appCtx            context.Context
 
-	mu          sync.Mutex
-	runners     map[string]*sessionRunner
-	toolFilters map[string]ToolFilter
-	autoTitling map[string]struct{}
-	compacting  map[string]struct{}
+	mu              sync.Mutex
+	runners         map[string]*sessionRunner
+	toolFilters     map[string]ToolFilter
+	autoTitling     map[string]struct{}
+	compacting      map[string]struct{}
+	approvalWaiters map[string]chan *approval.ApprovalRecord
 }
 
 // NewScheduler constructs a multi-session Scheduler and attaches EventBus/callback bridges
@@ -127,27 +155,35 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 	}
 
 	s := &Scheduler{
-		db:             deps.DB,
-		store:          store,
-		cfgMgr:         deps.CfgMgr,
-		logMgr:         deps.LogMgr,
-		wsMgr:          deps.WsMgr,
-		toolReg:        deps.ToolReg,
-		hookPipe:       deps.HookPipe,
-		approvalMgr:    deps.ApprovalMgr,
-		jobMgr:         deps.JobMgr,
-		promptComposer: deps.PromptComposer,
-		skillSummaries: deps.SkillSummaries,
-		skillLoader:    deps.SkillLoader,
-		bus:            bus,
-		modelResolver:  deps.ModelResolver,
-		dataDir:        strings.TrimSpace(deps.DataDir),
-		appCtx:         appCtx,
-		runners:        make(map[string]*sessionRunner),
-		toolFilters:    make(map[string]ToolFilter),
-		autoTitling:    make(map[string]struct{}),
-		compacting:     make(map[string]struct{}),
+		db:                deps.DB,
+		store:             store,
+		cfgMgr:            deps.CfgMgr,
+		logMgr:            deps.LogMgr,
+		wsMgr:             deps.WsMgr,
+		toolReg:           deps.ToolReg,
+		hookPipe:          deps.HookPipe,
+		approvalMgr:       deps.ApprovalMgr,
+		jobMgr:            deps.JobMgr,
+		promptComposer:    deps.PromptComposer,
+		skillSummaries:    deps.SkillSummaries,
+		skillLoader:       deps.SkillLoader,
+		bus:               bus,
+		modelResolver:     deps.ModelResolver,
+		runtimeResolver:   deps.RuntimeResolver,
+		mcpServerProvider: deps.MCPServerProvider,
+		dataDir:           strings.TrimSpace(deps.DataDir),
+		appCtx:            appCtx,
+		runners:           make(map[string]*sessionRunner),
+		toolFilters:       make(map[string]ToolFilter),
+		autoTitling:       make(map[string]struct{}),
+		compacting:        make(map[string]struct{}),
+		approvalWaiters:   make(map[string]chan *approval.ApprovalRecord),
 	}
+	s.nativeRuntime = native.New(native.Deps{
+		Host:        &nativeSessionHost{s: s},
+		ApprovalMgr: deps.ApprovalMgr,
+		HookPipe:    deps.HookPipe,
+	})
 
 	if s.jobMgr != nil {
 		s.jobMgr.SetStartHandler(func(job sdk.BackgroundJob) {
@@ -203,6 +239,154 @@ func (s *Scheduler) Store() *Store { return s.store }
 
 // Bus returns the underlying session EventBus.
 func (s *Scheduler) Bus() *EventBus { return s.bus }
+
+// NativeRuntime returns the built-in OwlNativeRuntime instance wired into this Scheduler.
+func (s *Scheduler) NativeRuntime() *native.Runtime { return s.nativeRuntime }
+
+// SetRuntimeResolver configures the resolver used for non-native AgentRuntime IDs.
+func (s *Scheduler) SetRuntimeResolver(fn RuntimeResolver) {
+	s.mu.Lock()
+	s.runtimeResolver = fn
+	s.mu.Unlock()
+}
+
+// SetMCPServerProvider configures the provider that supplies workspace MCP servers to external runtimes.
+func (s *Scheduler) SetMCPServerProvider(fn MCPServerProvider) {
+	s.mu.Lock()
+	s.mcpServerProvider = fn
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) resolveRuntime(ctx context.Context, runtimeID string) (sdk.AgentRuntime, error) {
+	runtimeID = normalizeRuntimeID(runtimeID)
+	s.mu.Lock()
+	resolver := s.runtimeResolver
+	s.mu.Unlock()
+
+	if resolver != nil {
+		rt, err := resolver(ctx, runtimeID)
+		if err == nil && rt != nil {
+			return rt, nil
+		}
+		if runtimeID != sdk.DefaultRuntimeID {
+			return nil, err
+		}
+	}
+	if runtimeID == sdk.DefaultRuntimeID {
+		return s.nativeRuntime, nil
+	}
+	return nil, fmt.Errorf("%w: runtime %s is not configured", sdk.ErrNotFound, runtimeID)
+}
+
+// RequestLiveApproval creates a persisted pending approval ticket for an in-flight external
+// runtime (such as ACP session/request_permission), notifies UI/IM channels, and blocks until
+// the user resolves the ticket or ctx is cancelled.
+func (s *Scheduler) RequestLiveApproval(ctx context.Context, in LiveApprovalInput) (*approval.ApprovalRecord, error) {
+	if s.approvalMgr == nil || s.store == nil {
+		return nil, errors.New("session: approval manager or store is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sourceChannel := strings.TrimSpace(in.SourceChannel)
+	if sourceChannel == "" {
+		sourceChannel = DefaultChannelDesktop
+	}
+	rootID, err := s.store.ResolveRootSessionID(ctx, in.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session: resolve root session for live approval: %w", err)
+	}
+	sourceID := strings.TrimSpace(in.SourceID)
+	if sourceID == "" {
+		sourceID = "acp"
+	}
+	risk := in.RiskLevel
+	if risk == "" {
+		risk = sdk.RiskL3Always
+	}
+
+	rec, err := s.approvalMgr.CreatePending(ctx, approval.CreateApprovalInput{
+		SessionID:       rootID,
+		OriginSessionID: in.SessionID,
+		RunID:           in.RunID,
+		ToolCallID:      in.ToolCallID,
+		SourceType:      approval.SourceTypeAgent,
+		SourceID:        sourceID,
+		ToolName:        in.ToolName,
+		RiskLevel:       risk,
+		Summary:         normalizeRawJSON(in.Summary),
+		Args:            normalizeRawJSON(in.Args),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session: create pending live approval: %w", err)
+	}
+
+	waitCh := make(chan *approval.ApprovalRecord, 1)
+	s.mu.Lock()
+	s.approvalWaiters[rec.ID] = waitCh
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.approvalWaiters, rec.ID)
+		s.mu.Unlock()
+	}()
+
+	if _, err := s.store.AppendEvent(ctx, in.SessionID, in.RunID, sourceChannel, sdk.EventApprovalRequested, ApprovalEventPayload{
+		ApprovalID:      rec.ID,
+		SessionID:       rec.SessionID,
+		OriginSessionID: rec.OriginSessionID,
+		ToolCallID:      rec.ToolCallID,
+		ToolName:        rec.ToolName,
+		RiskLevel:       rec.RiskLevel,
+		Status:          rec.Status,
+		Summary:         rec.Summary,
+	}); err != nil {
+		return nil, fmt.Errorf("session: append live approval_requested: %w", err)
+	}
+
+	if err := s.store.UpdateStatus(ctx, in.SessionID, sdk.SessionStatusWaitingApproval); err != nil {
+		return nil, err
+	}
+
+	if s.bus != nil {
+		s.bus.Publish(BusEvent{
+			Type:          BusEventApprovalUpdated,
+			SessionID:     rec.OriginSessionID,
+			RootSessionID: rec.SessionID,
+			Payload:       rec,
+		})
+	}
+
+	select {
+	case resolved := <-waitCh:
+		if resolved != nil && (resolved.Status == sdk.ApprovalApproved || resolved.Status == sdk.ApprovalRejected) {
+			_ = s.store.UpdateStatus(context.Background(), in.SessionID, sdk.SessionStatusRunning)
+		}
+		return resolved, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Scheduler) deliverLiveApproval(rec *approval.ApprovalRecord) bool {
+	if rec == nil {
+		return false
+	}
+	s.mu.Lock()
+	ch, ok := s.approvalWaiters[rec.ID]
+	if ok {
+		delete(s.approvalWaiters, rec.ID)
+	}
+	s.mu.Unlock()
+	if !ok || ch == nil {
+		return false
+	}
+	select {
+	case ch <- rec:
+	default:
+	}
+	return true
+}
 
 // SetSessionToolFilter installs or removes (when filter == nil) a per-session tool allowlist.
 func (s *Scheduler) SetSessionToolFilter(sessionID string, filter ToolFilter) {
@@ -416,6 +600,11 @@ func (s *Scheduler) ResumeAfterApproval(
 		})
 	}
 
+	// If an active external runtime (e.g. ACP) is awaiting this approval in-flight, deliver directly.
+	if s.deliverLiveApproval(rec) {
+		return rec, nil
+	}
+
 	runner := s.getOrCreateRunner(originSessionID)
 	runner.enqueue(&workItem{
 		kind:          workKindApprovalResume,
@@ -570,6 +759,8 @@ func (s *Scheduler) CancelSession(ctx context.Context, sessionID string) error {
 						Payload:       &recCopy,
 					})
 				}
+				recCopy := rec
+				s.deliverLiveApproval(&recCopy)
 			}
 		}
 	}

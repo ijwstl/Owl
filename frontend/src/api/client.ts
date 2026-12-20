@@ -1,6 +1,8 @@
 import type {
   ActivePluginSlot,
   ActivePluginTheme,
+  AgentRuntimeConfig,
+  AgentRuntimeView,
   AppInfo,
   ApprovalRecord,
   AuditEvent,
@@ -40,6 +42,7 @@ import type {
   RetrievalReindexResult,
   RetrievalStats,
   RuntimeBinaryStatus,
+  RuntimeProbeResult,
   SaveSkillInput,
   ScheduledTask,
   ScheduledTaskRun,
@@ -607,6 +610,7 @@ export const owlApi = {
     title?: string;
     incognito?: boolean;
     model_override?: string;
+    runtime_id?: string;
   }): Promise<Session> {
     return requestJson<Session>('/api/v1/sessions', {
       method: 'POST',
@@ -643,6 +647,13 @@ export const owlApi = {
     return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/approval-policy`, {
       method: 'PATCH',
       body: JSON.stringify({ approval_policy: approvalPolicy }),
+    });
+  },
+
+  setSessionRuntime(id: string, runtimeId: string): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/runtime`, {
+      method: 'PATCH',
+      body: JSON.stringify({ runtime_id: runtimeId }),
     });
   },
 
@@ -1692,6 +1703,40 @@ export const owlApi = {
       }
     );
   },
+  // ---- Pluggable Agent Runtimes (Phase 5A: Native + ACP) ----
+
+  async listRuntimes(): Promise<AgentRuntimeView[]> {
+    const res = await requestJson<AgentRuntimeView[] | { items?: AgentRuntimeView[] }>(
+      '/api/v1/runtimes'
+    );
+    return unwrapList(res);
+  },
+
+  createRuntime(input: Partial<AgentRuntimeConfig>): Promise<AgentRuntimeView> {
+    return requestJson<AgentRuntimeView>('/api/v1/runtimes', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateRuntime(id: string, input: Partial<AgentRuntimeConfig>): Promise<AgentRuntimeView> {
+    return requestJson<AgentRuntimeView>(`/api/v1/runtimes/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteRuntime(id: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/v1/runtimes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  probeRuntime(id: string): Promise<RuntimeProbeResult> {
+    return requestJson<RuntimeProbeResult>(`/api/v1/runtimes/${encodeURIComponent(id)}/probe`, {
+      method: 'POST',
+    });
+  },
 };
 
 // ---- Auto-reconnecting Real-time SSE Client ----
@@ -1713,6 +1758,7 @@ const SSE_NAMED_EVENTS = [
   'slots.updated',
   'market.updated',
   'channel.updated',
+  'runtime.updated',
   'window.files_dropped',
   'app.navigate',
 ] as const;

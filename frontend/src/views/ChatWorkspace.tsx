@@ -44,6 +44,7 @@ import { FileTypeIcon } from '../components/FileTypeIcon';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { ModelSwitcherPopover } from '../components/ModelSwitcherPopover';
 import { ApprovalModePopover } from '../components/ApprovalModePopover';
+import { RuntimeSwitcherPopover } from '../components/RuntimeSwitcherPopover';
 import { ChatNavRail, type ChatNavMarker } from '../components/ChatNavRail';
 import { QuickAskPanel } from '../components/QuickAskPanel';
 import { AIReasoning } from '../components/ai/reasoning';
@@ -335,6 +336,7 @@ export const ChatWorkspace: React.FC = () => {
   const draftIncognito = useOwlStore((s) => s.draftIncognito);
   const draftModelOverride = useOwlStore((s) => s.draftModelOverride);
   const draftApprovalPolicy = useOwlStore((s) => s.draftApprovalPolicy);
+  const draftRuntimeId = useOwlStore((s) => s.draftRuntimeId);
   const sessions = useOwlStore((s) => s.sessions);
   const workspaces = useOwlStore((s) => s.workspaces);
   const eventsBySession = useOwlStore((s) => s.eventsBySession);
@@ -354,6 +356,7 @@ export const ChatWorkspace: React.FC = () => {
   const setDraftIncognito = useOwlStore((s) => s.setDraftIncognito);
   const setDraftModelOverride = useOwlStore((s) => s.setDraftModelOverride);
   const setDraftApprovalPolicy = useOwlStore((s) => s.setDraftApprovalPolicy);
+  const setDraftRuntimeId = useOwlStore((s) => s.setDraftRuntimeId);
   const setSessionModel = useOwlStore((s) => s.setSessionModel);
   const setSessionApprovalPolicy = useOwlStore((s) => s.setSessionApprovalPolicy);
   const renameSession = useOwlStore((s) => s.renameSession);
@@ -1304,6 +1307,7 @@ export const ChatWorkspace: React.FC = () => {
           mode: draftWorkspaceId ? 'task' : 'chat',
           workspace_id: draftWorkspaceId ?? undefined,
           incognito: draftIncognito,
+          runtime_id: draftRuntimeId || 'owl-native',
           force: true,
         });
         if (!created) {
@@ -3096,14 +3100,24 @@ export const ChatWorkspace: React.FC = () => {
                     </DropdownMenuContent>
                   </DropdownMenu>
 
-                  {/* In-session Model Switcher Popover (all configured providers & models) */}
-                  <ModelSwitcherPopover
+                  {/* Pluggable Agent Runtime Switcher (Owl Native / ACP) */}
+                  <RuntimeSwitcherPopover
                     sessionId={activeSession?.id}
-                    sessionModelOverride={
-                      activeSession ? activeSession.model_override : draftModelOverride
-                    }
-                    onSelectDraftModel={isDraft ? setDraftModelOverride : undefined}
+                    runtimeId={activeSession ? activeSession.runtime_id : draftRuntimeId}
+                    onSelectDraftRuntime={isDraft ? setDraftRuntimeId : undefined}
                   />
+
+                  {/* In-session Model Switcher Popover (all configured providers & models) */}
+                  {(!activeSession || !activeSession.runtime_id || activeSession.runtime_id === 'owl-native') &&
+                    (activeSession || !draftRuntimeId || draftRuntimeId === 'owl-native') && (
+                      <ModelSwitcherPopover
+                        sessionId={activeSession?.id}
+                        sessionModelOverride={
+                          activeSession ? activeSession.model_override : draftModelOverride
+                        }
+                        onSelectDraftModel={isDraft ? setDraftModelOverride : undefined}
+                      />
+                    )}
 
                   {activeSession && (
                     <SlotHost

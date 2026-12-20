@@ -5,6 +5,7 @@ import { slotRegistry } from '../slots/registry';
 import type {
   ActivePluginSlot,
   ActivePluginTheme,
+  AgentRuntimeView,
   AppInfo,
   AppView,
   ApprovalRecord,
@@ -180,6 +181,8 @@ export interface OwlState {
   draftIncognito: boolean;
   draftModelOverride: string | undefined;
   draftApprovalPolicy: SessionApprovalPolicy;
+  draftRuntimeId: string;
+  agentRuntimes: AgentRuntimeView[];
   eventsBySession: Record<string, SessionEvent[]>;
   loadingSessionEvents: Record<string, boolean>;
   sessionStatusById: Record<string, SessionStatus>;
@@ -240,6 +243,7 @@ export interface OwlState {
   refreshMemoryCandidates: () => Promise<void>;
   refreshPluginSlots: () => Promise<void>;
   refreshPlugins: () => Promise<void>;
+  refreshRuntimes: () => Promise<void>;
   fetchProviderModels: (providerId: string, force?: boolean) => Promise<RemoteModelMeta[]>;
   setProviderModelsCache: (providerId: string, models: RemoteModelMeta[]) => void;
   setSseConnected: (connected: boolean) => void;
@@ -258,6 +262,7 @@ export interface OwlState {
   setDraftIncognito: (incognito: boolean) => void;
   setDraftModelOverride: (providerId: string, modelId: string) => void;
   setDraftApprovalPolicy: (policy: SessionApprovalPolicy) => void;
+  setDraftRuntimeId: (runtimeId: string) => void;
   selectSession: (sessionId: string) => Promise<void>;
   loadSessionEvents: (sessionId: string, force?: boolean) => Promise<SessionEvent[]>;
   createSession: (input: {
@@ -265,6 +270,7 @@ export interface OwlState {
     workspace_id?: string;
     title?: string;
     incognito?: boolean;
+    runtime_id?: string;
     force?: boolean;
   }) => Promise<Session | null>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
@@ -274,6 +280,7 @@ export interface OwlState {
     sessionId: string,
     policy: SessionApprovalPolicy
   ) => Promise<void>;
+  setSessionRuntime: (sessionId: string, runtimeId: string) => Promise<void>;
   toggleSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
   upgradeSessionToTask: (sessionId: string, workspaceId: string) => Promise<void>;
   forkSession: (sessionId: string, upToEventId?: string) => Promise<Session | null>;
@@ -361,6 +368,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   draftIncognito: false,
   draftModelOverride: undefined,
   draftApprovalPolicy: 'default',
+  draftRuntimeId: 'owl-native',
+  agentRuntimes: [],
   eventsBySession: {},
   loadingSessionEvents: {},
   sessionStatusById: {},
@@ -423,6 +432,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         plugins,
         activePluginSlots,
         pluginThemes,
+        agentRuntimes,
       ] = await Promise.all([
         owlApi.getAppInfo(),
         owlApi.getConfig(),
@@ -434,6 +444,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         owlApi.listPlugins().catch(() => [] as PluginRecord[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
+        owlApi.listRuntimes().catch(() => [] as AgentRuntimeView[]),
       ]);
       slotRegistry.syncRemotePluginSlots(activePluginSlots);
 
@@ -481,6 +492,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         plugins,
         activePluginSlots,
         pluginThemes,
+        agentRuntimes,
         activeSessionId: nextActive,
         language: nextLang,
         fontScale: nextScale,
@@ -1095,6 +1107,11 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'runtime.updated': {
+        void get().refreshRuntimes();
+        return;
+      }
+
       case 'window.files_dropped': {
         const p = parseJsonSafe<{ items?: DroppedFileItem[] }>(evt.payload);
         if (p?.items && Array.isArray(p.items) && p.items.length > 0) {
@@ -1190,6 +1207,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       draftIncognito: Boolean(opts?.incognito),
       draftModelOverride: undefined,
       draftApprovalPolicy: 'default',
+      draftRuntimeId: 'owl-native',
       activeAppView: 'workbench',
       activePluginAppId: null,
       selectedJobId: null,
@@ -1215,6 +1233,19 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   setDraftApprovalPolicy: (policy) => {
     set({ draftApprovalPolicy: policy });
+  },
+
+  setDraftRuntimeId: (runtimeId) => {
+    set({ draftRuntimeId: runtimeId || 'owl-native' });
+  },
+
+  refreshRuntimes: async () => {
+    try {
+      const agentRuntimes = await owlApi.listRuntimes();
+      set({ agentRuntimes });
+    } catch {
+      // ignore transient error
+    }
   },
 
   selectSession: async (sessionId: string) => {
@@ -1406,6 +1437,27 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       get().pushToast({
         level: 'info',
         title: i18n.t('chat.approvalModeUpdated', { mode: modeLabel }),
+      });
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('toasts.configFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  setSessionRuntime: async (sessionId, runtimeId) => {
+    const nextId = runtimeId || 'owl-native';
+    try {
+      const updated = await owlApi.setSessionRuntime(sessionId, nextId);
+      set((s) => ({
+        sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item)),
+      }));
+      const matched = get().agentRuntimes.find((r) => r.id === nextId);
+      get().pushToast({
+        level: 'success',
+        title: i18n.t('runtimes.switchedToast', { name: matched?.name ?? nextId }),
       });
     } catch (err) {
       get().pushToast({

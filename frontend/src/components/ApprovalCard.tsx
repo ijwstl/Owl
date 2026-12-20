@@ -70,6 +70,12 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
   const deleteSummary = isDelete
     ? parseJsonSafe<FSDeleteSummary>(approval.summary)
     : null;
+  const acpSummary = parseJsonSafe<{
+    runtime_id?: string;
+    readonly_violation?: boolean;
+    readonly_path?: string;
+    outside_workspace?: boolean;
+  }>(approval.summary);
 
   const diffSummary = writeSummary || editSummary;
   const riskLabel = isHighRisk
@@ -144,6 +150,9 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
               {approval.source_id}
             </Badge>
           )}
+          {acpSummary?.runtime_id && (
+            <Badge variant="warning">{acpSummary.runtime_id}</Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 text-xs text-ink-muted">
@@ -154,6 +163,17 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
 
       {/* Structured Payload Preview */}
       <div className={compact ? 'p-3.5 space-y-3' : 'p-4 space-y-3.5'}>
+        {acpSummary?.readonly_violation && (
+          <div className="rounded-lg border owl-tag-danger p-3 flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs min-w-0">
+              <p className="font-medium owl-text-danger">{t('runtimes.readonlyGuardTitle')}</p>
+              {acpSummary.readonly_path && (
+                <p className="font-mono text-xs text-ink break-all">{acpSummary.readonly_path}</p>
+              )}
+            </div>
+          </div>
+        )}
         {isShell && shellSummary && (
           <div className="space-y-2">
             <div className="owl-code-surface rounded-lg border border-zinc-800/90 bg-[#14161a] p-3 font-mono text-xs text-[#e6e8ec] overflow-x-auto select-text cursor-text">

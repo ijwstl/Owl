@@ -1,4 +1,4 @@
-# Owl — 开源企业级桌面 Agent 需求与基础设计文档（v0.4）
+# Owl — 开源企业级桌面 Agent 需求与基础设计文档（v0.5）
 
 > **项目名称**：Owl  
 > **开源协议**：Apache License 2.0  
@@ -119,13 +119,43 @@
 
 ### 3.9 企业认证、白标定制与分级配置加载
 
-* **认证解耦**：默认支持“无登录/本地模式”；预留标准 `AuthProvider` 接口，内置通用 **OIDC（SSO）** 与 **LDAP/AD** 模板。
+* **认证解耦与统一用户模型**：默认支持“无登录/本地模式”；预留标准 `AuthProvider` 接口（内置通用 **OIDC（SSO）** 与 **LDAP/AD** 模板及可选令牌校验能力 `VerifyIdentityToken`）。无论是本地免登录模式还是企业 SSO/LDAP 登录，均落入统一的本地 `users` 身份表（含 `user_id`、`user_name`、`display_name`、`email`、`department`、`auth_provider`），确保个人模式到企业模式平滑切换、零表结构重构，并统一归口审批人与群聊成员身份审计。
 * **分级配置加载管线**：配置加载按标准化顺序执行，并在 v1.0 预留远端配置扩展点：
   1. **编译期白标默认配置**（`brand.config.json` 内嵌）
   2. **环境变量加载**（`EnvConfigLoader`，如 `OWL_*`）
   3. **本地配置文件加载**（`LocalFileConfigLoader`）
   4. **远端策略加载**（`RemoteConfigLoader`，**v1.0 预留空函数 stub**，不引入策略服务端，方便企业后续无痛接入动态下发）
   5. **锁定策略强制执行**（`LockPolicyEnforcer`）：对标记为 `locked: true` 的配置项（如默认模型网关、Shell 审批策略）强制覆盖本地修改，员工端只读不可改。
+
+### 3.10 可插拔 Agent 运行引擎与纯 ACP 标准协议接入
+
+* **执行循环解耦**：将单会话的 ReAct 执行引擎抽象为可插拔的 **`AgentRuntime`** 接口，使 Owl 自身内建 ReAct 循环（`OwlNativeRuntime`）与外部 Coding Agent 运行时处于平等扩展位，共享上层会话调度、持久化事件流、审批中心、定时任务、IM 通道与局域网群聊能力。
+* **坚持纯 ACP 标准协议（Agent Client Protocol）**：不针对各家 CLI 编写脆弱的私有文本/JSONL 解析器，统一基于 **ACP（JSON-RPC 2.0 over stdio）** 标准协议接入外部 Agent：
+  * **内置开箱预设**：`Claude Code`（`claude-code-acp`）、`Codex`（`codex-acp`）、`Gemini CLI`（`gemini --acp`）、`DeepSeek Harness`（`dsh --profile acp`），同时支持用户自定义任意符合 ACP 规范的本地命令与启动参数；
+  * **环境探活与配置**：设置页提供本机命令检测、版本/能力探测（`initialize` 协商结果展示）与会话级 Runtime 选择（创建会话时选择运行引擎与对应模型）。
+* **Multi-root 多目录工作区透传**：
+  * 对接 ACP 标准的 **Additional Workspace Roots（`additionalDirectories`）** 能力协商：当目标 Agent 在 `initialize` 中声明支持多目录时，自动将当前 Project（Workspace）的首个可写路径作为主 `cwd`，其余关联路径按序通过 `additionalDirectories` 透传；
+  * 若目标 ACP Adapter 尚未支持该能力，则在 UI 显式提示生效主目录，并支持按预设可选透传原生附加目录参数（如 `--add-dir`）优雅降级；对 Workspace 中标记为 `readonly` 的目录，在 Owl 权限桥接层执行二次写保护拦截。
+* **统一观测与审批桥接**：外部 ACP Agent 自主执行的工具调用以**观测态（`observed: true`）**写入 `session_events` 并复用现有 `AITool` / `AIReasoning` 卡片渲染；其发起的 `session/request_permission` 请求统一桥接至 Owl 审批状态机，遵循当前会话/定时任务/群聊的三档审批策略。
+
+### 3.11 局域网多 Owl 联机群聊与跨项目协作
+
+* **核心定位**：面向多项目联调的真实研发场景（如前端 + 后端 + 客户端分别位于不同同事的电脑与代码仓库中），支持将多台局域网内的 Owl 节点拉入同一个协作群聊，实现**零本地写冲突、代码与密钥绝对本地隔离**的跨机跨仓协同。
+* **依附项目（Workspace）的 1:1 绑定与独立会话**：
+  * 每个 Owl 参与某个局域网群聊时，固定绑定**本机 1 个项目（Workspace）**（该项目本身可包含多个本地根路径与独立项目记忆）；
+  * 群聊在每位参与同事本地对应一条**独立的群聊会话（`lan_group`）**，上下文严格隔离为「群聊消息流 + 绑定项目上下文/记忆」，不混入私聊记录；
+  * 群聊记录在各参与节点本地 SQLite 持久化保存；**房间解散或退出后保留历史会话**，由用户自行决定留存或删除（暂不做阅后/解散即焚）。
+* **网络拓扑与平滑演进**：
+  * **第一阶段（Host-Spoke 零部署）**：由建群同事的 Owl 内置轻量 WebSocket Room Hub 托管房间，负责成员在线态同步、全局消息定序（`seq`）与断线补拉；其他同事通过局域网邀请地址/邀请码或局域网 mDNS 发现加入；
+  * **第二阶段（可选注册中心 Registry）**：支持团队配置内网极简注册中心，各同事 Owl 上线后自动心跳上报安全名片（不含本地绝对路径），拉群时可直接从在线通讯录勾选同事的 Owl 发起邀请（数据面仍走局域网 Host 直连）；
+  * **第三阶段（按需独立中继 Relay）**：保留将 Room Hub 逻辑独立打包为无头中继服务的能力，用于跨网段或房主离线不断线场景，客户端协议保持完全同构。
+* **统一用户身份（User）与节点实例（Peer）分离**：
+  * 群聊成员身份显式区分为**真实用户（`user_id`、`user_name`、`display_name`、`department`、`auth_provider`）**与**本机项目节点（`peer_id`、`agent_handle`、`project_name`、`runtime_label`）**，支持同一同事在多台设备上分别运行不同项目的 Owl，并天然解决企业内重名消歧；
+  * 本地免登录模式自动维护稳定的本机 `users` 记录；未来接入公司 SSO / LDAP 登录后无缝承接企业权威 `user_id` 与 `user_name`，进群与注册中心上线支持携带身份凭证防局域网冒名，所有群聊发言与本机审批操作统一归口至同一 `user_id` 审计。
+* **零远程执行（Zero RCE）与三档协同策略**：
+  * 房间内仅传输文本消息、`@提及`、状态广播与主动分享的契约/摘要附件，**严禁远程节点直接触发本机工具执行**；被 `@` 的任务一律由对应同事本机 Owl 在本地项目内裁决执行；
+  * 复用 Owl 统一的**全自动（`allow_all`）/ 智能（`smart_deny`）/ 审批模式（`ask`）**三档策略，统一管控「被 `@` 自动接收触发」「本机读写工具审批」及「群聊回复外发前草稿确认」；
+  * 默认启用**显式 `@` 唤醒门控**与 **`max_auto_hops` 环路熔断**（防止多个 Agent 连续互相 `@` 陷入死循环，超限后挂起等待人类介入重置）。
 
 ## 4. 非功能性需求
 
@@ -436,3 +466,6 @@ brand.config.json (编译期默认)
 | **Phase 2：混合检索、MCP 与纯 `SKILL.md` 生态** | 纯 Go 向量检索 + RRF 混合排序（配置 Embedding 自动升级）+ MCP Client（stdio/HTTP）+ 纯 `SKILL.md` 加载器（脚本交由 Agent Shell 执行）+ 市场插件化接口与默认开源市场 + Anthropic/Gemini/Ollama 适配器 | 无 Embedding 时 BM25 正常检索，配好后自动切换 RRF 混合检索；通过默认市场一键安装 Skill/MCP 并在对话中立即生效 |
 | **Phase 3：统一插件体系与飞书实时协同** | 双向 JSON-RPC 网关 + `plugin.json` 权限校验 + `PluginScope` 可逆作用域自动回收 + 全 App 三层 UI 插槽挂载（声明式 JSON 控件/卡片 + 沙箱 `<iframe>` 面板 + `AgentSDK.ui` 桥接，强制 CSP 与宿主统一审计）+ 飞书 WebSocket 长连接插件 + 多端实时会话同步与审批身份强绑定 | 飞书内通过 `/sessions` `/bind` 绑定项目任务并与 Owl 桌面端实时双向同步对话；高危操作在飞书卡片仅限本机绑定本人审批；跑通“纯前端微应用”与“子进程寄生插件（含轻量槽位 + 独立面板）”各 1 个 Demo，停用卸载无残留 |
 | **Phase 4：企业白标与认证交付** | `AuthProvider` 接口 + OIDC/LDAP 模板 + 企业 `CredentialResolver` 示例 + `brand.config.json` 编译期注入与锁定校验 + `custom/` 二开样板工程 | 修改 `brand.config.json` 并在 `custom/` 注入企业扩展后，单命令 `wails3 build` 产出带企业 SSO、自动凭证注入与配置锁定的 macOS/Linux 安装包 |
+| **Phase 5A：可插拔 Agent Runtime（纯 ACP）** | `AgentRuntime` 抽象层 + `OwlNativeRuntime` 重构 + 纯 Go `ACPAgentRuntime`（stdio JSON-RPC 2.0、`additionalDirectories` 多根工作区协商、审批桥接、观测态工具轨迹）+ Claude Code / Codex / Gemini CLI / DeepSeek Harness (`dsh --profile acp`) 内置预设与探活 | 在 Owl 内新建对话可自由切换 `Owl Native` 或任一 ACP Agent；多目录项目自动透传 `cwd` + `additionalDirectories`；外部 Agent 请求写/Shell 权限时统一弹出 Owl 审批卡片并遵循三档策略 |
+| **Phase 5B：局域网多 Owl 群聊（Host 模式）** | 统一 `users` 用户表与 `AuthProvider` 身份预留 + 发现层/传输层解耦契约 + 内置 WebSocket Room Hub（Host-Spoke + 全局 `seq` 断线补拉 + 邀请码/mDNS）+ 绑定 Project 的独立 `lan_group` 会话 + 视角投影 + `@` 门控 + `max_auto_hops` 环路熔断 + 三档群聊协同策略 | 多台局域网电脑上的 Owl 各绑定本机不同项目拉入同一群聊（可混用 Owl Native 与 ACP Runtime），消息与名片清晰体现 `user_id`/`user_name` 与节点归属；`@` 指定同事 Owl 仅在其本机按其本地权限执行并回复；房主解散后各端历史会话完整保留可随时查阅或删除 |
+| **Phase 5C：可选注册中心与中继演进** | 极简纯 Go 内网注册中心（`owl-registry`：支持按 `user_name`/`display_name`/部门检索的在线通讯录、可选 SSO/LDAP 令牌校验与一键拉群推送）+ 按需独立中继服务（`owl-relay`：复用同构 Room Hub 支持跨网段与房主离线续聊） | 配置注册中心后同事 Owl 上线即按真实用户身份出现在线列表，创建群聊直接搜索同事勾选拉人无需复制 IP；切换到 Relay 模式客户端群聊协议 0 改动 |

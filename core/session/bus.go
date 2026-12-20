@@ -62,6 +62,9 @@ const (
 
 	// BusEventChannelUpdated is published whenever a messaging channel changes config, status, or bindings.
 	BusEventChannelUpdated = "channel.updated"
+
+	// BusEventRuntimeUpdated is published whenever an agent runtime configuration changes.
+	BusEventRuntimeUpdated = "runtime.updated"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

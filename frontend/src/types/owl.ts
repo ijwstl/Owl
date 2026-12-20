@@ -216,6 +216,8 @@ export interface Session {
   status: SessionStatus;
   model_override?: string;
   approval_policy?: SessionApprovalPolicy;
+  runtime_id?: string;
+  external_session_id?: string;
   pinned?: boolean;
   pinned_at?: number;
   created_at: number;
@@ -266,6 +268,8 @@ export interface AssistantMessagePayload {
   first_token_ms?: number;
   tokens_per_sec?: number;
   context_max_tokens?: number;
+  runtime_id?: string;
+  observed?: boolean;
 }
 
 export interface SessionStats {
@@ -290,6 +294,9 @@ export interface ToolCallPayload {
   tool_call_id: string;
   tool_name: string;
   arguments: unknown;
+  observed?: boolean;
+  runtime_id?: string;
+  tool_kind?: string;
 }
 
 export interface ToolResultPayload {
@@ -298,6 +305,8 @@ export interface ToolResultPayload {
   content: string;
   is_error?: boolean;
   job_id?: string;
+  observed?: boolean;
+  runtime_id?: string;
 }
 
 export interface ApprovalEventPayload {
@@ -1326,4 +1335,49 @@ export interface ChannelBindingView {
   session_title?: string;
   session_mode?: SessionMode;
   session_status?: SessionStatus;
+}
+
+// ---- Phase 5A: Pluggable Agent Runtimes (Native + Pure ACP) ----
+
+export interface RuntimeCapabilities {
+  supports_multi_root: boolean;
+  supports_load_session: boolean;
+  supports_mcp_servers: boolean;
+  supports_approval_bridge: boolean;
+  available_models?: string[];
+  agent_name?: string;
+  agent_version?: string;
+  protocol_version?: number;
+}
+
+export interface AgentRuntimeConfig {
+  id: string;
+  name: string;
+  kind: 'native' | 'acp';
+  preset?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  add_dir_flag?: string;
+  enabled: boolean;
+  builtin?: boolean;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface AgentRuntimeView extends AgentRuntimeConfig {
+  command_available: boolean;
+  resolved_path?: string;
+  capabilities?: RuntimeCapabilities;
+}
+
+export interface RuntimeProbeResult {
+  runtime_id: string;
+  kind: 'native' | 'acp' | string;
+  available: boolean;
+  command?: string;
+  resolved_path?: string;
+  latency_ms?: number;
+  capabilities: RuntimeCapabilities;
+  error?: string;
 }

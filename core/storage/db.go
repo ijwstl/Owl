@@ -102,6 +102,10 @@ func Open(ctx context.Context, dbPath string) (*DB, error) {
 		_ = writer.Close()
 		return nil, err
 	}
+	if err := d.EnsureBuiltinRuntimes(ctx); err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
 
 	readDSN := buildDSN(dbPath, true)
 	reader, err := sql.Open("sqlite", readDSN)

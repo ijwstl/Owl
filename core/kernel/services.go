@@ -53,6 +53,7 @@ type Services struct {
 	Analytics   *AnalyticsService
 	Terminals   *TerminalService
 	Channels    *ChannelService
+	Runtimes    *RuntimeService
 }
 
 // Services constructs all service facades sharing the same underlying Kernel instance.
@@ -76,6 +77,7 @@ func (k *Kernel) Services() *Services {
 		Analytics:   NewAnalyticsService(k),
 		Terminals:   NewTerminalService(k),
 		Channels:    NewChannelService(k),
+		Runtimes:    NewRuntimeService(k),
 	}
 }
 
@@ -556,7 +558,17 @@ func NewSessionService(k *Kernel) *SessionService {
 }
 
 func (s *SessionService) Create(ctx context.Context, in session.CreateSessionInput) (*sdk.Session, error) {
-	return s.k.Sessions.CreateSession(defaultCtx(ctx), in)
+	ctx = defaultCtx(ctx)
+	if rtID := strings.TrimSpace(in.RuntimeID); rtID != "" && rtID != sdk.DefaultRuntimeID && s.k.DB != nil {
+		cfg, err := s.k.DB.GetRuntime(ctx, rtID)
+		if err != nil {
+			return nil, err
+		}
+		if !cfg.Enabled {
+			return nil, fmt.Errorf("runtime %q is disabled", cfg.ID)
+		}
+	}
+	return s.k.Sessions.CreateSession(ctx, in)
 }
 
 func (s *SessionService) Get(ctx context.Context, id string) (*sdk.Session, error) {
@@ -587,6 +599,27 @@ func (s *SessionService) SetApprovalPolicy(ctx context.Context, id string, polic
 	return s.k.Sessions.SetApprovalPolicy(defaultCtx(ctx), id, policy)
 }
 
+func (s *SessionService) SetRuntimeID(ctx context.Context, id, runtimeID string) error {
+	ctx = defaultCtx(ctx)
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		runtimeID = sdk.DefaultRuntimeID
+	}
+	if runtimeID != sdk.DefaultRuntimeID && s.k.DB != nil {
+		cfg, err := s.k.DB.GetRuntime(ctx, runtimeID)
+		if err != nil {
+			return err
+		}
+		if !cfg.Enabled {
+			return fmt.Errorf("runtime %q is disabled", cfg.ID)
+		}
+	}
+	if s.k.Runtimes != nil {
+		s.k.Runtimes.CloseSession(ctx, id)
+	}
+	return s.k.Sessions.SetRuntimeID(ctx, id, runtimeID)
+}
+
 func (s *SessionService) SetPinned(ctx context.Context, id string, pinned bool) error {
 	return s.k.Sessions.SetPinned(defaultCtx(ctx), id, pinned)
 }
@@ -615,6 +648,9 @@ func (s *SessionService) Delete(ctx context.Context, id string) error {
 	}
 	if sess.Status == sdk.SessionStatusRunning {
 		_ = s.k.Scheduler.CancelSession(ctx, id)
+	}
+	if s.k.Runtimes != nil {
+		s.k.Runtimes.CloseSession(ctx, id)
 	}
 	return s.k.Sessions.DeleteSession(ctx, id)
 }

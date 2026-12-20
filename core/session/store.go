@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owl-agent/owl/core/runtime/native"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/core/workspace"
 	"github.com/owl-agent/owl/pkg/sdk"
@@ -32,7 +33,7 @@ var (
 
 	// ErrMaxToolTurns indicates the ReAct loop hit RuntimeConfig.MaxToolTurns without producing
 	// a final text response.
-	ErrMaxToolTurns = errors.New("session: reached maximum tool turns")
+	ErrMaxToolTurns = native.ErrMaxToolTurns
 )
 
 // CreateSessionInput configures a newly created session (root or child subagent).
@@ -46,6 +47,7 @@ type CreateSessionInput struct {
 	Title           string                    `json:"title,omitempty"`
 	ModelOverride   string                    `json:"model_override,omitempty"`
 	ApprovalPolicy  sdk.SessionApprovalPolicy `json:"approval_policy,omitempty"`
+	RuntimeID       string                    `json:"runtime_id,omitempty"`
 }
 
 // ListSessionsFilter controls session listing queries.
@@ -75,6 +77,8 @@ type AssistantMessagePayload struct {
 	FirstTokenMs       int64          `json:"first_token_ms,omitempty"`
 	TokensPerSec       float64        `json:"tokens_per_sec,omitempty"`
 	ContextMaxTokens   int            `json:"context_max_tokens,omitempty"`
+	RuntimeID          string         `json:"runtime_id,omitempty"`
+	Observed           bool           `json:"observed,omitempty"`
 }
 
 // ToolCallPayload is stored in session_events for sdk.EventToolCall.
@@ -82,6 +86,9 @@ type ToolCallPayload struct {
 	ToolCallID string          `json:"tool_call_id"`
 	ToolName   string          `json:"tool_name"`
 	Arguments  json.RawMessage `json:"arguments"`
+	Observed   bool            `json:"observed,omitempty"`
+	RuntimeID  string          `json:"runtime_id,omitempty"`
+	ToolKind   string          `json:"tool_kind,omitempty"`
 }
 
 // ToolResultPayload is stored in session_events for sdk.EventToolResult.
@@ -91,6 +98,8 @@ type ToolResultPayload struct {
 	Content    string `json:"content"`
 	IsError    bool   `json:"is_error,omitempty"`
 	JobID      string `json:"job_id,omitempty"`
+	Observed   bool   `json:"observed,omitempty"`
+	RuntimeID  string `json:"runtime_id,omitempty"`
 }
 
 // ApprovalEventPayload is stored in session_events for sdk.EventApprovalRequested
@@ -134,8 +143,10 @@ type ModeUpgradedPayload struct {
 
 // SystemNoticePayload is stored in session_events for sdk.EventSystemNotice.
 type SystemNoticePayload struct {
-	Level   string `json:"level,omitempty"` // "info" | "warn" | "error"
-	Message string `json:"message"`
+	Level     string                 `json:"level,omitempty"` // "info" | "warn" | "error"
+	Message   string                 `json:"message"`
+	RuntimeID string                 `json:"runtime_id,omitempty"`
+	Plan      []sdk.RuntimePlanEntry `json:"plan,omitempty"`
 }
 
 // Store provides SQLite-backed CRUD for sessions, append-only session_events,
@@ -204,6 +215,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 	}
 
 	approvalPolicy := normalizeApprovalPolicy(in.ApprovalPolicy)
+	runtimeID := normalizeRuntimeID(in.RuntimeID)
 	now := time.Now().UnixMilli()
 	sess := &sdk.Session{
 		ID:              storage.NewID(),
@@ -217,6 +229,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		Status:          sdk.SessionStatusIdle,
 		ModelOverride:   strings.TrimSpace(in.ModelOverride),
 		ApprovalPolicy:  approvalPolicy,
+		RuntimeID:       runtimeID,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -225,8 +238,8 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		INSERT INTO sessions(
 			id, mode, workspace_id, parent_session_id, parent_run_id,
 			subagent_role, incognito, head_event_id, title, status,
-			model_override, approval_policy, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+			model_override, approval_policy, runtime_id, external_session_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, '', ?, ?)
 	`,
 		sess.ID,
 		string(sess.Mode),
@@ -239,6 +252,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		string(sess.Status),
 		sess.ModelOverride,
 		string(sess.ApprovalPolicy),
+		sess.RuntimeID,
 		sess.CreatedAt,
 		sess.UpdatedAt,
 	)
@@ -319,6 +333,7 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		Status:         sdk.SessionStatusIdle,
 		ModelOverride:  source.ModelOverride,
 		ApprovalPolicy: policy,
+		RuntimeID:      normalizeRuntimeID(source.RuntimeID),
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -333,8 +348,8 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		INSERT INTO sessions(
 			id, mode, workspace_id, parent_session_id, parent_run_id,
 			subagent_role, incognito, head_event_id, title, status,
-			model_override, approval_policy, created_at, updated_at
-		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, ?)
+			model_override, approval_policy, runtime_id, external_session_id, created_at, updated_at
+		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, '', ?, ?)
 	`,
 		forked.ID,
 		string(forked.Mode),
@@ -344,6 +359,7 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		string(forked.Status),
 		forked.ModelOverride,
 		string(forked.ApprovalPolicy),
+		forked.RuntimeID,
 		forked.CreatedAt,
 		forked.UpdatedAt,
 	)
@@ -544,7 +560,7 @@ func (s *Store) GetSession(ctx context.Context, id string) (*sdk.Session, error)
 	row := s.db.Reader().QueryRowContext(ctx, `
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, pinned, pinned_at, created_at, updated_at
+		       model_override, approval_policy, runtime_id, external_session_id, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 		WHERE id = ?
 	`, id)
@@ -584,7 +600,7 @@ func (s *Store) ListSessions(ctx context.Context, filter ListSessionsFilter) ([]
 	q.WriteString(`
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, pinned, pinned_at, created_at, updated_at
+		       model_override, approval_policy, runtime_id, external_session_id, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 	`)
 	if len(clauses) > 0 {
@@ -633,7 +649,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 	rows, err := s.db.Reader().QueryContext(ctx, `
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, pinned, pinned_at, created_at, updated_at
+		       model_override, approval_policy, runtime_id, external_session_id, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 		WHERE parent_session_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -905,6 +921,72 @@ func (s *Store) SetApprovalPolicy(ctx context.Context, id string, policy sdk.Ses
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("session: set approval_policy rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: session %s", sdk.ErrNotFound, id)
+	}
+	s.publishSessionUpdated(ctx, id, now)
+	return nil
+}
+
+// SetRuntimeID switches the agent runtime bound to a session and resets any stale external_session_id.
+func (s *Store) SetRuntimeID(ctx context.Context, id, runtimeID string) error {
+	if s.db == nil {
+		return errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
+	}
+	runtimeID = normalizeRuntimeID(runtimeID)
+	now := time.Now().UnixMilli()
+	res, err := s.db.Writer().ExecContext(ctx, `
+		UPDATE sessions
+		SET runtime_id = ?,
+		    external_session_id = CASE WHEN runtime_id = ? THEN external_session_id ELSE '' END,
+		    updated_at = ?
+		WHERE id = ?
+	`, runtimeID, runtimeID, now, id)
+	if err != nil {
+		return fmt.Errorf("session: set runtime_id for %s: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("session: set runtime_id rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: session %s", sdk.ErrNotFound, id)
+	}
+	s.publishSessionUpdated(ctx, id, now)
+	return nil
+}
+
+// SetExternalSessionID persists the external ACP sessionId mapped to an Owl session.
+func (s *Store) SetExternalSessionID(ctx context.Context, id, externalSessionID string) error {
+	if s.db == nil {
+		return errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
+	}
+	externalSessionID = strings.TrimSpace(externalSessionID)
+	now := time.Now().UnixMilli()
+	res, err := s.db.Writer().ExecContext(ctx, `
+		UPDATE sessions SET external_session_id = ?, updated_at = ? WHERE id = ?
+	`, externalSessionID, now, id)
+	if err != nil {
+		return fmt.Errorf("session: set external_session_id for %s: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("session: set external_session_id rows affected: %w", err)
 	}
 	if affected == 0 {
 		return fmt.Errorf("%w: session %s", sdk.ErrNotFound, id)
@@ -1840,17 +1922,19 @@ type rowScanner interface {
 
 func scanSession(s rowScanner) (sdk.Session, error) {
 	var (
-		sess           sdk.Session
-		mode           string
-		wsID           sql.NullString
-		parentID       sql.NullString
-		incognito      int
-		headID         sql.NullString
-		status         string
-		modelOverride  sql.NullString
-		approvalPolicy sql.NullString
-		pinned         int
-		pinnedAt       int64
+		sess              sdk.Session
+		mode              string
+		wsID              sql.NullString
+		parentID          sql.NullString
+		incognito         int
+		headID            sql.NullString
+		status            string
+		modelOverride     sql.NullString
+		approvalPolicy    sql.NullString
+		runtimeID         sql.NullString
+		externalSessionID sql.NullString
+		pinned            int
+		pinnedAt          int64
 	)
 	err := s.Scan(
 		&sess.ID,
@@ -1865,6 +1949,8 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 		&status,
 		&modelOverride,
 		&approvalPolicy,
+		&runtimeID,
+		&externalSessionID,
 		&pinned,
 		&pinnedAt,
 		&sess.CreatedAt,
@@ -1881,9 +1967,19 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 	sess.Status = sdk.SessionStatus(status)
 	sess.ModelOverride = modelOverride.String
 	sess.ApprovalPolicy = normalizeApprovalPolicy(sdk.SessionApprovalPolicy(approvalPolicy.String))
+	sess.RuntimeID = normalizeRuntimeID(runtimeID.String)
+	sess.ExternalSessionID = externalSessionID.String
 	sess.Pinned = pinned != 0
 	sess.PinnedAt = pinnedAt
 	return sess, nil
+}
+
+func normalizeRuntimeID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return sdk.DefaultRuntimeID
+	}
+	return id
 }
 
 func isValidApprovalPolicy(p sdk.SessionApprovalPolicy) bool {
