@@ -4,7 +4,7 @@
 
 # Owl
 
-**A local-first, pure-Go AI Agent desktop workbench with multi-channel IM gateway, progressive skills, MCP, unattended scheduling, and an isolated plugin runtime.**
+**A local-first, pure-Go AI Agent desktop workbench with pluggable ACP agent runtimes, LAN multi-Owl group collaboration, multi-channel IM gateway, progressive skills, MCP, unattended scheduling, and an isolated plugin runtime.**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -53,6 +53,16 @@
 ### 6. Unified Plugin Architecture
 * Supports `builtin`, `frontend`, and external `subprocess` plugins over **bidirectional stdio JSON-RPC 2.0** (4 MB/line, crash-isolated process groups).
 * Enforces **11 least-privilege permissions** (including `tools:register`, `hooks:register`, `market:provide`, `channels:register`, `ui:slots`, `ui:themes`) and strict **LIFO `PluginScope`** cleanup so disabling, uninstalling, or crashing a plugin leaves zero residue.
+
+### 7. Pluggable Agent Runtimes (Pure ACP Standard)
+* **Runtime Abstraction (`sdk.AgentRuntime`)**: Decouples Owl's built-in ReAct engine (`OwlNativeRuntime`) from external coding agents so every runtime shares the same session scheduler, event store, approval tickets, schedules, IM gateway, and LAN rooms.
+* **Pure ACP over Stdio JSON-RPC 2.0**: Built-in presets for **Claude Code** (`claude-code-acp`), **Codex** (`codex-acp`), **Gemini CLI** (`gemini --acp`), and **DeepSeek Harness** (`dsh --profile acp`), plus custom ACP commands with one-click Settings probing (`initialize` capability badges).
+* **Multi-Root Negotiation & Approval Bridging**: Passes primary `cwd` + `additionalDirectories` when supported (gracefully falling back to `--add-dir` or warning notices), records external tool activity as **observed** (`observed: true`, never re-executed by Owl), bridges `session/request_permission` to Owl's approval cards, and enforces read-only workspace root write protection.
+
+### 8. LAN Multi-Owl Group Collaboration (Host-Spoke)
+* **Unified User Identity (`users` Table)**: Cleanly separates real users (`user_id`, `user_name`, `display_name`, `department`) from machine project nodes (`peer_id`, `@handle`, `project_name`), seamlessly scaling from local zero-login mode to enterprise SSO/LDAP via `sdk.IdentityTokenVerifier`.
+* **Zero-Deployment Host-Spoke Rooms**: Any colleague's Owl hosts a pure-Go WebSocket RoomHub (`github.com/coder/websocket`) with Keychain-stored `join_token`, authoritative `seq` ordering, idempotent `client_msg_id` dedup, and `last_seq` reconnect catch-up. Each Owl binds **1 local Project** to a dedicated `lan_group` session; dissolved rooms become read-only archives with 100% history preserved.
+* **Zero RCE & Three-Tier Collaboration Policy**: Strictly whitelisted room frames never expose remote tool execution. Features perspective projection, explicit `@handle` gating, `max_auto_hops` loop circuit breaker, and independent per-node policies (`ask` / `smart_deny` / `allow_all`) with local-only HITL approvals and an editable outbound draft confirmation bar — supporting mixed Owl Native and ACP runtimes in the same room.
 
 ---
 
@@ -155,7 +165,9 @@ Owl/
 ├── pkg/sdk/                # Zero-internal-dependency public extension interfaces & DTOs
 ├── core/
 │   ├── kernel/             # Microkernel wiring, services, Gin REST/SSE API & Quick Ask
-│   ├── session/            # Append-only SQLite event store, Scheduler, ReAct runner, /compact
+│   ├── runtime/            # Pluggable AgentRuntime registry, OwlNativeRuntime & pure-Go ACP driver
+│   ├── lanroom/            # Host-Spoke WebSocket RoomHub, Peer client, invite discovery & orchestrator
+│   ├── session/            # Append-only SQLite event store, Scheduler, Runtime runner, /compact
 │   ├── agent/              # OpenAI / Anthropic / Gemini / Ollama streaming & multimodal adapters
 │   ├── approval/           # 4-stage risk evaluation, persistent HITL tickets & smart shell filter
 │   ├── memory/             # 5-layer PromptComposer (P0-P4), Staging Inbox & MEMORY.md manager
@@ -169,8 +181,8 @@ Owl/
 │   ├── plugin/             # Plugin Manager, LIFO PluginScope & bidirectional stdio JSON-RPC 2.0
 │   ├── jobs/               # Long-running background jobs & callback wakeup
 │   ├── terminal/           # Cross-platform embedded multi-tab PTY terminal
-│   └── storage/            # Pure-Go SQLite WAL engine (001-006 migrations) & OS Keychain
-├── builtin/                # Built-in Feishu, Telegram, QQ channels, Desktop adapter & default market
+│   └── storage/            # Pure-Go SQLite WAL engine (001-008 migrations) & OS Keychain
+├── builtin/                # Built-in Feishu, Telegram, QQ, LAN Room, Desktop adapters & default market
 ├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui desktop SPA
 └── docs/                   # Architecture diagrams & plugin development guide
 ```
@@ -182,6 +194,7 @@ Owl/
 * Product Requirements: [PRD.md](PRD.md)
 * System Design: [DESIGN.md](DESIGN.md)
 * Iteration Log: [PROGRESS.md](PROGRESS.md)
+* Phase 5 Implementation Guide: [docs/PHASE5_IMPLEMENTATION_GUIDE.md](docs/PHASE5_IMPLEMENTATION_GUIDE.md)
 * Plugin Development Guide: [docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md)
 
 ---

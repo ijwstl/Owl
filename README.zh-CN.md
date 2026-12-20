@@ -4,7 +4,7 @@
 
 # Owl
 
-**基于纯 Go 微内核构建的本地优先 AI Agent 桌面工作台 —— 集多通道 IM 网关、渐进式 Skill 生态、MCP、无人值守定时任务与隔离插件运行时于一体。**
+**基于纯 Go 微内核构建的本地优先 AI Agent 桌面工作台 —— 集可插拔纯 ACP 引擎、局域网多 Owl 协作群聊、多通道 IM 网关、渐进式 Skill 生态、MCP、无人值守定时任务与隔离插件运行时于一体。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -55,6 +55,16 @@
 ### 6. 统一插件架构
 * 支持 `builtin`（内置）、`frontend`（纯前端/主题）与 `subprocess`（外部子进程）三种运行时，外部插件通过**纯 Go 双向 stdio JSON-RPC 2.0** 通信（单行上限 4 MB，独立进程组崩溃隔离）。
 * 内置 **11 项最小权限模型**（含 `tools:register`、`hooks:register`、`market:provide`、`channels:register`、`ui:slots`、`ui:themes`）与严格 **LIFO `PluginScope`** 逆序回收机制，禁用、卸载或异常崩溃均零残留。
+
+### 7. 可插拔 Agent 运行引擎（纯 ACP 标准协议）
+* **执行引擎抽象（`sdk.AgentRuntime`）**：将 Owl 内置 ReAct 循环（`OwlNativeRuntime`）与外部 Coding Agent 统一抽象，共享会话调度、持久化事件流、审批状态机、定时任务、IM 通道与局域网群聊。
+* **纯 ACP 协议（JSON-RPC 2.0 over stdio）**：内置 **Claude Code**（`claude-code-acp`）、**Codex**（`codex-acp`）、**Gemini CLI**（`gemini --acp`）、**DeepSeek Harness**（`dsh --profile acp`）四大开箱预设，支持自定义任意 ACP 命令与设置页一键探活（`initialize` 能力胶囊展示）。
+* **多目录协商与审批桥接**：自动协商透传主 `cwd` + `additionalDirectories`（不支持时按 `--add-dir` 降级或告警提示），外部工具调用以**观测态（`observed: true`）**复用现有卡片渲染且绝不二次执行，`session/request_permission` 统一桥接 Owl 审批卡片并对只读工作区目录强制二次写保护拦截。
+
+### 8. 局域网多 Owl 联机群聊与统一用户身份
+* **统一用户身份层（`users` 表）**：严格区分真实用户（`user_id`、`user_name`、`display_name`、`department`）与本机项目节点（`peer_id`、`@handle`、`project_name`），个人免登录自动生成稳定身份，未来无缝平滑接入企业 SSO / LDAP 与 `sdk.IdentityTokenVerifier` 令牌防冒名校验。
+* **零部署 Host-Spoke 房间**：任一同事本机 Owl 内置纯 Go WebSocket RoomHub（`github.com/coder/websocket`），`join_token` 仅存系统钥匙串，提供权威单调 `seq` 定序、`client_msg_id` 幂等去重与 `last_seq` 断线补拉；每端固定绑定 **1 个本地项目** 对应独立持久化的 `lan_group` 会话，房间解散后切为只读归档、完整保留历史记录。
+* **零远程执行（Zero RCE）与三档协同策略**：房间帧严格白名单反序列化，绝不暴露远程工具执行；内置视角投影、显式 `@handle` 门控、`max_auto_hops` 环路熔断以及独立可切换的三档策略（`ask` / `smart_deny` / `allow_all`），搭配本机专属审批卡片与可编辑外发草稿确认条，并支持同一群内自由混用 Owl Native 与各类 ACP 引擎。
 
 ---
 
@@ -157,7 +167,9 @@ Owl/
 ├── pkg/sdk/                # 零内部依赖的对外稳定扩展契约与 DTO
 ├── core/
 │   ├── kernel/             # 微内核装配、Service 门面、Gin REST/SSE 路由与随时问接口
-│   ├── session/            # Append-only 事件存储、多会话 Scheduler、ReAct Runner 与 /compact
+│   ├── runtime/            # 可插拔 AgentRuntime 注册表、OwlNativeRuntime 与纯 Go ACP 驱动
+│   ├── lanroom/            # Host-Spoke WebSocket RoomHub、Peer 客户端、邀请码发现与群聊协调器
+│   ├── session/            # Append-only 事件存储、多会话 Scheduler、Runtime Runner 与 /compact
 │   ├── agent/              # OpenAI / Anthropic / Gemini / Ollama 流式与多模态适配器
 │   ├── approval/           # 四阶段风险评估、持久化审批引擎与安全只读 Shell 识别
 │   ├── memory/             # 5 层动态 PromptComposer（P0-P4）、待审收件箱与 MEMORY.md 管理
@@ -171,8 +183,8 @@ Owl/
 │   ├── plugin/             # 插件管理器、LIFO PluginScope 与双向 stdio JSON-RPC 2.0 运行时
 │   ├── jobs/               # 后台长耗时任务管理与异步回调唤醒
 │   ├── terminal/           # 跨平台内置多标签 PTY 终端
-│   └── storage/            # 纯 Go SQLite WAL 引擎（001-006 迁移）与 OS Keychain 封装
-├── builtin/                # 内置飞书、Telegram、QQ 通道、桌面渠道适配器与默认市场
+│   └── storage/            # 纯 Go SQLite WAL 引擎（001-008 迁移）与 OS Keychain 封装
+├── builtin/                # 内置飞书、Telegram、QQ、局域网群聊、桌面渠道适配器与默认市场
 ├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui 桌面前端
 └── docs/                   # 架构图与插件开发文档
 ```
@@ -184,6 +196,7 @@ Owl/
 * 产品需求文档：[PRD.md](PRD.md)
 * 详细架构设计：[DESIGN.md](DESIGN.md)
 * 研发迭代记录：[PROGRESS.md](PROGRESS.md)
+* Phase 5 落地指南：[docs/PHASE5_IMPLEMENTATION_GUIDE.md](docs/PHASE5_IMPLEMENTATION_GUIDE.md)
 * 第三方插件开发指南：[docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md)
 
 ---

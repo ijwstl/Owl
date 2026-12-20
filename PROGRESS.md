@@ -1,7 +1,7 @@
 # Owl 开发进度跟踪文档（PROGRESS.md）
 
 > **项目**：Owl（开源企业级桌面 Agent 底座，Apache 2.0）  
-> **参考文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.4） | [DESIGN.md](file:///Users/wangqi/CodeProject/AIProject/Owl/DESIGN.md)（v1.1）
+> **参考文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.5） | [DESIGN.md](file:///Users/wangqi/CodeProject/AIProject/Owl/DESIGN.md)（v1.2） | [docs/PHASE5_IMPLEMENTATION_GUIDE.md](file:///Users/wangqi/CodeProject/AIProject/Owl/docs/PHASE5_IMPLEMENTATION_GUIDE.md)
 
 ---
 
@@ -371,9 +371,52 @@
   * 前端在对话内容区接入右键菜单（「随时问 / 随时问（引用选中内容）」+「复制」），点击后在会话右侧空白处弹出可拖拽、可左右停靠的多轮临时浮窗（附引用卡片与一键追问快捷词），关闭或切换主会话即刻中止流并销毁全部内存记录。
 * **验证**：新增 `core/skill/import_test.go`、`core/skill/builtins_test.go`（`make-skill` 平滑升级与 `skill_save` 工具测试）及 `core/kernel/quick_ask_test.go`（断言流式输出、上下文/引用注入、零工具与零 SQLite 写入）；前端 `tsc -b && vite build` 0 错误（1.68s）、UI 红线审计通过、中英 i18n **1058/1058** 键完全对称且 0 缺失；三平台 `go vet` 0 告警；全部 **27 个 Go 包**（26 个含测包）`CGO_ENABLED=0 go test -count=1` 全绿；`core/skill`、`core/kernel`、`core/session`、`core/channel` `-race` 零竞态通过；五端精简二进制同步编译更新（[bin/owl](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl) 25M、[bin/owl-headless](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-headless) 17M、[bin/owl-linux-amd64](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-linux-amd64) 19M、[bin/owl-windows-amd64.exe](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-windows-amd64.exe) 28M、[bin/owl-windows-amd64-headless.exe](file:///Users/wangqi/CodeProject/AIProject/Owl/bin/owl-windows-amd64-headless.exe) 18M）。
 
+### M3.4.2 定时任务独立审批、Amber-Obsidian 视觉体系、打包流水线与双语文档（✅ 2026-12-20 完成）
+
+* **定时任务独立权限策略（迁移 `006`）**（[006_schedule_approval_policy.sql](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/migrations/006_schedule_approval_policy.sql)、[core/schedule/manager.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/schedule/manager.go)、[SchedulesView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/SchedulesView.tsx)）：与交互会话权限解耦，新增每任务独立的 `allow_all`（默认）/ `smart_deny` / `ask` 策略。
+* **Owl Amber-Obsidian 语义色彩体系与体验修复**：统一亮/暗模式语义色、随时问八向边缘缩放与默认左侧停靠、修复 WKWebView 折叠卡片悬浮抖动与 Skill 拖放、修复 macOS 关闭主窗口后点击 Dock 误弹托盘浮窗（`abe4cd1`）。
+* **跨平台安装包流水线与架构图**（`packaging/`、`docs/architecture/`、`7bccbc3`、`2017bde`）：支持 `make package-macos`（`.app`/`.dmg`）与 `make package-windows`（NSIS `Setup.exe` + 便携 `.zip`），补充中英文双语 README 与 Excalidraw 后端架构图。
+
 ---
 
-## 下一阶段预览（Phase 4：企业认证白标与更多生态通道插件）
+## Phase 5：纯 ACP 可插拔 Runtime、统一用户身份与局域网多 Owl 群聊（🚧 5A / 5B 已完成，5C 待实施）
 
-* **Phase 4 企业 SSO / OIDC 认证与自定义 `CredentialResolver` 动态凭证代理**、`brand.config.json` 企业锁定交付样板
-* **扩展 IM 通道生态插件**：基于 `channels:register` 开放协议接入钉钉、企业微信、Discord、Slack 等第三方通道插件
+| 里程碑 | 状态 | 提交基线 | 核心产物摘要 |
+| :--- | :---: | :---: | :--- |
+| **M5.1（Phase 5A）：可插拔 `AgentRuntime` + 纯 ACP 驱动** | ✅ 已完成 | `afd0177` | `pkg/sdk/runtime.go`、`007_agent_runtimes.sql`、`core/runtime/native`、`core/runtime/acp`、4 大内置预设（Claude Code / Codex / Gemini / DSH）、多目录 `additionalDirectories` 协商与只读守卫、审批桥接与设置页探活 UI |
+| **M5.2（Phase 5B）：统一用户身份层 + 局域网多 Owl 群聊（Host 模式）** | ✅ 已完成 | `e827ae5` | `008_users_and_lan_rooms.sql`、`users` 统一用户表与 `IdentityTokenVerifier`、`core/lanroom`（Zero-RCE 协议/RoomHub/Peer 客户端/视角投影/`@` 门控/`max_auto_hops` 熔断/三档策略）、`builtin/channel-lan-room`、群聊工作台与花名册/草稿确认 UI |
+| **M5.3（Phase 5C）：可选注册中心与按需独立中继** | ⏳ 待实施 | — | `cmd/owl-registry` 在线通讯录按人/部门拉群、`cmd/owl-relay` 复用 `core/lanroom/hub` 独立无头中继 |
+
+### M5.1（Phase 5A）可插拔 `AgentRuntime` 与纯 ACP 标准协议驱动（✅ 2026-12-20 完成）
+
+* **SDK 契约与持久化（迁移 `007`）**（[pkg/sdk/runtime.go](file:///Users/wangqi/CodeProject/AIProject/Owl/pkg/sdk/runtime.go)、[pkg/sdk/types.go](file:///Users/wangqi/CodeProject/AIProject/Owl/pkg/sdk/types.go)、[007_agent_runtimes.sql](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/migrations/007_agent_runtimes.sql)、[core/storage/runtimes.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/runtimes.go)、[runtimes_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/runtimes_test.go)）：
+  * 定义 `sdk.AgentRuntime`、`RuntimeCapabilities`、`RuntimeSessionSpec`、`RuntimeTurnRequest`/`Result`、`RuntimeEvent` 与 `WorkspaceRoot`；`sessions` 表扩展 `runtime_id` 与 `external_session_id`；启动幂等播种 `owl-native`、`acp-claude`（`claude-code-acp`，降级参数 `--add-dir`）、`acp-codex`（`codex-acp`）、`acp-gemini`（`gemini --acp`）与 `acp-dsh`（`dsh --profile acp`）五大内置预设，保留用户自定义修改。
+* **无回归抽离 `OwlNativeRuntime` 与纯 Go `ACPAgentRuntime`**（[core/runtime/registry.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/runtime/registry.go)、[core/runtime/native/runtime.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/runtime/native/runtime.go)、[core/runtime/acp/](file:///Users/wangqi/CodeProject/AIProject/Owl/core/runtime/acp/runtime.go)、[core/session/runner.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/runner.go)、[core/session/scheduler.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/scheduler.go)）：
+  * 原有 ReAct 循环无回归封装为 `OwlNativeRuntime`，`Scheduler` 面向 `sdk.AgentRuntime` 调度并新增 `RequestLiveApproval` 实时挂起桥接；
+  * 纯 Go 实现 ACP 双向 stdio JSON-RPC 2.0 客户端与跨平台进程树回收（`initialize`、`session/new|load|resume`、`session/prompt`、`session/update`、`session/request_permission`、`session/cancel`），完整支持 Multi-root `additionalDirectories` 协商/降级、观测态工具落库（`observed: true`，绝不二次执行）及只读路径写操作强制高危审批拦截。
+* **微内核 API、前端工作台与专项测试**（[services_runtimes.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/services_runtimes.go)、[routes_runtimes.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/routes_runtimes.go)、[runtimes_e2e_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/runtimes_e2e_test.go)、[AgentRuntimesTab.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/settings/AgentRuntimesTab.tsx)、[RuntimeSwitcherPopover.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/RuntimeSwitcherPopover.tsx)、[tool.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/ai/tool.tsx)、[ApprovalCard.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/ApprovalCard.tsx)）：
+  * 提供 `/api/v1/runtimes/*`（CRUD + 5s `probe` 探活）与会话引擎切换；设置页新增「Agent 引擎」页签展示命令可用性与能力胶囊；对话输入栏支持自由切换 Native/ACP 引擎；`AITool` 呈现观测态来源微标，`ApprovalCard` 高亮提示只读路径写保护。
+* **验收**：纯 Go Mock ACP 子进程单测（[runtime_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/runtime/acp/runtime_test.go)）与微内核 E2E 全绿，前端 0 错误、i18n **1102/1102** 键对称、三平台 `go vet` 0 告警、27 个含测包 `CGO_ENABLED=0 go test` 与 `-race` 全绿。
+
+### M5.2（Phase 5B）统一用户身份层与局域网多 Owl 群聊（Host 模式）（✅ 2026-12-20 完成）
+
+* **统一 `users` 身份层与迁移 `008`**（[pkg/sdk/types.go](file:///Users/wangqi/CodeProject/AIProject/Owl/pkg/sdk/types.go)、[pkg/sdk/interfaces.go](file:///Users/wangqi/CodeProject/AIProject/Owl/pkg/sdk/interfaces.go)、[008_users_and_lan_rooms.sql](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/migrations/008_users_and_lan_rooms.sql)、[core/storage/users.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/users.go)、[users_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/users_test.go)）：
+  * 扩展 `sdk.UserSession` 与 `sdk.IdentityTokenVerifier`（预留企业 SSO/LDAP 令牌防冒名校验）；新建 `users`、`lan_rooms`、`lan_room_peers` 表并为 `sessions` 增加 `session_kind`（`standard` | `lan_group`）；首次启动自动生成稳定 `local_<ulid>` 默认身份。
+* **纯 Go `core/lanroom/` 与 `builtin/channel-lan-room/`**（[protocol.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/protocol.go)、[hub.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/hub.go)、[client.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/client.go)、[discovery.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/discovery.go)、[orchestrator.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/orchestrator.go)、[manager.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/manager.go)、[adapter.go](file:///Users/wangqi/CodeProject/AIProject/Owl/builtin/channel-lan-room/adapter.go)）：
+  * 7 类严格白名单 WebSocket 帧（`DisallowUnknownFields` 守住 Zero RCE 边界）与 `PeerCard` 绝对路径脱敏；
+  * 内置 Host RoomHub（`github.com/coder/websocket`）支持 `SecretStore` 钥匙串保管 `join_token`、`IdentityTokenVerifier` 防冒名覆盖、权威单调 `seq` 定序、`client_msg_id` 幂等去重与 `last_seq` 断线补拉；
+  * 1 群:1 本地项目绑定独立 `lan_group` 会话（解散置 `ended` 100% 保留历史），实现视角投影、显式 `@handle` 门控、`max_auto_hops` 环路熔断以及 `ask` / `smart_deny` / `allow_all` 三档协同策略，原生兼容混用 Owl Native 与 ACP Runtime。
+* **微内核 API、前端群聊工作台与 1 Host + 2 Peers 集成测试**（[services_lan_rooms.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/services_lan_rooms.go)、[routes_lan_rooms.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/routes_lan_rooms.go)、[lanroom_e2e_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/lanroom/lanroom_e2e_test.go)、[LANRoomModal.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/LANRoomModal.tsx)、[LANRoomView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/LANRoomView.tsx)、[SessionSidebar.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/SessionSidebar.tsx)）：
+  * 新增 `/api/v1/user/profile` 与 `/api/v1/lan-rooms/*` 全套接口、`lan_room.*` SSE 实时同步；前端实现建房/入群弹窗、侧边栏项目下群聊徽章与状态点、群聊主视图（顶栏策略切换/邀请码/解散与退出/只读归档横幅、成员花名册抽屉、`@` 自动补全、`ask` 任务确认条与可编辑外发草稿确认条），并修复初版 `LANRoomView` 中 Zustand selector 返回新数组导致的进入群聊白屏问题。
+* **验收**：`TestLANRoomE2E_HostAndTwoPeers`（1 Host + 2 Peers 含 1 Mock ACP）、`TestLANRoomHubIdentityTokenAntiSpoofing` 与 `TestDecodeFrameZeroRCEWhitelist` 全绿；前端构建 0 错误、UI 红线 0 违规、中英 i18n **1174/1174** 键 100% 对称；三平台 `go vet` 0 告警；全部 **29 个含测 Go 包** `CGO_ENABLED=0 go test -count=1` 与 7 大核心包 `-race` 零竞态全绿。
+
+---
+
+## 下一阶段预览（Phase 5C & Phase 4）
+
+* **Phase 5C（可选注册中心与独立中继）**：
+  * `cmd/owl-registry`：零外部数据库纯 Go 在线通讯录（按 `user_id`/`user_name`/部门聚合同事在线 Owl，支持勾选拉群与企业 Token 校验，不转发聊天内容）；
+  * `cmd/owl-relay`：复用 `core/lanroom/hub.go` 独立无头中继，零协议改动支持跨网段与房主关机不断线。
+* **Phase 4（企业认证白标与更多生态通道插件）**：
+  * 企业 SSO / OIDC / LDAP `AuthProvider`、自定义 `CredentialResolver` 动态凭证代理、`brand.config.json` 企业锁定交付样板；
+  * 基于 `channels:register` 开放协议扩展钉钉、企业微信、Discord、Slack 等第三方通道插件。
