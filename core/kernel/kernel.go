@@ -14,6 +14,7 @@ import (
 
 	owl "github.com/owl-agent/owl"
 	channelfeishu "github.com/owl-agent/owl/builtin/channel-feishu"
+	channellanroom "github.com/owl-agent/owl/builtin/channel-lan-room"
 	channelqq "github.com/owl-agent/owl/builtin/channel-qq"
 	channeltelegram "github.com/owl-agent/owl/builtin/channel-telegram"
 	marketdefault "github.com/owl-agent/owl/builtin/market-default"
@@ -23,6 +24,7 @@ import (
 	"github.com/owl-agent/owl/core/config"
 	"github.com/owl-agent/owl/core/hook"
 	"github.com/owl-agent/owl/core/jobs"
+	"github.com/owl-agent/owl/core/lanroom"
 	"github.com/owl-agent/owl/core/logging"
 	"github.com/owl-agent/owl/core/market"
 	"github.com/owl-agent/owl/core/mcp"
@@ -57,6 +59,7 @@ type Options struct {
 	CustomAuditSink       sdk.AuditSink
 	CustomMarketProvider  sdk.MarketProvider
 	ModelResolverOverride session.ModelResolver
+	IdentityTokenVerifier sdk.IdentityTokenVerifier
 	AppVersion            string
 	PluginsDir            string
 }
@@ -83,6 +86,8 @@ type Kernel struct {
 	Sessions       *session.Store
 	Scheduler      *session.Scheduler
 	Runtimes       *owlruntime.Registry
+	LANRooms       *lanroom.Manager
+	LANRoomAdapter *channellanroom.Adapter
 	Schedules      *schedule.Manager
 	Subagents      *subagent.Orchestrator
 	Gateway        *channel.Gateway
@@ -638,6 +643,25 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	_ = channelMgr.RegisterBuiltinDriver(channelqq.Descriptor(), channelqq.Factory)
 	k.Channels = channelMgr
 
+	// 10b. LAN Multi-Owl Group Rooms Manager + built-in channel-lan-room adapter.
+	lanRoomMgr := lanroom.NewManager(lanroom.ManagerDeps{
+		AppCtx:        kernelCtx,
+		DB:            db,
+		Secrets:       secrets,
+		Workspaces:    wsMgr,
+		Sessions:      sessionStore,
+		Scheduler:     scheduler,
+		Bus:           bus,
+		Logger:        logMgr.ForContext(kernelCtx, "lanroom"),
+		TokenVerifier: opts.IdentityTokenVerifier,
+	})
+	k.LANRooms = lanRoomMgr
+	scheduler.SetSessionPromptContextProvider(lanRoomMgr.SessionPromptContext)
+	k.LANRoomAdapter = channellanroom.NewAdapter(func(sendCtx context.Context, roomID, text string) error {
+		return lanRoomMgr.PostHumanMessage(sendCtx, roomID, text, nil)
+	})
+	_ = k.LANRoomAdapter.Start(kernelCtx, nil)
+
 	// 11. Startup orphan job recovery (posts system_notice to each affected session).
 	recovered, err := jobMgr.RecoverOrphans(ctx)
 	if err != nil {
@@ -736,6 +760,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	channelMgr.StartEnabled(kernelCtx)
 	mcpMgr.StartAll(kernelCtx)
 	scheduleMgr.Start(kernelCtx)
+	lanRoomMgr.StartAll(kernelCtx)
 
 	logMgr.ForContext(ctx, "kernel").Info("owl microkernel started",
 		slog.String("app_name", effCfg.AppName),
@@ -797,6 +822,12 @@ func (k *Kernel) Close() error {
 		}
 		if k.Runtimes != nil {
 			k.Runtimes.CloseAll(closeCtx)
+		}
+		if k.LANRoomAdapter != nil {
+			_ = k.LANRoomAdapter.Stop(closeCtx)
+		}
+		if k.LANRooms != nil {
+			recordErr(k.LANRooms.Close())
 		}
 
 		// 2. Kill all running background jobs cleanly before cancelling kernelCtx so shell

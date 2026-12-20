@@ -34,6 +34,12 @@ type AuthProvider interface {
 	Logout(ctx context.Context, sessionID string) error
 }
 
+// IdentityTokenVerifier is an optional enterprise identity verification interface used by
+// LAN RoomHub and owl-registry to validate peer auth_token claims and prevent impersonation.
+type IdentityTokenVerifier interface {
+	VerifyIdentityToken(ctx context.Context, token string) (*UserIdentityClaim, error)
+}
+
 // CredentialResolver resolves per-request authentication headers for a ModelProvider.
 // Personal setups read API keys from SecretStore; enterprises may inject refreshed OIDC
 // tokens or call an internal key broker.

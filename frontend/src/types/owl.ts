@@ -218,6 +218,7 @@ export interface Session {
   approval_policy?: SessionApprovalPolicy;
   runtime_id?: string;
   external_session_id?: string;
+  session_kind?: 'standard' | 'lan_group' | string;
   pinned?: boolean;
   pinned_at?: number;
   created_at: number;
@@ -250,8 +251,25 @@ export interface SessionEvent {
   created_at: number;
 }
 
+export interface LANMessageMeta {
+  room_id?: string;
+  room_seq?: number;
+  client_msg_id?: string;
+  sender_user_id?: string;
+  sender_user_name?: string;
+  sender_display_name?: string;
+  sender_peer_id?: string;
+  sender_agent_handle?: string;
+  sender_project_name?: string;
+  sender_kind?: 'human' | 'agent' | string;
+  mentions?: string[];
+  hop_count?: number;
+  local_self?: boolean;
+}
+
 export interface UserMessagePayload {
   content: string;
+  lan_meta?: LANMessageMeta;
 }
 
 export interface AssistantMessagePayload {
@@ -270,6 +288,7 @@ export interface AssistantMessagePayload {
   context_max_tokens?: number;
   runtime_id?: string;
   observed?: boolean;
+  lan_meta?: LANMessageMeta;
 }
 
 export interface SessionStats {
@@ -1380,4 +1399,146 @@ export interface RuntimeProbeResult {
   latency_ms?: number;
   capabilities: RuntimeCapabilities;
   error?: string;
+}
+
+// ---- Phase 5B: Unified User Identity & LAN Multi-Owl Group Rooms ----
+
+export interface UserProfile {
+  user_id: string;
+  auth_provider: 'local' | 'oidc' | 'ldap' | 'custom' | string;
+  external_subject?: string;
+  user_name: string;
+  display_name: string;
+  email?: string;
+  department?: string;
+  avatar_url?: string;
+  is_local: boolean;
+  last_login_at?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export type LANPeerState =
+  | 'online'
+  | 'thinking'
+  | 'waiting_approval'
+  | 'draft_pending'
+  | 'offline';
+
+export type LANApprovalPolicy = 'allow_all' | 'smart_deny' | 'ask';
+
+export interface LANUserCard {
+  user_id: string;
+  user_name: string;
+  display_name: string;
+  department?: string;
+  avatar_url?: string;
+  auth_provider?: string;
+}
+
+export interface LANPeerCard {
+  peer_id: string;
+  user: LANUserCard;
+  agent_handle: string;
+  project_name: string;
+  project_summary?: string;
+  runtime_label?: string;
+  state: LANPeerState | string;
+  last_seen_at?: number;
+}
+
+export interface LANRoomAttachment {
+  kind: 'text' | 'contract' | 'diff' | string;
+  name?: string;
+  content?: string;
+}
+
+export interface LANRoomMessage {
+  seq: number;
+  room_id: string;
+  client_msg_id: string;
+  sender_user_id: string;
+  sender_user_name: string;
+  sender_display_name: string;
+  sender_peer_id: string;
+  sender_agent_handle?: string;
+  sender_project_name?: string;
+  sender_kind: 'human' | 'agent' | string;
+  mentions?: string[];
+  hop_count: number;
+  content: string;
+  attachments?: LANRoomAttachment[];
+  timestamp: number;
+}
+
+export interface LANRoomRecord {
+  room_id: string;
+  session_id: string;
+  workspace_id: string;
+  workspace_name?: string;
+  runtime_id?: string;
+  local_user_id: string;
+  role: 'host' | 'peer';
+  room_name: string;
+  hub_url: string;
+  local_peer_id: string;
+  local_agent_handle: string;
+  approval_policy: LANApprovalPolicy;
+  max_auto_hops: number;
+  last_synced_seq: number;
+  status: 'active' | 'disconnected' | 'ended';
+  connected: boolean;
+  invite_link?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface LANPendingDraft {
+  id: string;
+  room_id: string;
+  session_id: string;
+  trigger_seq: number;
+  trigger_sender: string;
+  hop_count: number;
+  content: string;
+  reason: 'ask_policy' | 'smart_mutated' | string;
+  mutated_local: boolean;
+  mentions?: string[];
+  created_at: number;
+}
+
+export interface LANPendingTask {
+  id: string;
+  room_id: string;
+  session_id: string;
+  message: LANRoomMessage;
+  created_at: number;
+}
+
+export interface LANRoomDetailView {
+  room: LANRoomRecord;
+  peers: LANPeerCard[];
+  pending_drafts: LANPendingDraft[];
+  pending_tasks: LANPendingTask[];
+}
+
+export interface CreateLANRoomInput {
+  room_name: string;
+  workspace_id: string;
+  runtime_id?: string;
+  agent_handle?: string;
+  approval_policy?: LANApprovalPolicy;
+  max_auto_hops?: number;
+}
+
+export interface JoinLANRoomInput {
+  invite_link?: string;
+  room_id?: string;
+  room_name?: string;
+  hub_url?: string;
+  join_token?: string;
+  workspace_id: string;
+  runtime_id?: string;
+  agent_handle?: string;
+  approval_policy?: LANApprovalPolicy;
 }

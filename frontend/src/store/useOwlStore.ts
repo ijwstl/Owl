@@ -19,6 +19,9 @@ import type {
   JobLogChunkPayload,
   JobPromoteAction,
   JobPromotePromptPayload,
+  LANPeerCard,
+  LANRoomDetailView,
+  LANRoomRecord,
   MemoryCandidate,
   ModalRequest,
   NotificationItem,
@@ -34,6 +37,7 @@ import type {
   SessionStats,
   SessionStatus,
   StatusChangedPayload,
+  UserProfile,
   StreamDeltaPayload,
   TerminalOutputPayload,
   TerminalSessionMeta,
@@ -183,6 +187,10 @@ export interface OwlState {
   draftApprovalPolicy: SessionApprovalPolicy;
   draftRuntimeId: string;
   agentRuntimes: AgentRuntimeView[];
+  userProfile: UserProfile | null;
+  lanRooms: LANRoomRecord[];
+  lanRoomDetailBySession: Record<string, LANRoomDetailView>;
+  lanRoomModal: { mode: 'create' | 'join'; workspaceId?: string } | null;
   eventsBySession: Record<string, SessionEvent[]>;
   loadingSessionEvents: Record<string, boolean>;
   sessionStatusById: Record<string, SessionStatus>;
@@ -244,6 +252,12 @@ export interface OwlState {
   refreshPluginSlots: () => Promise<void>;
   refreshPlugins: () => Promise<void>;
   refreshRuntimes: () => Promise<void>;
+  refreshUserProfile: () => Promise<void>;
+  updateUserProfile: (input: Partial<UserProfile>) => Promise<UserProfile | null>;
+  refreshLANRooms: () => Promise<void>;
+  loadLANRoomBySession: (sessionId: string) => Promise<LANRoomDetailView | null>;
+  openLANRoomModal: (mode: 'create' | 'join', workspaceId?: string) => void;
+  closeLANRoomModal: () => void;
   fetchProviderModels: (providerId: string, force?: boolean) => Promise<RemoteModelMeta[]>;
   setProviderModelsCache: (providerId: string, models: RemoteModelMeta[]) => void;
   setSseConnected: (connected: boolean) => void;
@@ -370,6 +384,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   draftApprovalPolicy: 'default',
   draftRuntimeId: 'owl-native',
   agentRuntimes: [],
+  userProfile: null,
+  lanRooms: [],
+  lanRoomDetailBySession: {},
+  lanRoomModal: null,
   eventsBySession: {},
   loadingSessionEvents: {},
   sessionStatusById: {},
@@ -433,6 +451,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         activePluginSlots,
         pluginThemes,
         agentRuntimes,
+        userProfile,
+        lanRooms,
       ] = await Promise.all([
         owlApi.getAppInfo(),
         owlApi.getConfig(),
@@ -445,6 +465,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
         owlApi.listRuntimes().catch(() => [] as AgentRuntimeView[]),
+        owlApi.getUserProfile().catch(() => null as UserProfile | null),
+        owlApi.listLANRooms().catch(() => [] as LANRoomRecord[]),
       ]);
       slotRegistry.syncRemotePluginSlots(activePluginSlots);
 
@@ -493,6 +515,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         activePluginSlots,
         pluginThemes,
         agentRuntimes,
+        userProfile,
+        lanRooms,
         activeSessionId: nextActive,
         language: nextLang,
         fontScale: nextScale,
@@ -1112,6 +1136,53 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'lan_room.updated': {
+        const detail = parseJsonSafe<LANRoomDetailView>(evt.payload);
+        if (detail?.room?.session_id) {
+          set((s) => ({
+            lanRoomDetailBySession: {
+              ...s.lanRoomDetailBySession,
+              [detail.room.session_id]: detail,
+            },
+            lanRooms: [
+              detail.room,
+              ...s.lanRooms.filter((r) => r.room_id !== detail.room.room_id),
+            ],
+          }));
+        } else {
+          void get().refreshLANRooms();
+        }
+        return;
+      }
+
+      case 'lan_room.peer_updated': {
+        const payload = parseJsonSafe<{ room_id?: string; peers?: LANPeerCard[] }>(evt.payload);
+        const sid = evt.session_id;
+        if (sid && payload?.peers) {
+          set((s) => {
+            const existing = s.lanRoomDetailBySession[sid];
+            if (!existing) return s;
+            return {
+              lanRoomDetailBySession: {
+                ...s.lanRoomDetailBySession,
+                [sid]: { ...existing, peers: payload.peers! },
+              },
+            };
+          });
+        } else if (sid) {
+          void get().loadLANRoomBySession(sid);
+        }
+        return;
+      }
+
+      case 'lan_room.draft_pending': {
+        const sid = evt.session_id;
+        if (sid) {
+          void get().loadLANRoomBySession(sid);
+        }
+        return;
+      }
+
       case 'window.files_dropped': {
         const p = parseJsonSafe<{ items?: DroppedFileItem[] }>(evt.payload);
         if (p?.items && Array.isArray(p.items) && p.items.length > 0) {
@@ -1248,6 +1319,70 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     }
   },
 
+  refreshUserProfile: async () => {
+    try {
+      const userProfile = await owlApi.getUserProfile();
+      set({ userProfile });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  updateUserProfile: async (input) => {
+    try {
+      const updated = await owlApi.updateUserProfile(input);
+      set({ userProfile: updated });
+      get().pushToast({
+        level: 'success',
+        title: i18n.t('lanRoom.profileSaved'),
+      });
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('toasts.configFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
+  refreshLANRooms: async () => {
+    try {
+      const lanRooms = await owlApi.listLANRooms();
+      set({ lanRooms });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  loadLANRoomBySession: async (sessionId: string) => {
+    try {
+      const detail = await owlApi.getLANRoomBySession(sessionId);
+      set((s) => ({
+        lanRoomDetailBySession: {
+          ...s.lanRoomDetailBySession,
+          [sessionId]: detail,
+        },
+        lanRooms: [
+          detail.room,
+          ...s.lanRooms.filter((r) => r.room_id !== detail.room.room_id),
+        ],
+      }));
+      return detail;
+    } catch {
+      return null;
+    }
+  },
+
+  openLANRoomModal: (mode, workspaceId) => {
+    set({ lanRoomModal: { mode, workspaceId } });
+  },
+
+  closeLANRoomModal: () => {
+    set({ lanRoomModal: null });
+  },
+
   selectSession: async (sessionId: string) => {
     set({
       activeSessionId: sessionId,
@@ -1256,6 +1391,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       selectedJobId: null,
     });
     try {
+      const selectedSess = get().sessions.find((s) => s.id === sessionId);
+      if (selectedSess?.session_kind === 'lan_group') {
+        void get().loadLANRoomBySession(sessionId);
+      }
       const [events, approvals, jobs, stats] = await Promise.all([
         owlApi.getSessionEvents(sessionId),
         owlApi.listApprovals(sessionId),
@@ -1542,6 +1681,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     try {
       const res = await owlApi.rewindSession(sessionId, eventId);
       pendingStreamDeltas.delete(sessionId);
+      const selectedSess = get().sessions.find((s) => s.id === sessionId);
+      if (selectedSess?.session_kind === 'lan_group') {
+        void get().loadLANRoomBySession(sessionId);
+      }
       const [events, approvals, jobs, stats] = await Promise.all([
         owlApi.getSessionEvents(sessionId),
         owlApi.listApprovals(sessionId),

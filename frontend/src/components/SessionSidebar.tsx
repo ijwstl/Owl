@@ -13,6 +13,7 @@ import {
   EyeOff,
   Settings2,
   Loader2,
+  Users,
   X,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
@@ -53,6 +54,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const { t } = useTranslation();
   const workspaces = useOwlStore((s) => s.workspaces);
   const sessions = useOwlStore((s) => s.sessions);
+  const lanRooms = useOwlStore((s) => s.lanRooms);
+  const openLANRoomModal = useOwlStore((s) => s.openLANRoomModal);
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const selectSession = useOwlStore((s) => s.selectSession);
@@ -374,7 +377,34 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
     });
   };
 
+  const lanRoomBySessionId = useMemo(() => {
+    const map = new Map<string, (typeof lanRooms)[number]>();
+    for (const r of lanRooms) {
+      map.set(r.session_id, r);
+    }
+    return map;
+  }, [lanRooms]);
+
   const renderStatusDot = (sess: Session) => {
+    if (sess.session_kind === 'lan_group') {
+      const room = lanRoomBySessionId.get(sess.id);
+      const isEnded = room?.status === 'ended';
+      const isOnline = room?.status === 'active' && room?.connected;
+      return (
+        <span className="relative inline-flex items-center shrink-0" title={t('lanRoom.sidebarBadge')}>
+          <Users className={`h-3.5 w-3.5 ${isEnded ? 'text-ink-faint' : 'text-amber-500'}`} />
+          <span
+            className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ${
+              isEnded
+                ? 'bg-ink-faint'
+                : isOnline
+                ? 'bg-emerald-500'
+                : 'bg-amber-500'
+            }`}
+          />
+        </span>
+      );
+    }
     const waiting =
       sess.status === 'waiting_approval' || pendingApprovalSessionIds.has(sess.id);
     if (waiting) {
@@ -668,6 +698,17 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                openLANRoomModal('create', ws.id);
+                              }}
+                              title={t('lanRoom.startInProject')}
+                              className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:text-amber-500 hover:bg-active"
+                            >
+                              <Users className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 void handleNewProjectConversation(ws.id);
                               }}
                               title={t('sidebar.newTaskInProject')}
@@ -697,6 +738,14 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                         <ContextMenuItem onClick={() => void handleNewProjectConversation(ws.id)}>
                           <Plus className="h-4 w-4 text-ink-muted" />
                           <span>{t('sidebar.newTaskInProject')}</span>
+                        </ContextMenuItem>
+                        <ContextMenuItem onClick={() => openLANRoomModal('create', ws.id)}>
+                          <Users className="h-4 w-4 text-amber-500" />
+                          <span>{t('lanRoom.startInProject')}</span>
+                        </ContextMenuItem>
+                        <ContextMenuItem onClick={() => openLANRoomModal('join', ws.id)}>
+                          <Users className="h-4 w-4 text-ink-muted" />
+                          <span>{t('lanRoom.joinInProject')}</span>
                         </ContextMenuItem>
                         <ContextMenuItem onClick={() => void handleOpenProjectSettings(ws.id)}>
                           <Settings2 className="h-4 w-4 text-ink-muted" />

@@ -65,6 +65,15 @@ const (
 
 	// BusEventRuntimeUpdated is published whenever an agent runtime configuration changes.
 	BusEventRuntimeUpdated = "runtime.updated"
+
+	// BusEventLANRoomUpdated is published when a LAN group room is created, joined, updated, or dissolved.
+	BusEventLANRoomUpdated = "lan_room.updated"
+
+	// BusEventLANRoomPeerUpdated is published when a peer's presence/card/state changes in a LAN group room.
+	BusEventLANRoomPeerUpdated = "lan_room.peer_updated"
+
+	// BusEventLANRoomDraftPending is published when an outbound LAN agent reply or ask-mode task awaits local confirmation.
+	BusEventLANRoomDraftPending = "lan_room.draft_pending"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

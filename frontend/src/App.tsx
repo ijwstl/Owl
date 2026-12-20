@@ -15,6 +15,7 @@ import { NotificationCenterHost } from './components/NotificationCenterHost';
 import { ModalHost } from './components/ModalHost';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
+import { LANRoomModal } from './components/LANRoomModal';
 import { ChatWorkspace } from './views/ChatWorkspace';
 import { MemoryWorkbench } from './views/MemoryWorkbench';
 import { SkillsAndToolsView } from './views/SkillsAndToolsView';
@@ -298,6 +299,7 @@ export const App: React.FC = () => {
       {/* Host-managed top-level overlays (shared by Owl UI and window.AgentSDK.ui) */}
       <GlobalSearchModal />
       <FilePreviewModal />
+      <LANRoomModal />
       <NotificationCenterHost />
       <ModalHost />
     </div>

@@ -11,12 +11,18 @@ import type {
   ChannelBindingView,
   ChannelView,
   ComposedPrompt,
+  CreateLANRoomInput,
   CreateScheduledTaskInput,
   EffectiveConfig,
   FilePreviewResult,
   ImportDiff,
   JobLogResponse,
   JobPromoteAction,
+  JoinLANRoomInput,
+  LANApprovalPolicy,
+  LANRoomAttachment,
+  LANRoomDetailView,
+  LANRoomRecord,
   LogEntry,
   LogFilter,
   MarketInstallResult,
@@ -67,6 +73,7 @@ import type {
   UploadedAttachment,
   UsageRange,
   UsageSummary,
+  UserProfile,
   Workspace,
   WorkspaceFileEntry,
   WorkspacePath,
@@ -1737,6 +1744,137 @@ export const owlApi = {
       method: 'POST',
     });
   },
+
+  // ---- Unified User Profile & LAN Multi-Owl Group Rooms (Phase 5B) ----
+
+  getUserProfile(): Promise<UserProfile> {
+    return requestJson<UserProfile>('/api/v1/user/profile');
+  },
+
+  updateUserProfile(input: Partial<UserProfile>): Promise<UserProfile> {
+    return requestJson<UserProfile>('/api/v1/user/profile', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async listLANRooms(): Promise<LANRoomRecord[]> {
+    const res = await requestJson<LANRoomRecord[] | { items?: LANRoomRecord[] }>(
+      '/api/v1/lan-rooms'
+    );
+    return unwrapList(res);
+  },
+
+  getLANRoom(roomId: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(`/api/v1/lan-rooms/${encodeURIComponent(roomId)}`);
+  },
+
+  getLANRoomBySession(sessionId: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/by-session/${encodeURIComponent(sessionId)}`
+    );
+  },
+
+  createLANRoom(input: CreateLANRoomInput): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>('/api/v1/lan-rooms', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  joinLANRoom(input: JoinLANRoomInput): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>('/api/v1/lan-rooms/join', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateLANRoomPolicy(
+    roomId: string,
+    approvalPolicy: LANApprovalPolicy,
+    maxAutoHops?: number
+  ): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/policy`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          approval_policy: approvalPolicy,
+          ...(maxAutoHops ? { max_auto_hops: maxAutoHops } : {}),
+        }),
+      }
+    );
+  },
+
+  dissolveLANRoom(roomId: string, reason?: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/dissolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    );
+  },
+
+  leaveLANRoom(roomId: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/leave`,
+      {
+        method: 'POST',
+      }
+    );
+  },
+
+  postLANRoomMessage(
+    roomId: string,
+    content: string,
+    attachments?: LANRoomAttachment[]
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content, attachments }),
+      }
+    );
+  },
+
+  sendLANRoomDraft(
+    roomId: string,
+    draftId: string,
+    content?: string
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/drafts/${encodeURIComponent(draftId)}/send`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      }
+    );
+  },
+
+  discardLANRoomDraft(roomId: string, draftId: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/drafts/${encodeURIComponent(draftId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  decideLANRoomTask(
+    roomId: string,
+    taskId: string,
+    approve: boolean
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/tasks/${encodeURIComponent(taskId)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approve }),
+      }
+    );
+  },
 };
 
 // ---- Auto-reconnecting Real-time SSE Client ----
@@ -1759,6 +1897,9 @@ const SSE_NAMED_EVENTS = [
   'market.updated',
   'channel.updated',
   'runtime.updated',
+  'lan_room.updated',
+  'lan_room.peer_updated',
+  'lan_room.draft_pending',
   'window.files_dropped',
   'app.navigate',
 ] as const;

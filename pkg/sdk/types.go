@@ -120,6 +120,7 @@ type Session struct {
 	ApprovalPolicy    SessionApprovalPolicy `json:"approval_policy"`
 	RuntimeID         string                `json:"runtime_id,omitempty"`
 	ExternalSessionID string                `json:"external_session_id,omitempty"`
+	SessionKind       string                `json:"session_kind,omitempty"` // "standard" | "lan_group"
 	Pinned            bool                  `json:"pinned"`
 	PinnedAt        int64                 `json:"pinned_at,omitempty"`
 	CreatedAt       int64                 `json:"created_at"`
@@ -143,12 +144,44 @@ type SessionEvent struct {
 type UserSession struct {
 	SessionID    string            `json:"session_id"`
 	UserID       string            `json:"user_id"`
+	UserName     string            `json:"user_name"`
 	DisplayName  string            `json:"display_name"`
 	Email        string            `json:"email,omitempty"`
+	Department   string            `json:"department,omitempty"`
+	AvatarURL    string            `json:"avatar_url,omitempty"`
+	AuthProvider string            `json:"auth_provider,omitempty"` // "local" | "oidc" | "ldap" | "custom"
 	AccessToken  string            `json:"-"`
 	RefreshToken string            `json:"-"`
 	ExpiresAt    int64             `json:"expires_at,omitempty"`
 	Metadata     map[string]string `json:"metadata,omitempty"`
+}
+
+// UserIdentityClaim is the verified authoritative identity extracted from an enterprise SSO/LDAP token.
+type UserIdentityClaim struct {
+	UserID          string `json:"user_id"`
+	UserName        string `json:"user_name"`
+	DisplayName     string `json:"display_name"`
+	Email           string `json:"email,omitempty"`
+	Department      string `json:"department,omitempty"`
+	AvatarURL       string `json:"avatar_url,omitempty"`
+	AuthProvider    string `json:"auth_provider"`
+	ExternalSubject string `json:"external_subject,omitempty"`
+}
+
+// UserProfile represents a persisted user identity record in Owl's unified users table.
+type UserProfile struct {
+	UserID          string `json:"user_id"`
+	AuthProvider    string `json:"auth_provider"` // "local" | "oidc" | "ldap" | "custom"
+	ExternalSubject string `json:"external_subject,omitempty"`
+	UserName        string `json:"user_name"`
+	DisplayName     string `json:"display_name"`
+	Email           string `json:"email,omitempty"`
+	Department      string `json:"department,omitempty"`
+	AvatarURL       string `json:"avatar_url,omitempty"`
+	IsLocal         bool   `json:"is_local"`
+	LastLoginAt     int64  `json:"last_login_at,omitempty"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
 }
 
 // LoginRequest carries credentials or parameters for AuthProvider.Login.

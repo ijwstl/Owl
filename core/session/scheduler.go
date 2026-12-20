@@ -44,6 +44,9 @@ type SendMessageInput struct {
 	SourceChannel          string                    `json:"source_channel,omitempty"`
 	ApprovalPolicyOverride sdk.SessionApprovalPolicy `json:"approval_policy_override,omitempty"`
 	UnattendedDenyOnAsk    bool                      `json:"unattended_deny_on_ask,omitempty"`
+	SkipAppendUserEvent    bool                      `json:"-"`
+	ExtraSystemPrompt      string                    `json:"-"`
+	PromptOverride         string                    `json:"-"`
 }
 
 // RunOutcome summarizes the terminal state reached by a single scheduled session execution slice.
@@ -68,6 +71,9 @@ type RuntimeResolver func(ctx context.Context, runtimeID string) (sdk.AgentRunti
 
 // MCPServerProvider resolves active MCP server descriptors to forward to external runtimes.
 type MCPServerProvider func(ctx context.Context, ws *sdk.Workspace) []sdk.MCPServerSpec
+
+// SessionPromptContextProvider injects dynamic session-scoped system instructions (e.g. LAN room roster).
+type SessionPromptContextProvider func(ctx context.Context, sess *sdk.Session) string
 
 // LiveApprovalInput describes a live permission approval requested by an in-flight external runtime
 // (such as ACP session/request_permission) that waits for user resolution before replying.
@@ -122,9 +128,10 @@ type Scheduler struct {
 	skillLoader       SkillInstructionLoader
 	bus               *EventBus
 	modelResolver     ModelResolver
-	runtimeResolver   RuntimeResolver
-	mcpServerProvider MCPServerProvider
-	nativeRuntime     *native.Runtime
+	runtimeResolver       RuntimeResolver
+	mcpServerProvider     MCPServerProvider
+	promptContextProvider SessionPromptContextProvider
+	nativeRuntime         *native.Runtime
 	dataDir           string
 	appCtx            context.Context
 
@@ -255,6 +262,23 @@ func (s *Scheduler) SetMCPServerProvider(fn MCPServerProvider) {
 	s.mu.Lock()
 	s.mcpServerProvider = fn
 	s.mu.Unlock()
+}
+
+// SetSessionPromptContextProvider installs a dynamic session-scoped system prompt injector.
+func (s *Scheduler) SetSessionPromptContextProvider(fn SessionPromptContextProvider) {
+	s.mu.Lock()
+	s.promptContextProvider = fn
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) sessionPromptContext(ctx context.Context, sess *sdk.Session) string {
+	s.mu.Lock()
+	fn := s.promptContextProvider
+	s.mu.Unlock()
+	if fn == nil || sess == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn(ctx, sess))
 }
 
 func (s *Scheduler) resolveRuntime(ctx context.Context, runtimeID string) (sdk.AgentRuntime, error) {
@@ -471,7 +495,7 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
 	}
-	if strings.TrimSpace(in.Content) == "" {
+	if !in.SkipAppendUserEvent && strings.TrimSpace(in.Content) == "" {
 		return nil, errors.New("session: message content must not be empty")
 	}
 	sourceChannel := strings.TrimSpace(in.SourceChannel)
@@ -494,17 +518,21 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 	}
 
 	runID := storage.NewID()
-	ev, err := s.store.AppendEvent(ctx, sessionID, runID, sourceChannel, sdk.EventUserMessage, UserMessagePayload{
-		Content: in.Content,
-	})
-	if err != nil {
-		return nil, err
-	}
+	var triggerSeq int64
+	if !in.SkipAppendUserEvent {
+		ev, err := s.store.AppendEvent(ctx, sessionID, runID, sourceChannel, sdk.EventUserMessage, UserMessagePayload{
+			Content: in.Content,
+		})
+		if err != nil {
+			return nil, err
+		}
+		triggerSeq = ev.Seq
 
-	// Trigger immediate async LLM title generation on the first user message of a root session
-	// whose title is still the default placeholder (no waiting for the assistant turn to finish).
-	if sess.ParentSessionID == "" && isDefaultSessionTitle(sess.Title) {
-		s.maybeScheduleAutoTitleFromPrompt(sess, in.Content)
+		// Trigger immediate async LLM title generation on the first user message of a root session
+		// whose title is still the default placeholder (no waiting for the assistant turn to finish).
+		if sess.ParentSessionID == "" && sess.SessionKind != "lan_group" && isDefaultSessionTitle(sess.Title) {
+			s.maybeScheduleAutoTitleFromPrompt(sess, in.Content)
+		}
 	}
 
 	var resultCh chan *RunOutcome
@@ -517,9 +545,11 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 		kind:                   workKindTurn,
 		runID:                  runID,
 		sourceChannel:          sourceChannel,
-		triggerEventSeq:        ev.Seq,
+		triggerEventSeq:        triggerSeq,
 		approvalPolicyOverride: in.ApprovalPolicyOverride,
 		unattendedDenyOnAsk:    in.UnattendedDenyOnAsk,
+		extraSystemPrompt:      in.ExtraSystemPrompt,
+		promptOverride:         in.PromptOverride,
 		resultCh:               resultCh,
 	})
 	return resultCh, nil

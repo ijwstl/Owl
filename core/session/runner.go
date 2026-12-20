@@ -35,6 +35,8 @@ const (
 type runPolicyOverride struct {
 	approvalPolicy      sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk bool
+	extraSystemPrompt   string
+	promptOverride      string
 }
 
 type workItem struct {
@@ -46,6 +48,8 @@ type workItem struct {
 	jobCallback            *JobCallbackPayload
 	approvalPolicyOverride sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk    bool
+	extraSystemPrompt      string
+	promptOverride         string
 	resultCh               chan *RunOutcome
 }
 
@@ -222,6 +226,8 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 		return r.runRuntimeTurn(runCtx, item.runID, item.sourceChannel, false, nil, runPolicyOverride{
 			approvalPolicy:      item.approvalPolicyOverride,
 			unattendedDenyOnAsk: item.unattendedDenyOnAsk,
+			extraSystemPrompt:   item.extraSystemPrompt,
+			promptOverride:      item.promptOverride,
 		})
 
 	case workKindJobWakeup:
@@ -470,7 +476,15 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	if len(events) > 0 {
 		maxSeenSeq = events[len(events)-1].Seq
 	}
-	promptText := extractLatestPromptText(events, trailingCallback)
+	promptText := strings.TrimSpace(policyOverride.promptOverride)
+	if promptText == "" {
+		promptText = extractLatestPromptText(events, trailingCallback)
+		if extraSys := strings.TrimSpace(policyOverride.extraSystemPrompt); extraSys != "" {
+			promptText = extraSys + "\n\n" + promptText
+		} else if sessCtx := s.sessionPromptContext(runCtx, sess); sessCtx != "" {
+			promptText = sessCtx + "\n\n" + promptText
+		}
+	}
 	r.markLLMSeenSeq(maxSeenSeq)
 
 	var (
@@ -980,32 +994,37 @@ func (h *nativeSessionHost) ProjectHistory(ctx context.Context, sessionID string
 
 func (h *nativeSessionHost) ComposeSystemPrompt(ctx context.Context, sess *sdk.Session, ws *sdk.Workspace, effectivePolicy sdk.SessionApprovalPolicy, history []sdk.ChatMessage) (string, error) {
 	explicitBlock := h.s.buildExplicitSkillsBlock(ctx, sess, ws, history)
-	if h.s.promptComposer == nil {
-		return explicitBlock, nil
-	}
-	var skillSummaries []string
-	if h.s.skillSummaries != nil {
-		skillSummaries, _ = h.s.skillSummaries(ctx, sess.Mode, ws)
-	}
-	composed, err := h.s.promptComposer.Compose(ctx, memory.ComposeInput{
-		Mode:           sess.Mode,
-		Workspace:      ws,
-		Incognito:      sess.Incognito,
-		ApprovalPolicy: effectivePolicy,
-		SubagentRole:   sess.SubagentRole,
-		ActiveTools:    h.s.activeToolDescriptorsForSession(sess),
-		SkillSummaries: skillSummaries,
-	})
-	if err != nil {
-		return "", fmt.Errorf("session: compose system prompt: %w", err)
-	}
-	if composed != nil && strings.TrimSpace(composed.FullPrompt) != "" {
-		if explicitBlock != "" {
-			return composed.FullPrompt + "\n\n" + explicitBlock, nil
+	sessCtx := h.s.sessionPromptContext(ctx, sess)
+
+	var parts []string
+	if h.s.promptComposer != nil {
+		var skillSummaries []string
+		if h.s.skillSummaries != nil {
+			skillSummaries, _ = h.s.skillSummaries(ctx, sess.Mode, ws)
 		}
-		return composed.FullPrompt, nil
+		composed, err := h.s.promptComposer.Compose(ctx, memory.ComposeInput{
+			Mode:           sess.Mode,
+			Workspace:      ws,
+			Incognito:      sess.Incognito,
+			ApprovalPolicy: effectivePolicy,
+			SubagentRole:   sess.SubagentRole,
+			ActiveTools:    h.s.activeToolDescriptorsForSession(sess),
+			SkillSummaries: skillSummaries,
+		})
+		if err != nil {
+			return "", fmt.Errorf("session: compose system prompt: %w", err)
+		}
+		if composed != nil && strings.TrimSpace(composed.FullPrompt) != "" {
+			parts = append(parts, composed.FullPrompt)
+		}
 	}
-	return explicitBlock, nil
+	if sessCtx != "" {
+		parts = append(parts, sessCtx)
+	}
+	if explicitBlock != "" {
+		parts = append(parts, explicitBlock)
+	}
+	return strings.Join(parts, "\n\n"), nil
 }
 
 func (h *nativeSessionHost) AttachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {

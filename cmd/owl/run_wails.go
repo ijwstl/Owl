@@ -61,6 +61,8 @@ func runDesktop(
 			application.NewService(svcs.Analytics),
 			application.NewService(svcs.Channels),
 			application.NewService(svcs.Runtimes),
+			application.NewService(svcs.Users),
+			application.NewService(svcs.LANRooms),
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(owl.FrontendDistFS()),

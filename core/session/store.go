@@ -48,6 +48,7 @@ type CreateSessionInput struct {
 	ModelOverride   string                    `json:"model_override,omitempty"`
 	ApprovalPolicy  sdk.SessionApprovalPolicy `json:"approval_policy,omitempty"`
 	RuntimeID       string                    `json:"runtime_id,omitempty"`
+	SessionKind     string                    `json:"session_kind,omitempty"` // "standard" | "lan_group"
 }
 
 // ListSessionsFilter controls session listing queries.
@@ -57,9 +58,27 @@ type ListSessionsFilter struct {
 	Limit            int    `json:"limit,omitempty"`
 }
 
+// LANMessageMeta attaches structured LAN group chat provenance onto session events.
+type LANMessageMeta struct {
+	RoomID            string   `json:"room_id,omitempty"`
+	RoomSeq           int64    `json:"room_seq,omitempty"`
+	ClientMsgID       string   `json:"client_msg_id,omitempty"`
+	SenderUserID      string   `json:"sender_user_id,omitempty"`
+	SenderUserName    string   `json:"sender_user_name,omitempty"`
+	SenderDisplayName string   `json:"sender_display_name,omitempty"`
+	SenderPeerID      string   `json:"sender_peer_id,omitempty"`
+	SenderAgentHandle string   `json:"sender_agent_handle,omitempty"`
+	SenderProjectName string   `json:"sender_project_name,omitempty"`
+	SenderKind        string   `json:"sender_kind,omitempty"` // "human" | "agent"
+	Mentions          []string `json:"mentions,omitempty"`
+	HopCount          int      `json:"hop_count,omitempty"`
+	LocalSelf         bool     `json:"local_self,omitempty"`
+}
+
 // UserMessagePayload is stored in session_events for sdk.EventUserMessage.
 type UserMessagePayload struct {
-	Content string `json:"content"`
+	Content string          `json:"content"`
+	LANMeta *LANMessageMeta `json:"lan_meta,omitempty"`
 }
 
 // AssistantMessagePayload is stored in session_events for sdk.EventAssistantMessage.
@@ -77,8 +96,9 @@ type AssistantMessagePayload struct {
 	FirstTokenMs       int64          `json:"first_token_ms,omitempty"`
 	TokensPerSec       float64        `json:"tokens_per_sec,omitempty"`
 	ContextMaxTokens   int            `json:"context_max_tokens,omitempty"`
-	RuntimeID          string         `json:"runtime_id,omitempty"`
-	Observed           bool           `json:"observed,omitempty"`
+	RuntimeID          string          `json:"runtime_id,omitempty"`
+	Observed           bool            `json:"observed,omitempty"`
+	LANMeta            *LANMessageMeta `json:"lan_meta,omitempty"`
 }
 
 // ToolCallPayload is stored in session_events for sdk.EventToolCall.
@@ -216,6 +236,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 
 	approvalPolicy := normalizeApprovalPolicy(in.ApprovalPolicy)
 	runtimeID := normalizeRuntimeID(in.RuntimeID)
+	sessionKind := normalizeSessionKind(in.SessionKind)
 	now := time.Now().UnixMilli()
 	sess := &sdk.Session{
 		ID:              storage.NewID(),
@@ -230,6 +251,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		ModelOverride:   strings.TrimSpace(in.ModelOverride),
 		ApprovalPolicy:  approvalPolicy,
 		RuntimeID:       runtimeID,
+		SessionKind:     sessionKind,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -238,8 +260,8 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		INSERT INTO sessions(
 			id, mode, workspace_id, parent_session_id, parent_run_id,
 			subagent_role, incognito, head_event_id, title, status,
-			model_override, approval_policy, runtime_id, external_session_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, '', ?, ?)
+			model_override, approval_policy, runtime_id, external_session_id, session_kind, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, '', ?, ?, ?)
 	`,
 		sess.ID,
 		string(sess.Mode),
@@ -253,6 +275,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		sess.ModelOverride,
 		string(sess.ApprovalPolicy),
 		sess.RuntimeID,
+		sess.SessionKind,
 		sess.CreatedAt,
 		sess.UpdatedAt,
 	)
@@ -334,6 +357,7 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		ModelOverride:  source.ModelOverride,
 		ApprovalPolicy: policy,
 		RuntimeID:      normalizeRuntimeID(source.RuntimeID),
+		SessionKind:    "standard",
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -348,8 +372,8 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		INSERT INTO sessions(
 			id, mode, workspace_id, parent_session_id, parent_run_id,
 			subagent_role, incognito, head_event_id, title, status,
-			model_override, approval_policy, runtime_id, external_session_id, created_at, updated_at
-		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, '', ?, ?)
+			model_override, approval_policy, runtime_id, external_session_id, session_kind, created_at, updated_at
+		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, '', 'standard', ?, ?)
 	`,
 		forked.ID,
 		string(forked.Mode),
@@ -560,7 +584,7 @@ func (s *Store) GetSession(ctx context.Context, id string) (*sdk.Session, error)
 	row := s.db.Reader().QueryRowContext(ctx, `
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, runtime_id, external_session_id, pinned, pinned_at, created_at, updated_at
+		       model_override, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 		WHERE id = ?
 	`, id)
@@ -600,7 +624,7 @@ func (s *Store) ListSessions(ctx context.Context, filter ListSessionsFilter) ([]
 	q.WriteString(`
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, runtime_id, external_session_id, pinned, pinned_at, created_at, updated_at
+		       model_override, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 	`)
 	if len(clauses) > 0 {
@@ -649,7 +673,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 	rows, err := s.db.Reader().QueryContext(ctx, `
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, runtime_id, external_session_id, pinned, pinned_at, created_at, updated_at
+		       model_override, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 		WHERE parent_session_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -1933,6 +1957,7 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 		approvalPolicy    sql.NullString
 		runtimeID         sql.NullString
 		externalSessionID sql.NullString
+		sessionKind       sql.NullString
 		pinned            int
 		pinnedAt          int64
 	)
@@ -1951,6 +1976,7 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 		&approvalPolicy,
 		&runtimeID,
 		&externalSessionID,
+		&sessionKind,
 		&pinned,
 		&pinnedAt,
 		&sess.CreatedAt,
@@ -1969,6 +1995,7 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 	sess.ApprovalPolicy = normalizeApprovalPolicy(sdk.SessionApprovalPolicy(approvalPolicy.String))
 	sess.RuntimeID = normalizeRuntimeID(runtimeID.String)
 	sess.ExternalSessionID = externalSessionID.String
+	sess.SessionKind = normalizeSessionKind(sessionKind.String)
 	sess.Pinned = pinned != 0
 	sess.PinnedAt = pinnedAt
 	return sess, nil
@@ -1980,6 +2007,15 @@ func normalizeRuntimeID(id string) string {
 		return sdk.DefaultRuntimeID
 	}
 	return id
+}
+
+func normalizeSessionKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "lan_group":
+		return "lan_group"
+	default:
+		return "standard"
+	}
 }
 
 func isValidApprovalPolicy(p sdk.SessionApprovalPolicy) bool {

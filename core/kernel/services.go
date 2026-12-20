@@ -54,6 +54,8 @@ type Services struct {
 	Terminals   *TerminalService
 	Channels    *ChannelService
 	Runtimes    *RuntimeService
+	Users       *UserService
+	LANRooms    *LANRoomService
 }
 
 // Services constructs all service facades sharing the same underlying Kernel instance.
@@ -78,6 +80,8 @@ func (k *Kernel) Services() *Services {
 		Terminals:   NewTerminalService(k),
 		Channels:    NewChannelService(k),
 		Runtimes:    NewRuntimeService(k),
+		Users:       NewUserService(k),
+		LANRooms:    NewLANRoomService(k),
 	}
 }
 
@@ -651,6 +655,11 @@ func (s *SessionService) Delete(ctx context.Context, id string) error {
 	}
 	if s.k.Runtimes != nil {
 		s.k.Runtimes.CloseSession(ctx, id)
+	}
+	if sess.SessionKind == "lan_group" && s.k.LANRooms != nil {
+		if room, getErr := s.k.LANRooms.GetRoomBySessionID(ctx, id); getErr == nil && room != nil && room.Status == "active" {
+			_, _ = s.k.LANRooms.LeaveRoom(ctx, room.RoomID)
+		}
 	}
 	return s.k.Sessions.DeleteSession(ctx, id)
 }

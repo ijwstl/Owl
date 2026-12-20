@@ -45,6 +45,7 @@ import { ApprovalCard } from '../components/ApprovalCard';
 import { ModelSwitcherPopover } from '../components/ModelSwitcherPopover';
 import { ApprovalModePopover } from '../components/ApprovalModePopover';
 import { RuntimeSwitcherPopover } from '../components/RuntimeSwitcherPopover';
+import { LANRoomView } from '../components/LANRoomView';
 import { ChatNavRail, type ChatNavMarker } from '../components/ChatNavRail';
 import { QuickAskPanel } from '../components/QuickAskPanel';
 import { AIReasoning } from '../components/ai/reasoning';
@@ -1493,6 +1494,14 @@ export const ChatWorkspace: React.FC = () => {
       : ctxUsed > 0
       ? 'owl-text-success'
       : 'text-ink-muted';
+
+  if (activeSession?.session_kind === 'lan_group') {
+    return (
+      <main className="relative flex flex-1 min-w-0 flex-col bg-canvas">
+        <LANRoomView session={activeSession} />
+      </main>
+    );
+  }
 
   return (
     <main
