@@ -1156,6 +1156,9 @@ export const enUS: TranslationDict = {
     manageInSettings: 'Manage & probe agent runtimes...',
     observedBadgeTooltip: 'Observed tool call executed by external ACP runtime (not re-executed by Owl)',
     readonlyGuardTitle: 'Target lies inside a read-only workspace root; manual approval enforced',
+    defaultModelLabel: 'Runtime Default',
+    acpModelSearchPlaceholder: 'Search or type ACP model ID & Enter...',
+    useCustomModel: 'Use model "{{model}}"',
   },
   lanRoom: {
     modalTitle: 'LAN Multi-Owl Group Chat',
@@ -1230,5 +1233,11 @@ export const enUS: TranslationDict = {
     sidebarBadge: 'LAN Group Chat',
     startInProject: 'Start LAN Group Chat',
     joinInProject: 'Join LAN Group Chat',
+    handleConflictError: 'Handle @{{handle}} is already taken in this room. Please choose another.',
+    localTraceTitle: 'Local execution ({{steps}} steps · {{tools}} tools)',
+    localOnlyBadge: 'Local only',
+    localRunningHint: 'Local Owl is thinking & running tools (local only)...',
+    draftTriggersTargets: 'Will trigger {{targets}}',
+    draftHumanOnly: 'Human update only (no agent trigger)',
   },
 };

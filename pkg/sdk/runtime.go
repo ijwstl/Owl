@@ -52,6 +52,8 @@ type RuntimeCapabilities struct {
 	SupportsLoadSession    bool     `json:"supports_load_session"`
 	SupportsMCPServers     bool     `json:"supports_mcp_servers"`
 	SupportsApprovalBridge bool     `json:"supports_approval_bridge"`
+	SupportsImage          bool     `json:"supports_image"`
+	CurrentModel           string   `json:"current_model,omitempty"`
 	AvailableModels        []string `json:"available_models,omitempty"`
 	AgentName              string   `json:"agent_name,omitempty"`
 	AgentVersion           string   `json:"agent_version,omitempty"`
@@ -79,6 +81,8 @@ type RuntimeTurnRequest struct {
 	RunID               string                `json:"run_id"`
 	SourceChannel       string                `json:"source_channel,omitempty"`
 	Prompt              string                `json:"prompt"`
+	Images              []ImagePart           `json:"images,omitempty"`
+	ModelOverride       string                `json:"model_override,omitempty"`
 	SessionSpec         RuntimeSessionSpec    `json:"session_spec"`
 	ApprovalPolicy      SessionApprovalPolicy `json:"approval_policy,omitempty"`
 	UnattendedDenyOnAsk bool                  `json:"unattended_deny_on_ask,omitempty"`

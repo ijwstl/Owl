@@ -45,6 +45,7 @@ func runMockACPServer() {
 	var (
 		stateMu          sync.Mutex
 		lastAdditional   []string
+		currentModel     = "mock-model-v1"
 		cancelled        = make(chan struct{}, 1)
 		permRespCh       = make(chan rpcEnvelope, 1)
 		startupArgs      = os.Args
@@ -80,6 +81,9 @@ func runMockACPServer() {
 					"http": true,
 					"sse":  true,
 				},
+				"promptCapabilities": map[string]any{
+					"image": true,
+				},
 			}
 			if supportsMultiRoot {
 				caps["additionalDirectories"] = true
@@ -112,13 +116,31 @@ func runMockACPServer() {
 			resRaw, _ := json.Marshal(sessionNewResult{
 				SessionID: sid,
 				Models: &sessionModelsState{
-					AvailableModels: []sessionModelInfo{{ModelID: "mock-model-v1"}},
+					CurrentModelID: "mock-model-v1",
+					AvailableModels: []sessionModelInfo{
+						{ModelID: "mock-model-v1"},
+						{ModelID: "mock-model-v2"},
+					},
 				},
 			})
 			writeJSON(rpcEnvelope{
 				JSONRPC: "2.0",
 				ID:      env.ID,
 				Result:  resRaw,
+			})
+
+		case MethodSessionSetModel:
+			var p sessionSetModelParams
+			_ = json.Unmarshal(env.Params, &p)
+			stateMu.Lock()
+			if strings.TrimSpace(p.ModelID) != "" {
+				currentModel = strings.TrimSpace(p.ModelID)
+			}
+			stateMu.Unlock()
+			writeJSON(rpcEnvelope{
+				JSONRPC: "2.0",
+				ID:      env.ID,
+				Result:  json.RawMessage(`{}`),
 			})
 
 		case MethodSessionCancel:
@@ -144,6 +166,30 @@ func runMockACPServer() {
 						Method:  MethodSessionUpdate,
 						Params:  paramsRaw,
 					})
+				}
+
+				if mode == "inspect_prompt" {
+					stateMu.Lock()
+					m := currentModel
+					stateMu.Unlock()
+					var textParts []string
+					var imgParts []string
+					for _, blk := range p.Prompt {
+						switch blk.Type {
+						case "text":
+							textParts = append(textParts, blk.Text)
+						case "image":
+							imgParts = append(imgParts, fmt.Sprintf("%s:%d", blk.MIMEType, len(blk.Data)))
+						}
+					}
+					summary := fmt.Sprintf("model=%s|imgs=%s|text=%s", m, strings.Join(imgParts, ","), strings.Join(textParts, " "))
+					sendUpdate(map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": summary},
+					})
+					resRaw, _ := json.Marshal(sessionPromptResult{StopReason: "end_turn"})
+					writeJSON(rpcEnvelope{JSONRPC: "2.0", ID: promptID, Result: resRaw})
+					return
 				}
 
 				if mode == "slow_cancel" {
@@ -746,5 +792,77 @@ func TestACPCancelAndCleanShutdown(t *testing.T) {
 	case <-doneCh:
 	case <-time.After(3 * time.Second):
 		t.Fatal("subprocess did not terminate cleanly on Close")
+	}
+}
+
+func TestACPModelSwitchingAndImageContentBlocks(t *testing.T) {
+	ctx := context.Background()
+	primary := t.TempDir()
+
+	cfg := mockACPConfig("acp-model-img", map[string]string{
+		"MOCK_ACP_MODE": "inspect_prompt",
+	}, "")
+
+	// 1. Probe should discover image capability, current_model, and available_models.
+	probe := Probe(ctx, cfg, "0.5.0-test", nil)
+	if !probe.Available {
+		t.Fatalf("expected probe available, got error: %s", probe.Error)
+	}
+	if !probe.Capabilities.SupportsImage {
+		t.Fatalf("expected SupportsImage=true, got %+v", probe.Capabilities)
+	}
+	if probe.Capabilities.CurrentModel != "mock-model-v1" {
+		t.Fatalf("expected CurrentModel=mock-model-v1, got %q", probe.Capabilities.CurrentModel)
+	}
+	if len(probe.Capabilities.AvailableModels) != 2 || probe.Capabilities.AvailableModels[1] != "mock-model-v2" {
+		t.Fatalf("expected 2 available models, got %+v", probe.Capabilities.AvailableModels)
+	}
+
+	// 2. RunTurn with ModelOverride and Images should send session/set_model + image ContentBlock + strip file path header.
+	rt := New(Options{Config: cfg})
+	defer rt.Shutdown(ctx)
+
+	var out strings.Builder
+	_, err := rt.RunTurn(ctx, sdk.RuntimeTurnRequest{
+		SessionID:     "owl-sess-model-img",
+		RunID:         "run-mi-1",
+		Prompt:        "[Attached Image: /tmp/secret/screenshot.png]\nDescribe the UI error in this screenshot.",
+		ModelOverride: "mock-model-v2",
+		Images: []sdk.ImagePart{
+			{MIMEType: "image/png", Base64: "iVBORw0KGgoAAAANSUhEUg=="},
+		},
+		SessionSpec: sdk.RuntimeSessionSpec{
+			OwlSessionID:  "owl-sess-model-img",
+			PrimaryCWD:    primary,
+			ModelOverride: "mock-model-v2",
+		},
+	}, sdk.RuntimeEventSinkFunc(func(_ context.Context, ev sdk.RuntimeEvent) error {
+		if ev.Kind == sdk.RuntimeEventContentDelta {
+			out.WriteString(ev.Delta)
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+
+	got := out.String()
+	if !strings.Contains(got, "model=mock-model-v2") {
+		t.Fatalf("expected session/set_model to switch to mock-model-v2, got %q", got)
+	}
+	if !strings.Contains(got, "imgs=image/png:24") {
+		t.Fatalf("expected image ContentBlock to be delivered to ACP server, got %q", got)
+	}
+	if strings.Contains(got, "[Attached Image:") {
+		t.Fatalf("expected raw [Attached Image: ...] path line to be stripped from text block, got %q", got)
+	}
+	if !strings.Contains(got, "Describe the UI error in this screenshot.") {
+		t.Fatalf("expected user text preserved, got %q", got)
+	}
+
+	// 3. CachedCapabilities should reflect discovered models & image support.
+	cached, ok := rt.CachedCapabilities()
+	if !ok || !cached.SupportsImage || len(cached.AvailableModels) != 2 {
+		t.Fatalf("unexpected CachedCapabilities: ok=%v caps=%+v", ok, cached)
 	}
 }

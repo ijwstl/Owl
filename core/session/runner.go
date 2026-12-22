@@ -476,9 +476,11 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	if len(events) > 0 {
 		maxSeenSeq = events[len(events)-1].Seq
 	}
+	rawLatestPrompt := extractLatestPromptText(events, trailingCallback)
+	promptImages := s.extractVisionImagesFromText(rawLatestPrompt, ws)
 	promptText := strings.TrimSpace(policyOverride.promptOverride)
 	if promptText == "" {
-		promptText = extractLatestPromptText(events, trailingCallback)
+		promptText = rawLatestPrompt
 		if extraSys := strings.TrimSpace(policyOverride.extraSystemPrompt); extraSys != "" {
 			promptText = extraSys + "\n\n" + promptText
 		} else if sessCtx := s.sessionPromptContext(runCtx, sess); sessCtx != "" {
@@ -674,6 +676,8 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		RunID:               runID,
 		SourceChannel:       sourceChannel,
 		Prompt:              promptText,
+		Images:              promptImages,
+		ModelOverride:       sess.ModelOverride,
 		SessionSpec:         spec,
 		ApprovalPolicy:      effectivePolicy,
 		UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
@@ -1140,10 +1144,7 @@ const (
 	maxVisionImagesPerMsg = 6
 )
 
-func (s *Scheduler) attachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {
-	if len(messages) == 0 {
-		return
-	}
+func (s *Scheduler) allowedVisionRoots(ws *sdk.Workspace) []string {
 	allowedRoots := make([]string, 0, 4)
 	if s.dataDir != "" {
 		if canon, err := workspace.CanonicalizePath(filepath.Join(s.dataDir, "attachments")); err == nil {
@@ -1157,55 +1158,69 @@ func (s *Scheduler) attachVisionImages(messages []sdk.ChatMessage, ws *sdk.Works
 			}
 		}
 	}
+	return allowedRoots
+}
+
+func (s *Scheduler) extractVisionImagesFromText(text string, ws *sdk.Workspace) []sdk.ImagePart {
+	paths := extractAttachedImagePaths(text)
+	if len(paths) == 0 {
+		return nil
+	}
+	allowedRoots := s.allowedVisionRoots(ws)
 	if len(allowedRoots) == 0 {
+		return nil
+	}
+	imgs := make([]sdk.ImagePart, 0, len(paths))
+	for _, rawPath := range paths {
+		if len(imgs) >= maxVisionImagesPerMsg {
+			break
+		}
+		canon, err := workspace.CanonicalizePath(rawPath)
+		if err != nil {
+			continue
+		}
+		within := false
+		for _, root := range allowedRoots {
+			if workspace.IsWithinDir(canon, root) {
+				within = true
+				break
+			}
+		}
+		if !within {
+			continue
+		}
+		info, err := os.Stat(canon)
+		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxVisionImageBytes {
+			continue
+		}
+		mime := visionMIMEFromExt(filepath.Ext(canon))
+		if mime == "" {
+			continue
+		}
+		data, err := os.ReadFile(canon)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		imgs = append(imgs, sdk.ImagePart{
+			MIMEType: mime,
+			Base64:   base64.StdEncoding.EncodeToString(data),
+		})
+	}
+	return imgs
+}
+
+func (s *Scheduler) attachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {
+	if len(messages) == 0 {
 		return
 	}
-
+	if len(s.allowedVisionRoots(ws)) == 0 {
+		return
+	}
 	for i := range messages {
 		if messages[i].Role != "user" || len(messages[i].Images) > 0 {
 			continue
 		}
-		paths := extractAttachedImagePaths(messages[i].Content)
-		if len(paths) == 0 {
-			continue
-		}
-		imgs := make([]sdk.ImagePart, 0, len(paths))
-		for _, rawPath := range paths {
-			if len(imgs) >= maxVisionImagesPerMsg {
-				break
-			}
-			canon, err := workspace.CanonicalizePath(rawPath)
-			if err != nil {
-				continue
-			}
-			within := false
-			for _, root := range allowedRoots {
-				if workspace.IsWithinDir(canon, root) {
-					within = true
-					break
-				}
-			}
-			if !within {
-				continue
-			}
-			info, err := os.Stat(canon)
-			if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxVisionImageBytes {
-				continue
-			}
-			mime := visionMIMEFromExt(filepath.Ext(canon))
-			if mime == "" {
-				continue
-			}
-			data, err := os.ReadFile(canon)
-			if err != nil || len(data) == 0 {
-				continue
-			}
-			imgs = append(imgs, sdk.ImagePart{
-				MIMEType: mime,
-				Base64:   base64.StdEncoding.EncodeToString(data),
-			})
-		}
-		if len(imgs) > 0 {
+		if imgs := s.extractVisionImagesFromText(messages[i].Content, ws); len(imgs) > 0 {
 			messages[i].Images = imgs
 		}
 	}

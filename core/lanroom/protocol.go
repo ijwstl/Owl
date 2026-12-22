@@ -134,6 +134,7 @@ type MsgPostPayload struct {
 	SenderProjectName string           `json:"sender_project_name,omitempty"`
 	SenderKind        string           `json:"sender_kind"` // "human" | "agent"
 	Mentions          []string         `json:"mentions,omitempty"`
+	SuppressMentions  bool             `json:"suppress_mentions,omitempty"`
 	HopCount          int              `json:"hop_count"`
 	Content           string           `json:"content"`
 	Attachments       []RoomAttachment `json:"attachments,omitempty"`

@@ -14,12 +14,14 @@ interface RuntimeSwitcherPopoverProps {
   sessionId?: string | null;
   runtimeId?: string;
   onSelectDraftRuntime?: (runtimeId: string) => void;
+  side?: 'top' | 'bottom';
 }
 
 export const RuntimeSwitcherPopover: React.FC<RuntimeSwitcherPopoverProps> = ({
   sessionId,
   runtimeId = 'owl-native',
   onSelectDraftRuntime,
+  side = 'top',
 }) => {
   const { t } = useTranslation();
   const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
@@ -86,7 +88,7 @@ export const RuntimeSwitcherPopover: React.FC<RuntimeSwitcherPopoverProps> = ({
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side="top" align="start" className="w-[310px] p-1.5">
+      <PopoverContent side={side} align="start" className="w-[310px] p-1.5">
         <div className="px-2.5 py-1.5 text-[11px] font-medium text-ink-muted">
           {t('runtimes.switcherTitle')}
         </div>

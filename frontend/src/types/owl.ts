@@ -1363,6 +1363,8 @@ export interface RuntimeCapabilities {
   supports_load_session: boolean;
   supports_mcp_servers: boolean;
   supports_approval_bridge: boolean;
+  supports_image?: boolean;
+  current_model?: string;
   available_models?: string[];
   agent_name?: string;
   agent_version?: string;

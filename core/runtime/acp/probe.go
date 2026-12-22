@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -102,5 +103,21 @@ func Probe(ctx context.Context, cfg sdk.AgentRuntimeConfig, clientVersion string
 	res.Available = true
 	res.LatencyMs = time.Since(start).Milliseconds()
 	res.Capabilities = parseAgentCapabilities(initRes)
+
+	// Best-effort model discovery via lightweight session/new so UI model switchers show available ACP models immediately.
+	if tmpCWD, mkErr := os.MkdirTemp("", "owl-acp-probe-*"); mkErr == nil {
+		defer func() { _ = os.RemoveAll(tmpCWD) }()
+		sessCtx, sessCancel := context.WithTimeout(probeCtx, 2*time.Second)
+		var newRes sessionNewResult
+		if err := client.Call(sessCtx, MethodSessionNew, sessionNewParams{
+			CWD:        tmpCWD,
+			MCPServers: []acpMCPServer{},
+		}, &newRes); err == nil && newRes.Models != nil {
+			res.Capabilities.CurrentModel = strings.TrimSpace(newRes.Models.CurrentModelID)
+			res.Capabilities.AvailableModels = extractModelIDs(newRes.Models)
+		}
+		sessCancel()
+	}
+
 	return res
 }

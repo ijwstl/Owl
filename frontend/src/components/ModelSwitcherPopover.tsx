@@ -11,6 +11,7 @@ import {
   Settings2,
   Sparkles,
 } from 'lucide-react';
+import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import type { ModelCapabilities } from '../types/owl';
 import { formatTokenCount } from '../utils/format';
@@ -19,9 +20,11 @@ import { Input } from './ui/input';
 
 interface ModelSwitcherPopoverProps {
   sessionId?: string | null;
+  runtimeId?: string;
   sessionModelOverride?: string;
   onSelectDraftModel?: (providerId: string, modelId: string) => void;
   compact?: boolean;
+  side?: 'top' | 'bottom';
 }
 
 export function resolveSessionProviderAndModel(
@@ -50,12 +53,16 @@ export function resolveSessionProviderAndModel(
 
 export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   sessionId,
+  runtimeId = 'owl-native',
   sessionModelOverride,
   onSelectDraftModel,
   compact = false,
+  side = 'top',
 }) => {
   const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
+  const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
+  const refreshRuntimes = useOwlStore((s) => s.refreshRuntimes);
   const providerModelsById = useOwlStore((s) => s.providerModelsById);
   const fetchingProviderModels = useOwlStore((s) => s.fetchingProviderModels);
   const fetchProviderModels = useOwlStore((s) => s.fetchProviderModels);
@@ -64,6 +71,49 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [probingACP, setProbingACP] = useState(false);
+
+  const normalizedRuntimeId = (runtimeId || 'owl-native').trim() || 'owl-native';
+  const acpRuntime = useMemo(
+    () =>
+      normalizedRuntimeId !== 'owl-native'
+        ? agentRuntimes.find((r) => r.id === normalizedRuntimeId) ?? null
+        : null,
+    [agentRuntimes, normalizedRuntimeId]
+  );
+  const isACP = normalizedRuntimeId !== 'owl-native';
+
+  const acpAvailableModels = useMemo(() => {
+    const raw = acpRuntime?.capabilities?.available_models ?? [];
+    const cur = acpRuntime?.capabilities?.current_model?.trim();
+    const override = (sessionModelOverride || '').trim();
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const add = (m?: string) => {
+      const c = (m || '').trim();
+      if (!c || seen.has(c)) return;
+      seen.add(c);
+      list.push(c);
+    };
+    add(override);
+    add(cur);
+    for (const m of raw) add(m);
+    const q = query.trim().toLowerCase();
+    return q ? list.filter((m) => m.toLowerCase().includes(q)) : list;
+  }, [acpRuntime, sessionModelOverride, query]);
+
+  const handleProbeACPModels = async () => {
+    if (!isACP || probingACP) return;
+    setProbingACP(true);
+    try {
+      await owlApi.probeRuntime(normalizedRuntimeId);
+      await refreshRuntimes();
+    } catch {
+      // ignore probe error here; user can inspect details in Settings -> Agent Runtimes
+    } finally {
+      setProbingACP(false);
+    }
+  };
 
   const enabledProviders = useMemo(
     () => (config?.models?.providers ?? []).filter((p) => p.enabled),
@@ -88,15 +138,21 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
     ]
   );
 
-  // When opened, fetch /models for every enabled provider that isn't cached yet
+  // When opened, fetch /models for every enabled provider (Native) or probe ACP models if missing.
   useEffect(() => {
     if (!open) return;
+    if (isACP) {
+      if (!acpRuntime?.capabilities?.available_models?.length && !probingACP) {
+        void handleProbeACPModels();
+      }
+      return;
+    }
     for (const p of enabledProviders) {
       if (providerModelsById[p.id] === undefined) {
         void fetchProviderModels(p.id, false);
       }
     }
-  }, [open, enabledProviders, providerModelsById, fetchProviderModels]);
+  }, [open, isACP, enabledProviders, providerModelsById, fetchProviderModels]);
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -179,8 +235,27 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
     await setSessionModel(sessionId, providerId, modelId);
   };
 
+  const handleSelectACPModel = async (modelId: string) => {
+    setOpen(false);
+    setQuery('');
+    const clean = modelId.trim();
+    if ((sessionModelOverride || '').trim() === clean) return;
+    if (onSelectDraftModel) {
+      onSelectDraftModel('', clean);
+      return;
+    }
+    if (!sessionId) return;
+    await setSessionModel(sessionId, '', clean);
+  };
+
   const activeProviderName =
     enabledProviders.find((p) => p.id === active.providerId)?.name || active.providerId;
+
+  const triggerLabel = isACP
+    ? (sessionModelOverride || '').trim() ||
+      acpRuntime?.capabilities?.current_model ||
+      t('runtimes.defaultModelLabel')
+    : active.modelId || t('chat.noModelConfigured');
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -193,14 +268,108 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
           }`}
         >
           <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-          <span className="truncate font-mono">
-            {active.modelId || t('chat.noModelConfigured')}
-          </span>
+          <span className="truncate font-mono">{triggerLabel}</span>
           <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side="top" align="start" className="w-[340px] p-0 overflow-hidden">
+      <PopoverContent side={side} align="start" className="w-[340px] p-0 overflow-hidden">
+        {isACP ? (
+          <>
+            <div className="flex items-center gap-1.5 border-b border-hairline p-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && query.trim()) {
+                      e.preventDefault();
+                      void handleSelectACPModel(query.trim());
+                    }
+                  }}
+                  placeholder={t('runtimes.acpModelSearchPlaceholder')}
+                  className="h-8 pl-8 text-xs bg-canvas font-mono"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleProbeACPModels()}
+                disabled={probingACP}
+                title={t('runtimes.probeBtn')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-canvas text-ink-muted hover:text-ink hover:border-hairline-strong disabled:opacity-40 transition-colors"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${probingACP ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto p-1.5 space-y-1">
+              <button
+                type="button"
+                onClick={() => void handleSelectACPModel('')}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  !(sessionModelOverride || '').trim()
+                    ? 'bg-active text-ink font-medium'
+                    : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                }`}
+              >
+                <span className="truncate">{t('runtimes.defaultModelLabel')}</span>
+                {!(sessionModelOverride || '').trim() && <Check className="h-3.5 w-3.5 shrink-0" />}
+              </button>
+
+              {acpAvailableModels.map((modelId) => {
+                const isSelected = (sessionModelOverride || '').trim() === modelId;
+                return (
+                  <button
+                    key={modelId}
+                    type="button"
+                    onClick={() => void handleSelectACPModel(modelId)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                      isSelected
+                        ? 'bg-active text-ink font-medium'
+                        : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                    }`}
+                  >
+                    <span className="truncate flex-1">{modelId}</span>
+                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                  </button>
+                );
+              })}
+
+              {query.trim() && !acpAvailableModels.includes(query.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => void handleSelectACPModel(query.trim())}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 text-left font-mono text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                >
+                  <span className="truncate">
+                    {t('runtimes.useCustomModel', { model: query.trim() })}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="border-t border-hairline p-1.5 bg-elevated/40">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  openSettingsTab('agent_runtimes');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
+              >
+                <Settings2 className="h-3.5 w-3.5 text-ink-muted" />
+                <span>{t('runtimes.manageInSettings')}</span>
+                {acpRuntime?.name && (
+                  <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[110px]">
+                    {acpRuntime.name}
+                  </span>
+                )}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
         {/* Header: Search + Refresh */}
         <div className="flex items-center gap-1.5 border-b border-hairline p-2">
           <div className="relative flex-1">
@@ -299,6 +468,8 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
             )}
           </button>
         </div>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );

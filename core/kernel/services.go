@@ -621,7 +621,13 @@ func (s *SessionService) SetRuntimeID(ctx context.Context, id, runtimeID string)
 	if s.k.Runtimes != nil {
 		s.k.Runtimes.CloseSession(ctx, id)
 	}
-	return s.k.Sessions.SetRuntimeID(ctx, id, runtimeID)
+	if err := s.k.Sessions.SetRuntimeID(ctx, id, runtimeID); err != nil {
+		return err
+	}
+	if s.k.LANRooms != nil {
+		s.k.LANRooms.RefreshLocalPeerCard(ctx, id)
+	}
+	return nil
 }
 
 func (s *SessionService) SetPinned(ctx context.Context, id string, pinned bool) error {

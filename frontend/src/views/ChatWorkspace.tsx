@@ -3116,17 +3116,15 @@ export const ChatWorkspace: React.FC = () => {
                     onSelectDraftRuntime={isDraft ? setDraftRuntimeId : undefined}
                   />
 
-                  {/* In-session Model Switcher Popover (all configured providers & models) */}
-                  {(!activeSession || !activeSession.runtime_id || activeSession.runtime_id === 'owl-native') &&
-                    (activeSession || !draftRuntimeId || draftRuntimeId === 'owl-native') && (
-                      <ModelSwitcherPopover
-                        sessionId={activeSession?.id}
-                        sessionModelOverride={
-                          activeSession ? activeSession.model_override : draftModelOverride
-                        }
-                        onSelectDraftModel={isDraft ? setDraftModelOverride : undefined}
-                      />
-                    )}
+                  {/* In-session Model Switcher Popover (supports both Owl Native providers & ACP models) */}
+                  <ModelSwitcherPopover
+                    sessionId={activeSession?.id}
+                    runtimeId={activeSession ? activeSession.runtime_id : draftRuntimeId}
+                    sessionModelOverride={
+                      activeSession ? activeSession.model_override : draftModelOverride
+                    }
+                    onSelectDraftModel={isDraft ? setDraftModelOverride : undefined}
+                  />
 
                   {activeSession && (
                     <SlotHost

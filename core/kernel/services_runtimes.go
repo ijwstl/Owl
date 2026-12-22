@@ -65,6 +65,22 @@ func (s *RuntimeService) buildView(cfg sdk.AgentRuntimeConfig) AgentRuntimeView 
 		view.Capabilities = &capsCopy
 	}
 	s.probeMu.RUnlock()
+
+	// Merge live cached capabilities from an active ACP runtime (e.g. available_models discovered on session/new).
+	if s.k.Runtimes != nil {
+		for _, rt := range s.k.Runtimes.Snapshot() {
+			if rt.ID() != cfg.ID {
+				continue
+			}
+			if acpRT, ok := rt.(*acp.Runtime); ok {
+				if liveCaps, ok := acpRT.CachedCapabilities(); ok {
+					capsCopy := liveCaps
+					view.Capabilities = &capsCopy
+				}
+			}
+			break
+		}
+	}
 	return view
 }
 

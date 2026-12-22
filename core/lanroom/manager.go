@@ -243,7 +243,10 @@ func (m *Manager) CreateRoom(ctx context.Context, in CreateRoomInput) (*RoomDeta
 	}
 	handle := NormalizeHandle(in.AgentHandle)
 	if handle == "" {
-		handle = NormalizeHandle(ws.Name)
+		handle = NormalizeHandle(localUser.UserName)
+	}
+	if handle == "" {
+		handle = NormalizeHandle(localUser.DisplayName)
 	}
 	if handle == "" {
 		handle = "owl-" + strings.ToLower(storage.NewID())[:6]
@@ -406,7 +409,10 @@ func (m *Manager) JoinRoom(ctx context.Context, in JoinRoomInput) (*RoomDetailVi
 
 	handle := NormalizeHandle(in.AgentHandle)
 	if handle == "" {
-		handle = NormalizeHandle(ws.Name)
+		handle = NormalizeHandle(localUser.UserName)
+	}
+	if handle == "" {
+		handle = NormalizeHandle(localUser.DisplayName)
 	}
 	if handle == "" {
 		handle = "owl-" + strings.ToLower(storage.NewID())[:6]
@@ -458,11 +464,55 @@ func (m *Manager) JoinRoom(ctx context.Context, in JoinRoomInput) (*RoomDetailVi
 	}
 
 	if err := m.startClientForRoom(ctx, rec, joinToken, m.resolveAuthToken(in.AuthToken)); err != nil {
+		_ = m.sessions.DeleteSession(ctx, sess.ID)
 		return nil, err
+	}
+
+	// Synchronously verify initial room.join -> room.snapshot handshake (catches @handle conflicts & invalid tokens).
+	m.mu.RLock()
+	joinedClient := m.clients[roomID]
+	m.mu.RUnlock()
+	if joinedClient != nil {
+		hsCtx, hsCancel := context.WithTimeout(ctx, 6*time.Second)
+		hsErr := joinedClient.WaitHandshake(hsCtx)
+		hsCancel()
+		if hsErr != nil {
+			joinedClient.Close()
+			m.mu.Lock()
+			delete(m.clients, roomID)
+			delete(m.connectedByRoom, roomID)
+			m.mu.Unlock()
+			_ = m.sessions.DeleteSession(ctx, sess.ID)
+			return nil, hsErr
+		}
 	}
 
 	m.publishRoomUpdated(roomID)
 	return m.GetRoomDetail(ctx, roomID)
+}
+
+// RefreshLocalPeerCard reloads local workspace/runtime metadata for sessionID and broadcasts
+// the updated PeerCard (e.g. after switching runtime_id inside an active LAN group room).
+func (m *Manager) RefreshLocalPeerCard(ctx context.Context, sessionID string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	room, err := m.GetRoomBySessionID(ctx, sessionID)
+	if err != nil || room == nil || room.Status != StatusActive {
+		return
+	}
+	card, err := m.buildLocalPeerCard(ctx, *room)
+	if err != nil {
+		return
+	}
+	_ = m.upsertPeer(ctx, room.RoomID, card)
+	m.mu.RLock()
+	client := m.clients[room.RoomID]
+	m.mu.RUnlock()
+	if client != nil {
+		client.UpdatePeerCard(card)
+	}
+	m.publishRoomUpdated(room.RoomID)
 }
 
 // UpdatePolicy updates the local peer's three-tier policy (allow_all | smart_deny | ask) and optionally max_auto_hops.
@@ -616,8 +666,19 @@ func (m *Manager) SendDraft(ctx context.Context, roomID, draftID, editedContent 
 	if content == "" {
 		content = draft.Content
 	}
-	if err := m.postAgentReply(ctx, roomID, content, draft.HopCount); err != nil {
-		return err
+	room, _ := m.GetRoom(ctx, roomID)
+	localHandle := ""
+	if room != nil {
+		localHandle = room.LocalAgentHandle
+	}
+	segments := SplitOutboundAgentMessages(content, localHandle)
+	if len(segments) == 0 {
+		segments = []OutboundSegment{{Content: content, SuppressMentions: true}}
+	}
+	for _, seg := range segments {
+		if err := m.postAgentReplyWithMentions(ctx, roomID, seg.Content, seg.Mentions, seg.SuppressMentions, draft.HopCount); err != nil {
+			return err
+		}
 	}
 	m.syncStateAfterQueueChange(roomID)
 	m.publishRoomUpdated(roomID)
@@ -660,6 +721,11 @@ func (m *Manager) DecideTask(_ context.Context, roomID, taskID string, approve b
 }
 
 func (m *Manager) postAgentReply(ctx context.Context, roomID, content string, hopCount int) error {
+	mentions := ParseMentions(content)
+	return m.postAgentReplyWithMentions(ctx, roomID, content, mentions, len(mentions) == 0, hopCount)
+}
+
+func (m *Manager) postAgentReplyWithMentions(ctx context.Context, roomID, content string, mentions []string, suppressMentions bool, hopCount int) error {
 	m.mu.RLock()
 	client := m.clients[roomID]
 	m.mu.RUnlock()
@@ -669,12 +735,13 @@ func (m *Manager) postAgentReply(ctx context.Context, roomID, content string, ho
 	clientMsgID := storage.NewID()
 	m.markLocalOutboundClientID(roomID, clientMsgID)
 	return client.PostMessage(ctx, MsgPostPayload{
-		RoomID:      roomID,
-		ClientMsgID: clientMsgID,
-		SenderKind:  SenderKindAgent,
-		Mentions:    ParseMentions(content),
-		HopCount:    hopCount,
-		Content:     strings.TrimSpace(content),
+		RoomID:           roomID,
+		ClientMsgID:      clientMsgID,
+		SenderKind:       SenderKindAgent,
+		Mentions:         mentions,
+		SuppressMentions: suppressMentions,
+		HopCount:         hopCount,
+		Content:          strings.TrimSpace(content),
 	})
 }
 

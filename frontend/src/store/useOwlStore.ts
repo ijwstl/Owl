@@ -1550,7 +1550,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       void get().refreshSessionStats(sessionId);
       get().pushToast({
         level: 'success',
-        title: i18n.t('chat.modelSwitched', { model: modelId }),
+        title: i18n.t('chat.modelSwitched', {
+          model: modelId || i18n.t('runtimes.defaultModelLabel'),
+        }),
       });
     } catch (err) {
       get().pushToast({
@@ -1593,6 +1595,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       set((s) => ({
         sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item)),
       }));
+      if (updated.session_kind === 'lan_group') {
+        void get().loadLANRoomBySession(sessionId);
+      }
       const matched = get().agentRuntimes.find((r) => r.id === nextId);
       get().pushToast({
         level: 'success',

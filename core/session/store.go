@@ -73,6 +73,7 @@ type LANMessageMeta struct {
 	Mentions          []string `json:"mentions,omitempty"`
 	HopCount          int      `json:"hop_count,omitempty"`
 	LocalSelf         bool     `json:"local_self,omitempty"`
+	BroadcastEcho     bool     `json:"broadcast_echo,omitempty"`
 }
 
 // UserMessagePayload is stored in session_events for sdk.EventUserMessage.
@@ -971,9 +972,10 @@ func (s *Store) SetRuntimeID(ctx context.Context, id, runtimeID string) error {
 		UPDATE sessions
 		SET runtime_id = ?,
 		    external_session_id = CASE WHEN runtime_id = ? THEN external_session_id ELSE '' END,
+		    model_override = CASE WHEN runtime_id = ? THEN model_override ELSE '' END,
 		    updated_at = ?
 		WHERE id = ?
-	`, runtimeID, runtimeID, now, id)
+	`, runtimeID, runtimeID, runtimeID, now, id)
 	if err != nil {
 		return fmt.Errorf("session: set runtime_id for %s: %w", id, err)
 	}
@@ -1720,6 +1722,10 @@ func ProjectChatMessages(events []sdk.SessionEvent) (messages []sdk.ChatMessage,
 		case sdk.EventAssistantMessage:
 			var p AssistantMessagePayload
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				continue
+			}
+			// Skip broadcast echoes of our own already-recorded native/ACP assistant turns so LLM history is not duplicated.
+			if p.LANMeta != nil && p.LANMeta.BroadcastEcho {
 				continue
 			}
 			// Always close any unfinished previous assistant tool_calls batch before emitting

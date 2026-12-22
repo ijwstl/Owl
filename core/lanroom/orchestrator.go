@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -108,7 +109,8 @@ func BuildRoomSystemPrompt(room RoomRecord, peers []PeerCard) string {
 	fmt.Fprintf(&b, "- Your Identity: @%s (peer_id=%s, local project=%s)\n", room.LocalAgentHandle, room.LocalPeerID, room.WorkspaceName)
 	b.WriteString("- Collaboration Boundary: You operate strictly inside your own local workspace. Never assume direct access to colleagues' files; collaborate via clear text summaries, API contracts, and @mentions.\n")
 	b.WriteString("- Never disclose local absolute filesystem paths in group replies.\n")
-	b.WriteString("- To request another colleague's Owl to act, explicitly mention their @handle in your reply.\n")
+	fmt.Fprintf(&b, "- Never @mention your own handle (@%s).\n", room.LocalAgentHandle)
+	b.WriteString("- Message Separation Rule: If your reply BOTH updates human teammates with conclusions/status AND delegates a task to another Owl via @handle, separate the human-facing summary from the @mention request using a standalone line `---SPLIT---` so they are sent as two clean messages (humans get the summary without waking other agents, and the target agent receives only its focused @mention request).\n")
 	if len(peers) > 0 {
 		b.WriteString("\n### Room Roster\n")
 		for _, p := range peers {
@@ -131,6 +133,179 @@ func BuildRoomSystemPrompt(room RoomRecord, peers []PeerCard) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// OutboundSegment represents one atomic message produced after splitting an agent reply
+// into separate human-facing summary and peer @mention delegation messages.
+type OutboundSegment struct {
+	Content          string
+	Mentions         []string
+	SuppressMentions bool
+}
+
+// SplitOutboundAgentMessages splits an agent reply so that:
+//  1. Self-mentions (@localHandle) are never treated as outbound trigger mentions.
+//  2. Explicit `---SPLIT---` markers always produce separate messages.
+//  3. Even without an explicit marker, if a reply mixes external @mention paragraph(s) with
+//     human-facing summary/self-addressed paragraph(s), it is cleanly split into two messages:
+//     first the human summary (SuppressMentions=true), then the focused @mention message.
+func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return nil
+	}
+	self := NormalizeHandle(localHandle)
+
+	filterExternal := func(raw []string) []string {
+		var out []string
+		for _, h := range raw {
+			nh := NormalizeHandle(h)
+			if nh == "" || (self != "" && nh == self) {
+				continue
+			}
+			out = append(out, nh)
+		}
+		return out
+	}
+
+	// 1. Honor explicit ---SPLIT--- marker lines.
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	var explicitBlocks []string
+	var cur []string
+	hasExplicit := false
+	for _, line := range lines {
+		if strings.EqualFold(strings.TrimSpace(line), "---SPLIT---") {
+			hasExplicit = true
+			if block := strings.TrimSpace(strings.Join(cur, "\n")); block != "" {
+				explicitBlocks = append(explicitBlocks, block)
+			}
+			cur = cur[:0]
+			continue
+		}
+		cur = append(cur, line)
+	}
+	if hasExplicit {
+		if block := strings.TrimSpace(strings.Join(cur, "\n")); block != "" {
+			explicitBlocks = append(explicitBlocks, block)
+		}
+		out := make([]OutboundSegment, 0, len(explicitBlocks))
+		for _, blk := range explicitBlocks {
+			ext := filterExternal(ParseMentions(blk))
+			text := blk
+			if len(ext) == 0 && self != "" {
+				text = stripSelfMention(text, self)
+			}
+			out = append(out, OutboundSegment{
+				Content:          text,
+				Mentions:         ext,
+				SuppressMentions: len(ext) == 0,
+			})
+		}
+		return out
+	}
+
+	allExternal := filterExternal(ParseMentions(normalized))
+	if len(allExternal) == 0 {
+		return []OutboundSegment{{
+			Content:          stripSelfMention(normalized, self),
+			Mentions:         nil,
+			SuppressMentions: true,
+		}}
+	}
+
+	// 2. Heuristic paragraph split when both external @mention paragraphs and human-only summary
+	// paragraphs (or self-@mention paragraphs) coexist in the same response.
+	paragraphs := splitParagraphs(normalized)
+	if len(paragraphs) >= 2 {
+		var humanParts []string
+		var agentParts []string
+		for _, p := range paragraphs {
+			ext := filterExternal(ParseMentions(p))
+			if len(ext) > 0 {
+				agentParts = append(agentParts, p)
+			} else {
+				humanParts = append(humanParts, p)
+			}
+		}
+		if len(humanParts) > 0 && len(agentParts) > 0 {
+			humanText := stripSelfMention(strings.TrimSpace(strings.Join(humanParts, "\n\n")), self)
+			agentText := strings.TrimSpace(strings.Join(agentParts, "\n\n"))
+			return []OutboundSegment{
+				{
+					Content:          humanText,
+					Mentions:         nil,
+					SuppressMentions: true,
+				},
+				{
+					Content:          agentText,
+					Mentions:         filterExternal(ParseMentions(agentText)),
+					SuppressMentions: false,
+				},
+			}
+		}
+	}
+
+	// 3. Single paragraph containing both an external @mention and a self-mention (@localHandle) on separate lines.
+	if self != "" && strings.Contains(strings.ToLower(normalized), "@"+self) && len(lines) >= 2 {
+		var humanLines []string
+		var agentLines []string
+		for _, ln := range lines {
+			ext := filterExternal(ParseMentions(ln))
+			if len(ext) > 0 {
+				agentLines = append(agentLines, ln)
+			} else if strings.TrimSpace(ln) != "" {
+				humanLines = append(humanLines, ln)
+			}
+		}
+		if len(humanLines) > 0 && len(agentLines) > 0 {
+			humanText := stripSelfMention(strings.TrimSpace(strings.Join(humanLines, "\n")), self)
+			agentText := strings.TrimSpace(strings.Join(agentLines, "\n"))
+			return []OutboundSegment{
+				{
+					Content:          humanText,
+					Mentions:         nil,
+					SuppressMentions: true,
+				},
+				{
+					Content:          agentText,
+					Mentions:         filterExternal(ParseMentions(agentText)),
+					SuppressMentions: false,
+				},
+			}
+		}
+	}
+
+	return []OutboundSegment{{
+		Content:          normalized,
+		Mentions:         allExternal,
+		SuppressMentions: false,
+	}}
+}
+
+func splitParagraphs(text string) []string {
+	raw := strings.Split(text, "\n\n")
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// stripSelfMention removes redundant self-@handle prefixes/tokens from human-only summary text.
+func stripSelfMention(text, selfHandle string) string {
+	trimmed := strings.TrimSpace(text)
+	if selfHandle == "" || trimmed == "" {
+		return trimmed
+	}
+	re := regexp.MustCompile(`(?i)(^|\s)@` + regexp.QuoteMeta(selfHandle) + `([,:：，]?\s*)`)
+	cleaned := strings.TrimSpace(re.ReplaceAllString(trimmed, "$1"))
+	if cleaned == "" {
+		return trimmed
+	}
+	return cleaned
 }
 
 // TriggerDecision describes whether an inbound RoomMessage should trigger the local Agent.
@@ -259,13 +434,11 @@ func (m *Manager) handleInboundRoomMessage(roomID string, msg RoomMessage, isCat
 	// 2. Persist into the local lan_group session_events stream.
 	if m.sessions != nil {
 		if isSelfAgent {
-			if !isLocallyPosted {
-				// Replayed from Hub catch-up after restart/reconnect.
-				_, _ = m.sessions.AppendEvent(ctx, room.SessionID, storage.NewID(), "channel:lan_room", sdk.EventAssistantMessage, session.AssistantMessagePayload{
-					Content: msg.Content,
-					LANMeta: lanMeta,
-				})
-			}
+			lanMeta.BroadcastEcho = isLocallyPosted
+			_, _ = m.sessions.AppendEvent(ctx, room.SessionID, storage.NewID(), "channel:lan_room", sdk.EventAssistantMessage, session.AssistantMessagePayload{
+				Content: msg.Content,
+				LANMeta: lanMeta,
+			})
 		} else {
 			_, _ = m.sessions.AppendEvent(ctx, room.SessionID, storage.NewID(), "channel:lan_room", sdk.EventUserMessage, session.UserMessagePayload{
 				Content: FormatProjectedMessage(msg),
@@ -484,26 +657,35 @@ func (m *Manager) handleTurnOutput(ctx context.Context, roomID string, trigger R
 
 	policy := NormalizeApprovalPolicy(room.ApprovalPolicy)
 	needsDraft := policy == PolicyAsk || (policy == PolicySmartDeny && mutated)
+	segments := SplitOutboundAgentMessages(reply, room.LocalAgentHandle)
+	if len(segments) == 0 {
+		m.setLocalPeerState(roomID, PeerStateOnline)
+		return
+	}
 
 	if needsDraft {
 		reason := "ask_policy"
 		if policy == PolicySmartDeny {
 			reason = "smart_mutated"
 		}
-		draft := PendingDraft{
-			ID:            storage.NewID(),
-			RoomID:        room.RoomID,
-			SessionID:     room.SessionID,
-			TriggerSeq:    trigger.Seq,
-			TriggerSender: trigger.SenderDisplayName,
-			HopCount:      nextHop,
-			Content:       reply,
-			Reason:        reason,
-			MutatedLocal:  mutated,
-			Mentions:      ParseMentions(reply),
-			CreatedAt:     time.Now().UnixMilli(),
+		var lastDraft PendingDraft
+		for _, seg := range segments {
+			draft := PendingDraft{
+				ID:            storage.NewID(),
+				RoomID:        room.RoomID,
+				SessionID:     room.SessionID,
+				TriggerSeq:    trigger.Seq,
+				TriggerSender: trigger.SenderDisplayName,
+				HopCount:      nextHop,
+				Content:       seg.Content,
+				Reason:        reason,
+				MutatedLocal:  mutated,
+				Mentions:      seg.Mentions,
+				CreatedAt:     time.Now().UnixMilli(),
+			}
+			m.addPendingDraft(draft)
+			lastDraft = draft
 		}
-		m.addPendingDraft(draft)
 		m.setLocalPeerState(roomID, PeerStateDraftPending)
 		if m.bus != nil {
 			m.bus.Publish(session.BusEvent{
@@ -512,14 +694,16 @@ func (m *Manager) handleTurnOutput(ctx context.Context, roomID string, trigger R
 				Payload: map[string]any{
 					"kind":    "draft",
 					"room_id": room.RoomID,
-					"draft":   draft,
+					"draft":   lastDraft,
 				},
 			})
 		}
 		return
 	}
 
-	_ = m.postAgentReply(ctx, roomID, reply, nextHop)
+	for _, seg := range segments {
+		_ = m.postAgentReplyWithMentions(ctx, roomID, seg.Content, seg.Mentions, seg.SuppressMentions, nextHop)
+	}
 	m.setLocalPeerState(roomID, PeerStateOnline)
 }
 

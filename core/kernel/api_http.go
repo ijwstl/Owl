@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/owl-agent/owl/core/lanroom"
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/schedule"
 	"github.com/owl-agent/owl/core/session"
@@ -415,6 +416,8 @@ func httpStatusForError(err error) int {
 		errors.Is(err, sdk.ErrProtectedMemoryFile),
 		errors.Is(err, ErrPreviewOutsideWorkspace):
 		return http.StatusForbidden
+	case errors.Is(err, lanroom.ErrHandleConflict):
+		return http.StatusConflict
 	case errors.Is(err, sdk.ErrNotFound),
 		errors.Is(err, sdk.ErrSecretNotFound):
 		return http.StatusNotFound

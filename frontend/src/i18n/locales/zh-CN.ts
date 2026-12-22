@@ -1154,6 +1154,9 @@ export const zhCN = {
     manageInSettings: '管理与探活 Agent 引擎...',
     observedBadgeTooltip: '由外部 ACP 引擎执行的观测态工具调用（Owl 不会二次执行）',
     readonlyGuardTitle: '目标位于项目只读路径，已强制拦截等待人工审批',
+    defaultModelLabel: '引擎默认模型',
+    acpModelSearchPlaceholder: '搜索或输入 ACP 模型 ID 回车...',
+    useCustomModel: '使用模型「{{model}}」',
   },
   lanRoom: {
     modalTitle: '局域网多 Owl 协作群聊',
@@ -1228,6 +1231,12 @@ export const zhCN = {
     sidebarBadge: '局域网协作群聊',
     startInProject: '发起局域网群聊',
     joinInProject: '加入局域网群聊',
+    handleConflictError: '句柄 @{{handle}} 在该房间内已被占用，请更换后再加入',
+    localTraceTitle: '本机执行过程（{{steps}} 步 · {{tools}} 次工具调用）',
+    localOnlyBadge: '仅本机可见',
+    localRunningHint: '本机 Owl 正在思考与调用工具（过程仅本机可见）...',
+    draftTriggersTargets: '将唤醒 {{targets}}',
+    draftHumanOnly: '仅汇报人类（不唤醒其他 Agent）',
   },
 };
 

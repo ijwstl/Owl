@@ -38,6 +38,7 @@ export const LANRoomModal: React.FC = () => {
   const [approvalPolicy, setApprovalPolicy] = useState<LANApprovalPolicy>('smart_deny');
   const [maxAutoHops, setMaxAutoHops] = useState('3');
   const [submitting, setSubmitting] = useState(false);
+  const [handleError, setHandleError] = useState<string | null>(null);
 
   // Quick identity editing
   const [editingProfile, setEditingProfile] = useState(false);
@@ -62,18 +63,17 @@ export const LANRoomModal: React.FC = () => {
     setRoomName('');
     const defaultWs = modal.workspaceId || workspaces[0]?.id || '';
     setWorkspaceId(defaultWs);
-    const wsObj = workspaces.find((w) => w.id === defaultWs);
+    const defaultHandleSource = userProfile?.user_name || userProfile?.display_name || '';
     setAgentHandle(
-      wsObj
-        ? wsObj.name
-            .toLowerCase()
-            .replace(/[^a-z0-9._-]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-        : ''
+      defaultHandleSource
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
     );
     setRuntimeId('owl-native');
     setApprovalPolicy('smart_deny');
     setMaxAutoHops('3');
+    setHandleError(null);
     setEditingProfile(false);
     if (userProfile) {
       setDisplayName(userProfile.display_name || '');
@@ -126,6 +126,7 @@ export const LANRoomModal: React.FC = () => {
       pushToast({ level: 'warn', title: t('lanRoom.workspaceRequired') });
       return;
     }
+    setHandleError(null);
     setSubmitting(true);
     try {
       if (tab === 'create') {
@@ -163,10 +164,14 @@ export const LANRoomModal: React.FC = () => {
         closeModal();
       }
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('handle_conflict') || errMsg.includes('already taken')) {
+        setHandleError(t('lanRoom.handleConflictError', { handle: agentHandle.trim() || 'handle' }));
+      }
       pushToast({
         level: 'error',
         title: t('lanRoom.actionFailed'),
-        description: err instanceof Error ? err.message : String(err),
+        description: errMsg,
       });
     } finally {
       setSubmitting(false);
@@ -363,15 +368,6 @@ export const LANRoomModal: React.FC = () => {
                   value={workspaceId}
                   onValueChange={(val) => {
                     setWorkspaceId(val);
-                    const ws = workspaces.find((w) => w.id === val);
-                    if (ws && !agentHandle.trim()) {
-                      setAgentHandle(
-                        ws.name
-                          .toLowerCase()
-                          .replace(/[^a-z0-9._-]+/g, '-')
-                          .replace(/^-+|-+$/g, '')
-                      );
-                    }
                   }}
                   options={workspaceOptions}
                   placeholder={t('lanRoom.selectProjectPlaceholder')}
@@ -397,10 +393,16 @@ export const LANRoomModal: React.FC = () => {
                 </label>
                 <Input
                   value={agentHandle}
-                  onChange={(e) => setAgentHandle(e.target.value)}
-                  placeholder="e.g. order-api"
-                  className="font-mono"
+                  onChange={(e) => {
+                    setAgentHandle(e.target.value);
+                    if (handleError) setHandleError(null);
+                  }}
+                  placeholder={userProfile?.user_name || 'e.g. wangqi'}
+                  className={`font-mono ${handleError ? 'border-rose-500/70' : ''}`}
                 />
+                {handleError && (
+                  <p className="text-[11px] owl-text-danger">{handleError}</p>
+                )}
               </div>
 
               <div className="space-y-1.5">

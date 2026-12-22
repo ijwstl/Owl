@@ -723,3 +723,134 @@ func TestDecodeFrameZeroRCEWhitelist(t *testing.T) {
 	}
 	fmt.Println("Zero-RCE frame whitelist verified")
 }
+
+func TestSplitOutboundAgentMessages(t *testing.T) {
+	// 1. Explicit ---SPLIT--- separates human summary from @peer delegation.
+	segs := SplitOutboundAgentMessages(
+		"我已经检查完本地接口，字段已对齐。\n---SPLIT---\n@peer-c 请同步更新前端表单校验",
+		"peer-a",
+	)
+	if len(segs) != 2 {
+		t.Fatalf("expected 2 segments on explicit SPLIT, got %d: %+v", len(segs), segs)
+	}
+	if !segs[0].SuppressMentions || len(segs[0].Mentions) != 0 {
+		t.Fatalf("segment 0 should be human-only with SuppressMentions=true, got %+v", segs[0])
+	}
+	if segs[1].SuppressMentions || len(segs[1].Mentions) != 1 || segs[1].Mentions[0] != "peer-c" {
+		t.Fatalf("segment 1 should mention peer-c only, got %+v", segs[1])
+	}
+
+	// 2. Auto-split when agent mixes @peer-c request and human summary (even with accidental self @peer-a).
+	segs2 := SplitOutboundAgentMessages(
+		"@peer-c 请帮我看下登录接口返回码。\n\n@peer-a 顺便向人类汇报：我这边后端日志已排查完毕。",
+		"peer-a",
+	)
+	if len(segs2) != 2 {
+		t.Fatalf("expected 2 auto-split segments, got %d: %+v", len(segs2), segs2)
+	}
+	if !segs2[0].SuppressMentions || len(segs2[0].Mentions) != 0 {
+		t.Fatalf("first auto-split segment should be human summary without triggers, got %+v", segs2[0])
+	}
+	if strings.Contains(segs2[0].Content, "@peer-a") {
+		t.Fatalf("self @mention should be stripped from human summary, got %q", segs2[0].Content)
+	}
+	if segs2[1].SuppressMentions || len(segs2[1].Mentions) != 1 || segs2[1].Mentions[0] != "peer-c" {
+		t.Fatalf("second auto-split segment should trigger @peer-c only, got %+v", segs2[1])
+	}
+
+	// 3. Pure single-paragraph @peer-c stays 1 message.
+	segs3 := SplitOutboundAgentMessages("@peer-c please check order schema", "peer-a")
+	if len(segs3) != 1 || segs3[0].SuppressMentions || len(segs3[0].Mentions) != 1 || segs3[0].Mentions[0] != "peer-c" {
+		t.Fatalf("expected 1 segment mentioning peer-c, got %+v", segs3)
+	}
+
+	// 4. Self-only mention never triggers self and sets SuppressMentions=true.
+	segs4 := SplitOutboundAgentMessages("@peer-a 已完成本地检查", "peer-a")
+	if len(segs4) != 1 || !segs4[0].SuppressMentions || len(segs4[0].Mentions) != 0 {
+		t.Fatalf("self-only mention should not trigger any agent, got %+v", segs4)
+	}
+}
+
+func TestLANRoomDefaultHandleAndDuplicateRejection(t *testing.T) {
+	ctx := context.Background()
+
+	// Both machines have identically named workspaces ("shared-app"), and same login username ("alice").
+	host := newTestOwlNode(t, "u_alice_1", "alice", "Alice A", "shared-app", false, nil)
+	dupPeer := newTestOwlNode(t, "u_alice_2", "alice", "Alice B", "shared-app", true, nil)
+
+	// 1. Empty AgentHandle should default to login username ("alice"), NOT workspace name ("shared-app").
+	roomHost, err := host.lanMgr.CreateRoom(ctx, CreateRoomInput{
+		RoomName:       "Handle Test Room",
+		WorkspaceID:    host.ws.ID,
+		AgentHandle:    "",
+		ApprovalPolicy: PolicySmartDeny,
+		ListenAddr:     "127.0.0.1:0",
+		AdvertiseHost:  "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	if roomHost.Room.LocalAgentHandle != "alice" {
+		t.Fatalf("expected default LocalAgentHandle=alice (login username), got %q", roomHost.Room.LocalAgentHandle)
+	}
+
+	// 2. Peer joining with colliding handle ("alice") MUST be rejected with ErrHandleConflict and rolled back cleanly.
+	_, err = dupPeer.lanMgr.JoinRoom(ctx, JoinRoomInput{
+		InviteLink:     roomHost.Room.InviteLink,
+		WorkspaceID:    dupPeer.ws.ID,
+		AgentHandle:    "",
+		ApprovalPolicy: PolicySmartDeny,
+	})
+	if !errors.Is(err, ErrHandleConflict) {
+		t.Fatalf("expected ErrHandleConflict on duplicate handle, got: %v", err)
+	}
+	if rooms, _ := dupPeer.lanMgr.ListRooms(ctx); len(rooms) != 0 {
+		t.Fatalf("expected failed JoinRoom to roll back lan_rooms row, got %d", len(rooms))
+	}
+	if sessions, _ := dupPeer.store.ListSessions(ctx, session.ListSessionsFilter{}); len(sessions) != 0 {
+		t.Fatalf("expected failed JoinRoom to roll back session row, got %d", len(sessions))
+	}
+
+	// 3. Retrying with a unique handle succeeds, and switching runtime updates PeerCard across peers!
+	roomPeer, err := dupPeer.lanMgr.JoinRoom(ctx, JoinRoomInput{
+		InviteLink:     roomHost.Room.InviteLink,
+		WorkspaceID:    dupPeer.ws.ID,
+		AgentHandle:    "alice-mbp",
+		ApprovalPolicy: PolicySmartDeny,
+	})
+	if err != nil {
+		t.Fatalf("JoinRoom with unique handle failed: %v", err)
+	}
+
+	waitUntil(t, 5*time.Second, "host sees peer with handle alice-mbp", func() bool {
+		d, _ := host.lanMgr.GetRoomDetail(ctx, roomHost.Room.RoomID)
+		if d == nil || len(d.Peers) != 2 {
+			return false
+		}
+		for _, p := range d.Peers {
+			if p.AgentHandle == "alice-mbp" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Switch peer session runtime to acp-mock-lan and refresh peer card.
+	if err := dupPeer.store.SetRuntimeID(ctx, roomPeer.Room.SessionID, "acp-mock-lan"); err != nil {
+		t.Fatalf("SetRuntimeID: %v", err)
+	}
+	dupPeer.lanMgr.RefreshLocalPeerCard(ctx, roomPeer.Room.SessionID)
+
+	waitUntil(t, 5*time.Second, "host sees updated runtime_label Mock ACP (ACP) for alice-mbp", func() bool {
+		d, _ := host.lanMgr.GetRoomDetail(ctx, roomHost.Room.RoomID)
+		if d == nil {
+			return false
+		}
+		for _, p := range d.Peers {
+			if p.AgentHandle == "alice-mbp" && p.RuntimeLabel == "Mock ACP (ACP)" {
+				return true
+			}
+		}
+		return false
+	})
+}

@@ -71,6 +71,7 @@ type activeTurnState struct {
 type acpSessionHandle struct {
 	owlSessionID string
 	extSessionID string
+	currentModel string
 	client       *StdioClient
 	caps         sdk.RuntimeCapabilities
 	spec         sdk.RuntimeSessionSpec
@@ -120,6 +121,16 @@ func (r *Runtime) Kind() string { return sdk.RuntimeKindACP }
 // Config returns a copy of this runtime's persisted configuration.
 func (r *Runtime) Config() sdk.AgentRuntimeConfig {
 	return r.cfg
+}
+
+// CachedCapabilities returns the most recently negotiated capabilities without spawning a probe.
+func (r *Runtime) CachedCapabilities() (sdk.RuntimeCapabilities, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cachedCaps == nil {
+		return sdk.RuntimeCapabilities{}, false
+	}
+	return *r.cachedCaps, true
 }
 
 // Capabilities returns cached capabilities when known, or probes the ACP binary via initialize.
@@ -223,14 +234,21 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 		},
 	)
 
-	extSessionID, models, err := r.openOrResumeACPSession(ctx, client, caps, spec, additionalPaths)
+	extSessionID, currentModel, models, err := r.openOrResumeACPSession(ctx, client, caps, spec, additionalPaths)
 	if err != nil {
 		client.Stop()
 		return "", err
 	}
 	handle.extSessionID = extSessionID
+	handle.currentModel = currentModel
+	if currentModel != "" {
+		handle.caps.CurrentModel = currentModel
+	}
 	if len(models) > 0 {
 		handle.caps.AvailableModels = models
+	}
+	if desiredModel := normalizeACPModelID(spec.ModelOverride); desiredModel != "" && desiredModel != handle.currentModel {
+		r.applySessionModel(ctx, handle, desiredModel)
 	}
 
 	r.mu.Lock()
@@ -295,7 +313,7 @@ func (r *Runtime) openOrResumeACPSession(
 	caps sdk.RuntimeCapabilities,
 	spec sdk.RuntimeSessionSpec,
 	additionalPaths []string,
-) (string, []string, error) {
+) (string, string, []string, error) {
 	setupCtx, cancel := context.WithTimeout(ctx, sessionSetupTimeout)
 	defer cancel()
 
@@ -322,7 +340,11 @@ func (r *Runtime) openOrResumeACPSession(
 			if resolvedID == "" {
 				resolvedID = extID
 			}
-			return resolvedID, extractModelIDs(loadRes.Models), nil
+			curModel := ""
+			if loadRes.Models != nil {
+				curModel = strings.TrimSpace(loadRes.Models.CurrentModelID)
+			}
+			return resolvedID, curModel, extractModelIDs(loadRes.Models), nil
 		}
 		var resumeRes sessionNewResult
 		if err := client.Call(setupCtx, MethodSessionResume, loadParams, &resumeRes); err == nil {
@@ -330,7 +352,11 @@ func (r *Runtime) openOrResumeACPSession(
 			if resolvedID == "" {
 				resolvedID = extID
 			}
-			return resolvedID, extractModelIDs(resumeRes.Models), nil
+			curModel := ""
+			if resumeRes.Models != nil {
+				curModel = strings.TrimSpace(resumeRes.Models.CurrentModelID)
+			}
+			return resolvedID, curModel, extractModelIDs(resumeRes.Models), nil
 		}
 	}
 
@@ -340,13 +366,60 @@ func (r *Runtime) openOrResumeACPSession(
 		AdditionalDirectories: passAdditional,
 		MCPServers:            mcpServers,
 	}, &newRes); err != nil {
-		return "", nil, fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
+		return "", "", nil, fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
 	}
 	sessionID := strings.TrimSpace(newRes.SessionID)
 	if sessionID == "" {
-		return "", nil, fmt.Errorf("acp %s: session/new returned empty sessionId", r.cfg.ID)
+		return "", "", nil, fmt.Errorf("acp %s: session/new returned empty sessionId", r.cfg.ID)
 	}
-	return sessionID, extractModelIDs(newRes.Models), nil
+	curModel := ""
+	if newRes.Models != nil {
+		curModel = strings.TrimSpace(newRes.Models.CurrentModelID)
+	}
+	return sessionID, curModel, extractModelIDs(newRes.Models), nil
+}
+
+func (r *Runtime) applySessionModel(ctx context.Context, handle *acpSessionHandle, modelID string) {
+	if handle == nil || handle.client == nil || modelID == "" {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := handle.client.Call(callCtx, MethodSessionSetModel, sessionSetModelParams{
+		SessionID: handle.extSessionID,
+		ModelID:   modelID,
+	}, nil); err != nil {
+		if r.logger != nil {
+			r.logger.Debug("acp session/set_model not applied",
+				slog.String("runtime_id", r.cfg.ID),
+				slog.String("model_id", modelID),
+				slog.String("error", err.Error()),
+			)
+		}
+		return
+	}
+	handle.currentModel = modelID
+	handle.caps.CurrentModel = modelID
+	r.mu.Lock()
+	if r.cachedCaps != nil {
+		r.cachedCaps.CurrentModel = modelID
+	}
+	r.mu.Unlock()
+}
+
+func normalizeACPModelID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// If the UI passed "<provider>/<model>", strip Owl-internal provider prefix if it matches an acp runtime id.
+	if idx := strings.IndexByte(s, '/'); idx > 0 {
+		prefix := s[:idx]
+		if strings.HasPrefix(prefix, "acp-") {
+			return strings.TrimSpace(s[idx+1:])
+		}
+	}
+	return s
 }
 
 // RunTurn executes a single ACP session/prompt turn and streams normalized RuntimeEvents via sink.
@@ -360,6 +433,9 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 	}
 	if spec.ExternalSessionID == "" {
 		spec.ExternalSessionID = req.ExternalSessionID
+	}
+	if req.ModelOverride != "" {
+		spec.ModelOverride = req.ModelOverride
 	}
 	if req.ApprovalPolicy != "" {
 		spec.ApprovalPolicy = req.ApprovalPolicy
@@ -376,6 +452,11 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 	r.mu.Unlock()
 	if handle == nil || handle.client == nil {
 		return nil, fmt.Errorf("acp %s: session handle unavailable", r.cfg.ID)
+	}
+
+	// Apply dynamic model switch if user changed session model mid-conversation.
+	if desiredModel := normalizeACPModelID(spec.ModelOverride); desiredModel != "" && desiredModel != handle.currentModel {
+		r.applySessionModel(ctx, handle, desiredModel)
 	}
 
 	handle.noticeMu.Lock()
@@ -436,15 +517,12 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 		}
 	}()
 
+	blocks := buildPromptContentBlocks(req.Prompt, req.Images)
+
 	var promptRes sessionPromptResult
 	callErr := handle.client.Call(ctx, MethodSessionPrompt, sessionPromptParams{
 		SessionID: extID,
-		Prompt: []contentBlock{
-			{
-				Type: "text",
-				Text: req.Prompt,
-			},
-		},
+		Prompt:    blocks,
 	}, &promptRes)
 	close(cancelDone)
 
@@ -1067,6 +1145,58 @@ func sameWorkspaceBinding(a, b sdk.RuntimeSessionSpec) bool {
 		}
 	}
 	return true
+}
+
+func buildPromptContentBlocks(prompt string, images []sdk.ImagePart) []contentBlock {
+	cleanText := prompt
+	if len(images) > 0 {
+		cleanText = stripAttachedImageLines(prompt)
+	}
+	blocks := make([]contentBlock, 0, 1+len(images))
+	if strings.TrimSpace(cleanText) != "" || len(images) == 0 {
+		blocks = append(blocks, contentBlock{
+			Type: "text",
+			Text: cleanText,
+		})
+	}
+	for _, img := range images {
+		if strings.TrimSpace(img.Base64) == "" || strings.TrimSpace(img.MIMEType) == "" {
+			continue
+		}
+		blocks = append(blocks, contentBlock{
+			Type:     "image",
+			Data:     img.Base64,
+			MIMEType: img.MIMEType,
+		})
+	}
+	return blocks
+}
+
+func stripAttachedImageLines(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	inHeader := true
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if inHeader {
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[Attached Image:") && strings.HasSuffix(trimmed, "]") {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[Attached File:") && strings.HasSuffix(trimmed, "]") {
+				p := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "[Attached File:"), "]"))
+				ext := strings.ToLower(filepath.Ext(p))
+				if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" {
+					continue
+				}
+			}
+			inHeader = false
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
 func extractModelIDs(m *sessionModelsState) []string {

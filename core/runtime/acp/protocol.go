@@ -15,6 +15,7 @@ const (
 	MethodSessionNew               = "session/new"
 	MethodSessionLoad              = "session/load"
 	MethodSessionResume            = "session/resume"
+	MethodSessionSetModel          = "session/set_model"
 	MethodSessionPrompt            = "session/prompt"
 	MethodSessionCancel            = "session/cancel"
 	MethodSessionUpdate            = "session/update"
@@ -121,8 +122,15 @@ type sessionNewResult struct {
 }
 
 type contentBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MIMEType string `json:"mimeType,omitempty"`
+}
+
+type sessionSetModelParams struct {
+	SessionID string `json:"sessionId"`
+	ModelID   string `json:"modelId"`
 }
 
 type sessionPromptParams struct {
@@ -258,6 +266,11 @@ func parseAgentCapabilities(res initializeResult) sdk.RuntimeCapabilities {
 	if wsCaps, ok := raw["workspaceCapabilities"].(map[string]any); ok {
 		if truthyField(wsCaps["additionalDirectories"]) {
 			caps.SupportsMultiRoot = true
+		}
+	}
+	if promptCaps, ok := raw["promptCapabilities"].(map[string]any); ok {
+		if truthyField(promptCaps["image"]) {
+			caps.SupportsImage = true
 		}
 	}
 

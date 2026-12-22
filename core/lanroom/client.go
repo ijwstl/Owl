@@ -3,6 +3,7 @@ package lanroom
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/coder/websocket"
 )
+
+// ErrHandleConflict is returned when a peer attempts to join with an @handle already used in the room.
+var ErrHandleConflict = errors.New("lanroom: agent handle already taken in room")
 
 const (
 	clientPingInterval  = 15 * time.Second
@@ -57,23 +61,45 @@ type Client struct {
 	connected bool
 	dissolved bool
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	closed atomic.Bool
-	wg     sync.WaitGroup
+	ctx           context.Context
+	cancel        context.CancelFunc
+	closed        atomic.Bool
+	wg            sync.WaitGroup
+	handshakeCh   chan error
+	handshakeOnce sync.Once
 }
 
 // NewClient constructs a Peer WebSocket client (call Start to begin connecting).
 func NewClient(cfg ClientConfig) *Client {
 	return &Client{
-		roomID:    strings.TrimSpace(cfg.RoomID),
-		hubURL:    strings.TrimSpace(cfg.HubURL),
-		joinToken: strings.TrimSpace(cfg.JoinToken),
-		authToken: strings.TrimSpace(cfg.AuthToken),
-		peer:      SanitizePeerCard(cfg.Peer),
-		lastSeq:   cfg.InitialSeq,
-		callbacks: cfg.Callbacks,
-		logger:    cfg.Logger,
+		roomID:      strings.TrimSpace(cfg.RoomID),
+		hubURL:      strings.TrimSpace(cfg.HubURL),
+		joinToken:   strings.TrimSpace(cfg.JoinToken),
+		authToken:   strings.TrimSpace(cfg.AuthToken),
+		peer:        SanitizePeerCard(cfg.Peer),
+		lastSeq:     cfg.InitialSeq,
+		callbacks:   cfg.Callbacks,
+		logger:      cfg.Logger,
+		handshakeCh: make(chan error, 1),
+	}
+}
+
+func (c *Client) resolveHandshake(err error) {
+	c.handshakeOnce.Do(func() {
+		c.handshakeCh <- err
+	})
+}
+
+// WaitHandshake waits until the first room.join -> room.snapshot handshake succeeds or fails.
+func (c *Client) WaitHandshake(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case err := <-c.handshakeCh:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -118,6 +144,39 @@ func (c *Client) LastSeq() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lastSeq
+}
+
+// UpdatePeerCard updates local peer metadata (e.g. runtime_label) and broadcasts `room.peer_state`.
+func (c *Client) UpdatePeerCard(updated PeerCard) {
+	updated = SanitizePeerCard(updated)
+	c.mu.Lock()
+	if updated.RuntimeLabel != "" {
+		c.peer.RuntimeLabel = updated.RuntimeLabel
+	}
+	if updated.ProjectName != "" {
+		c.peer.ProjectName = updated.ProjectName
+	}
+	if updated.ProjectSummary != "" {
+		c.peer.ProjectSummary = updated.ProjectSummary
+	}
+	c.peer.LastSeenAt = time.Now().UnixMilli()
+	peerCopy := c.peer
+	conn := c.conn
+	c.mu.Unlock()
+
+	if conn == nil {
+		return
+	}
+	frame, err := EncodeFrame(FrameTypePeerState, PeerStatePayload{
+		RoomID: c.roomID,
+		Peer:   peerCopy,
+	})
+	if err != nil {
+		return
+	}
+	wCtx, cancel := context.WithTimeout(context.Background(), clientWriteTimeout)
+	_ = conn.Write(wCtx, websocket.MessageText, frame)
+	cancel()
 }
 
 // UpdatePeerState updates the local PeerCard state and broadcasts `room.peer_state` if connected.
@@ -268,7 +327,13 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 		status := websocket.CloseStatus(snapErr)
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 		if status == websocket.StatusPolicyViolation {
-			// Invalid join_token or failed enterprise identity verification -> stop reconnecting.
+			// Invalid join_token, handle_conflict, or failed enterprise identity verification -> stop reconnecting.
+			reason := snapErr.Error()
+			if strings.Contains(reason, "handle_conflict:") {
+				c.resolveHandshake(fmt.Errorf("%w: %s", ErrHandleConflict, reason))
+			} else {
+				c.resolveHandshake(fmt.Errorf("lanroom: join rejected by host: %w", snapErr))
+			}
 			return false, true
 		}
 		return false, false
@@ -286,6 +351,7 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 		c.lastSeq = snapFrame.Snapshot.LatestSeq
 	}
 	c.mu.Unlock()
+	c.resolveHandshake(nil)
 
 	if c.callbacks.OnConnected != nil {
 		c.callbacks.OnConnected(true)

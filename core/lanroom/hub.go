@@ -329,6 +329,17 @@ func (h *Hub) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusNormalClosure, "room ended")
 		return
 	}
+	// Reject duplicate @agent_handle from a different peer so one @mention never triggers multiple nodes unintentionally.
+	for existingID, existingPeer := range h.peers {
+		if existingID != peer.PeerID && NormalizeHandle(existingPeer.AgentHandle) == peer.AgentHandle {
+			h.mu.Unlock()
+			_ = conn.Close(
+				websocket.StatusPolicyViolation,
+				fmt.Sprintf("handle_conflict:@%s is already in use in this room", peer.AgentHandle),
+			)
+			return
+		}
+	}
 	if prev := h.conns[peer.PeerID]; prev != nil {
 		_ = prev.conn.Close(websocket.StatusNormalClosure, "replaced by new connection")
 	}
@@ -449,17 +460,19 @@ func (h *Hub) handleMsgPost(hc *hubConn, post *MsgPostPayload) {
 		hopCount = 0
 	}
 
-	mentions := post.Mentions
-	if len(mentions) == 0 {
-		mentions = ParseMentions(content)
-	} else {
-		norm := make([]string, 0, len(mentions))
-		for _, m := range mentions {
-			if n := NormalizeHandle(m); n != "" {
-				norm = append(norm, n)
+	var mentions []string
+	if !post.SuppressMentions {
+		if len(post.Mentions) == 0 {
+			mentions = ParseMentions(content)
+		} else {
+			norm := make([]string, 0, len(post.Mentions))
+			for _, m := range post.Mentions {
+				if n := NormalizeHandle(m); n != "" {
+					norm = append(norm, n)
+				}
 			}
+			mentions = norm
 		}
-		mentions = norm
 	}
 
 	h.nextSeq++
