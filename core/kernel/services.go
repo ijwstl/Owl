@@ -60,10 +60,13 @@ type Services struct {
 
 // Services constructs all service facades sharing the same underlying Kernel instance.
 func (k *Kernel) Services() *Services {
+	runtimes := NewRuntimeService(k)
+	sessions := NewSessionService(k)
+	sessions.runtimes = runtimes
 	return &Services{
 		App:         NewAppService(k),
 		Workspaces:  NewWorkspaceService(k),
-		Sessions:    NewSessionService(k),
+		Sessions:    sessions,
 		Approvals:   NewApprovalService(k),
 		Jobs:        NewJobService(k),
 		Memory:      NewMemoryService(k),
@@ -79,7 +82,7 @@ func (k *Kernel) Services() *Services {
 		Analytics:   NewAnalyticsService(k),
 		Terminals:   NewTerminalService(k),
 		Channels:    NewChannelService(k),
-		Runtimes:    NewRuntimeService(k),
+		Runtimes:    runtimes,
 		Users:       NewUserService(k),
 		LANRooms:    NewLANRoomService(k),
 	}
@@ -553,7 +556,8 @@ type SendMessageResult struct {
 
 // SessionService exposes session lifecycle, messaging/slash commands, prompt inspection, and export.
 type SessionService struct {
-	k *Kernel
+	k        *Kernel
+	runtimes *RuntimeService
 }
 
 // NewSessionService creates a SessionService bound to k.
@@ -800,6 +804,20 @@ func (s *SessionService) maybeRewriteSlashSkill(ctx context.Context, sess *sdk.S
 	switch cmdLower {
 	case "help", "new", "sessions", "switch", "bind", "export", "compact", "cancel", "status":
 		return "", false
+	}
+
+	// On external ACP runtimes, never shadow a native slash command advertised by the active ACP agent.
+	if sess != nil {
+		rtID := strings.TrimSpace(sess.RuntimeID)
+		if rtID != "" && rtID != sdk.DefaultRuntimeID && s.runtimes != nil {
+			if view, err := s.runtimes.Get(ctx, rtID); err == nil && view != nil && view.Capabilities != nil {
+				for _, cmd := range view.Capabilities.AvailableCommands {
+					if strings.EqualFold(strings.TrimSpace(cmd.Name), cmdLower) {
+						return "", false
+					}
+				}
+			}
+		}
 	}
 
 	mode := sdk.SessionModeChat

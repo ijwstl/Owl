@@ -46,18 +46,26 @@ type MCPServerSpec struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// RuntimeCommand describes a slash command advertised by an external ACP runtime via available_commands_update.
+type RuntimeCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"input_hint,omitempty"`
+}
+
 // RuntimeCapabilities reports negotiated or static capabilities of an AgentRuntime.
 type RuntimeCapabilities struct {
-	SupportsMultiRoot      bool     `json:"supports_multi_root"`
-	SupportsLoadSession    bool     `json:"supports_load_session"`
-	SupportsMCPServers     bool     `json:"supports_mcp_servers"`
-	SupportsApprovalBridge bool     `json:"supports_approval_bridge"`
-	SupportsImage          bool     `json:"supports_image"`
-	CurrentModel           string   `json:"current_model,omitempty"`
-	AvailableModels        []string `json:"available_models,omitempty"`
-	AgentName              string   `json:"agent_name,omitempty"`
-	AgentVersion           string   `json:"agent_version,omitempty"`
-	ProtocolVersion        int      `json:"protocol_version,omitempty"`
+	SupportsMultiRoot      bool             `json:"supports_multi_root"`
+	SupportsLoadSession    bool             `json:"supports_load_session"`
+	SupportsMCPServers     bool             `json:"supports_mcp_servers"`
+	SupportsApprovalBridge bool             `json:"supports_approval_bridge"`
+	SupportsImage          bool             `json:"supports_image"`
+	CurrentModel           string           `json:"current_model,omitempty"`
+	AvailableModels        []string         `json:"available_models,omitempty"`
+	AvailableCommands      []RuntimeCommand `json:"available_commands,omitempty"`
+	AgentName              string           `json:"agent_name,omitempty"`
+	AgentVersion           string           `json:"agent_version,omitempty"`
+	ProtocolVersion        int              `json:"protocol_version,omitempty"`
 }
 
 // RuntimeSessionSpec defines the workspace, policy, and session bindings passed to EnsureSession.
@@ -101,6 +109,8 @@ type RuntimeTurnResult struct {
 	PromptTokens       int           `json:"prompt_tokens,omitempty"`
 	CachedPromptTokens int           `json:"cached_prompt_tokens,omitempty"`
 	OutputTokens       int           `json:"output_tokens,omitempty"`
+	ContextUsedTokens  int           `json:"context_used_tokens,omitempty"`
+	ContextMaxTokens   int           `json:"context_max_tokens,omitempty"`
 	DurationMs         int64         `json:"duration_ms,omitempty"`
 	FirstTokenMs       int64         `json:"first_token_ms,omitempty"`
 	TokensPerSec       float64       `json:"tokens_per_sec,omitempty"`
@@ -133,6 +143,8 @@ type RuntimeEvent struct {
 	PromptTokens       int                `json:"prompt_tokens,omitempty"`
 	CachedPromptTokens int                `json:"cached_prompt_tokens,omitempty"`
 	OutputTokens       int                `json:"output_tokens,omitempty"`
+	ContextUsedTokens  int                `json:"context_used_tokens,omitempty"`
+	ContextMaxTokens   int                `json:"context_max_tokens,omitempty"`
 	FirstTokenMs       int64              `json:"first_token_ms,omitempty"`
 	TokensPerSec       float64            `json:"tokens_per_sec,omitempty"`
 }
@@ -171,6 +183,12 @@ type AgentRuntime interface {
 
 	// Close releases any subprocess or runtime state associated with sessionID.
 	Close(ctx context.Context, sessionID string) error
+}
+
+// CachedCapabilitiesProvider is optionally implemented by an AgentRuntime that caches
+// live-negotiated capabilities (such as available models and commands) without spawning a probe.
+type CachedCapabilitiesProvider interface {
+	CachedCapabilities() (RuntimeCapabilities, bool)
 }
 
 // AgentRuntimeConfig represents a persisted or built-in runtime definition stored in agent_runtimes.

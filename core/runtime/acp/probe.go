@@ -2,17 +2,22 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
-const defaultProbeTimeout = 5 * time.Second
+const (
+	defaultProbeTimeout      = 12 * time.Second
+	probeSessionNewTimeout   = 6 * time.Second
+)
 
 // CheckCommandAvailability performs a fast PATH/file lookup without spawning the subprocess.
 func CheckCommandAvailability(command string) (available bool, resolvedPath string) {
@@ -104,17 +109,59 @@ func Probe(ctx context.Context, cfg sdk.AgentRuntimeConfig, clientVersion string
 	res.LatencyMs = time.Since(start).Milliseconds()
 	res.Capabilities = parseAgentCapabilities(initRes)
 
-	// Best-effort model discovery via lightweight session/new so UI model switchers show available ACP models immediately.
+	// Best-effort model + slash command discovery via lightweight session/new so UI model switchers
+	// and `/` autocomplete menus show available ACP models and commands immediately.
 	if tmpCWD, mkErr := os.MkdirTemp("", "owl-acp-probe-*"); mkErr == nil {
 		defer func() { _ = os.RemoveAll(tmpCWD) }()
-		sessCtx, sessCancel := context.WithTimeout(probeCtx, 2*time.Second)
+		var (
+			cmdMu    sync.Mutex
+			cmds     []sdk.RuntimeCommand
+			cmdsCh   = make(chan struct{}, 1)
+		)
+		client.SetHandlers(nil, func(method string, params json.RawMessage) {
+			if method != MethodSessionUpdate {
+				return
+			}
+			var p sessionUpdateParams
+			if err := json.Unmarshal(params, &p); err != nil {
+				return
+			}
+			var upd sessionUpdateEnvelope
+			if err := json.Unmarshal(p.Update, &upd); err != nil {
+				return
+			}
+			if upd.SessionUpdate == "available_commands_update" {
+				parsed := convertAvailableCommands(upd.AvailableCommands)
+				cmdMu.Lock()
+				cmds = parsed
+				cmdMu.Unlock()
+				select {
+				case cmdsCh <- struct{}{}:
+				default:
+				}
+			}
+		})
+
+		sessCtx, sessCancel := context.WithTimeout(probeCtx, probeSessionNewTimeout)
 		var newRes sessionNewResult
 		if err := client.Call(sessCtx, MethodSessionNew, sessionNewParams{
 			CWD:        tmpCWD,
-			MCPServers: []acpMCPServer{},
-		}, &newRes); err == nil && newRes.Models != nil {
-			res.Capabilities.CurrentModel = strings.TrimSpace(newRes.Models.CurrentModelID)
-			res.Capabilities.AvailableModels = extractModelIDs(newRes.Models)
+			MCPServers: []any{},
+		}, &newRes); err == nil {
+			discovered := extractSessionModels(newRes)
+			res.Capabilities.CurrentModel = discovered.CurrentModel
+			res.Capabilities.AvailableModels = discovered.AvailableModels
+			// Give agents (e.g. claude-agent-acp) a brief window to flush the trailing available_commands_update notification.
+			select {
+			case <-cmdsCh:
+			case <-time.After(350 * time.Millisecond):
+			case <-sessCtx.Done():
+			}
+			cmdMu.Lock()
+			if len(cmds) > 0 {
+				res.Capabilities.AvailableCommands = cmds
+			}
+			cmdMu.Unlock()
 		}
 		sessCancel()
 	}

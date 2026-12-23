@@ -379,6 +379,9 @@ func (c *StdioClient) Call(ctx context.Context, method string, params any, out a
 			return fmt.Errorf("acp %s: subprocess exited during %s", c.runtimeID, method)
 		}
 		if resp.Error != nil {
+			if detail := compactErrorData(resp.Error.Data, 400); detail != "" {
+				return fmt.Errorf("acp %s: %s rpc error (%d): %s [%s]", c.runtimeID, method, resp.Error.Code, resp.Error.Message, detail)
+			}
 			return fmt.Errorf("acp %s: %s rpc error (%d): %s", c.runtimeID, method, resp.Error.Code, resp.Error.Message)
 		}
 		if out != nil && len(resp.Result) > 0 {
@@ -391,6 +394,11 @@ func (c *StdioClient) Call(ctx context.Context, method string, params any, out a
 		c.pendMu.Lock()
 		delete(c.pending, idKey)
 		c.pendMu.Unlock()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if stderr := c.RecentStderr(); stderr != "" {
+				return fmt.Errorf("%w (stderr: %s)", ctx.Err(), stderr)
+			}
+		}
 		return ctx.Err()
 	case <-c.done:
 		if stderr := c.RecentStderr(); stderr != "" {

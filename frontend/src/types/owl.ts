@@ -1358,6 +1358,12 @@ export interface ChannelBindingView {
 
 // ---- Phase 5A: Pluggable Agent Runtimes (Native + Pure ACP) ----
 
+export interface RuntimeCommand {
+  name: string;
+  description?: string;
+  input_hint?: string;
+}
+
 export interface RuntimeCapabilities {
   supports_multi_root: boolean;
   supports_load_session: boolean;
@@ -1366,6 +1372,7 @@ export interface RuntimeCapabilities {
   supports_image?: boolean;
   current_model?: string;
   available_models?: string[];
+  available_commands?: RuntimeCommand[];
   agent_name?: string;
   agent_version?: string;
   protocol_version?: number;

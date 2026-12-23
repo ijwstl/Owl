@@ -571,6 +571,14 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 				Logger:         logMgr.ForContext(kernelCtx, "acp"),
 				ApprovalBridge: &kernelACPApprovalBridge{k: k},
 				AuditSink:      auditSink,
+				OnCapabilitiesUpdated: func(id string, _ sdk.RuntimeCapabilities) {
+					if k.Bus != nil {
+						k.Bus.Publish(session.BusEvent{
+							Type:    session.BusEventRuntimeUpdated,
+							Payload: map[string]any{"id": id},
+						})
+					}
+				},
 			}), nil
 		}
 		return nil, fmt.Errorf("unsupported runtime kind %q", cfg.Kind)

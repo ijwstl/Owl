@@ -41,6 +41,11 @@ func ensureDarwinAppPATH() {
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		candidates = append(candidates,
+			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".nvm", "current", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
 			filepath.Join(home, ".local", "bin"),
 			filepath.Join(home, "go", "bin"),
 			filepath.Join(home, ".cargo", "bin"),

@@ -1,7 +1,12 @@
 package acp
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/owl-agent/owl/pkg/sdk"
@@ -16,6 +21,7 @@ const (
 	MethodSessionLoad              = "session/load"
 	MethodSessionResume            = "session/resume"
 	MethodSessionSetModel          = "session/set_model"
+	MethodSessionSetConfigOption   = "session/set_config_option"
 	MethodSessionPrompt            = "session/prompt"
 	MethodSessionCancel            = "session/cancel"
 	MethodSessionUpdate            = "session/update"
@@ -32,7 +38,26 @@ func (e *rpcError) Error() string {
 	if e == nil {
 		return ""
 	}
+	if detail := compactErrorData(e.Data, 400); detail != "" {
+		return fmt.Sprintf("%s (%s)", e.Message, detail)
+	}
 	return e.Message
+}
+
+func compactErrorData(raw json.RawMessage, maxLen int) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err == nil {
+		trimmed = buf.Bytes()
+	}
+	s := string(trimmed)
+	if maxLen > 0 && len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
 }
 
 type rpcEnvelope struct {
@@ -72,14 +97,20 @@ type initializeResult struct {
 	AgentCapabilities json.RawMessage    `json:"agentCapabilities,omitempty"`
 }
 
-type acpMCPServer struct {
-	Name    string         `json:"name"`
-	Type    string         `json:"type,omitempty"`
-	Command string         `json:"command,omitempty"`
-	Args    []string       `json:"args,omitempty"`
-	Env     []acpEnvVar    `json:"env,omitempty"`
-	URL     string         `json:"url,omitempty"`
-	Headers []acpHTTPHeader `json:"headers,omitempty"`
+// acpMCPServerStdio matches the strict ACP McpServerStdio variant (untagged, required args/env arrays).
+type acpMCPServerStdio struct {
+	Name    string      `json:"name"`
+	Command string      `json:"command"`
+	Args    []string    `json:"args"`
+	Env     []acpEnvVar `json:"env"`
+}
+
+// acpMCPServerRemote matches the strict ACP McpServerHttp / McpServerSse variants (tagged, required headers array).
+type acpMCPServerRemote struct {
+	Type    string          `json:"type"`
+	Name    string          `json:"name"`
+	URL     string          `json:"url"`
+	Headers []acpHTTPHeader `json:"headers"`
 }
 
 type acpEnvVar struct {
@@ -92,17 +123,23 @@ type acpHTTPHeader struct {
 	Value string `json:"value"`
 }
 
+type mcpTransportCaps struct {
+	HTTP  bool
+	SSE   bool
+	Stdio bool
+}
+
 type sessionNewParams struct {
-	CWD                   string         `json:"cwd"`
-	AdditionalDirectories []string       `json:"additionalDirectories,omitempty"`
-	MCPServers            []acpMCPServer `json:"mcpServers"`
+	CWD                   string   `json:"cwd"`
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	MCPServers            []any    `json:"mcpServers"`
 }
 
 type sessionLoadParams struct {
-	SessionID             string         `json:"sessionId"`
-	CWD                   string         `json:"cwd"`
-	AdditionalDirectories []string       `json:"additionalDirectories,omitempty"`
-	MCPServers            []acpMCPServer `json:"mcpServers"`
+	SessionID             string   `json:"sessionId"`
+	CWD                   string   `json:"cwd"`
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	MCPServers            []any    `json:"mcpServers"`
 }
 
 type sessionModelInfo struct {
@@ -116,9 +153,26 @@ type sessionModelsState struct {
 	AvailableModels []sessionModelInfo `json:"availableModels,omitempty"`
 }
 
+type sessionConfigSelectOption struct {
+	Value       string `json:"value"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type sessionConfigOption struct {
+	ID           string                      `json:"id"`
+	Name         string                      `json:"name,omitempty"`
+	Description  string                      `json:"description,omitempty"`
+	Category     string                      `json:"category,omitempty"`
+	Type         string                      `json:"type,omitempty"`
+	CurrentValue string                      `json:"currentValue,omitempty"`
+	Options      []sessionConfigSelectOption `json:"options,omitempty"`
+}
+
 type sessionNewResult struct {
-	SessionID string              `json:"sessionId"`
-	Models    *sessionModelsState `json:"models,omitempty"`
+	SessionID     string                `json:"sessionId"`
+	Models        *sessionModelsState   `json:"models,omitempty"`
+	ConfigOptions []sessionConfigOption `json:"configOptions,omitempty"`
 }
 
 type contentBlock struct {
@@ -131,6 +185,16 @@ type contentBlock struct {
 type sessionSetModelParams struct {
 	SessionID string `json:"sessionId"`
 	ModelID   string `json:"modelId"`
+}
+
+type sessionSetConfigOptionParams struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     string `json:"value"`
+}
+
+type sessionSetConfigOptionResult struct {
+	ConfigOptions []sessionConfigOption `json:"configOptions,omitempty"`
 }
 
 type sessionPromptParams struct {
@@ -175,20 +239,37 @@ type toolCallContent struct {
 	NewText string          `json:"newText,omitempty"`
 }
 
+type acpCommandInput struct {
+	Hint string `json:"hint,omitempty"`
+}
+
+type acpAvailableCommand struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Input       *acpCommandInput `json:"input,omitempty"`
+}
+
 type sessionUpdateEnvelope struct {
-	SessionUpdate string                 `json:"sessionUpdate"`
-	Content       json.RawMessage        `json:"content,omitempty"`
-	ToolCallID    string                 `json:"toolCallId,omitempty"`
-	Title         string                 `json:"title,omitempty"`
-	Kind          string                 `json:"kind,omitempty"`
-	Status        string                 `json:"status,omitempty"`
-	RawInput      json.RawMessage        `json:"rawInput,omitempty"`
-	RawOutput     json.RawMessage        `json:"rawOutput,omitempty"`
-	Locations     []toolLocation         `json:"locations,omitempty"`
-	Entries       []sdk.RuntimePlanEntry `json:"entries,omitempty"`
-	Usage         *usageStats            `json:"usage,omitempty"`
-	InputTokens   int                    `json:"inputTokens,omitempty"`
-	OutputTokens  int                    `json:"outputTokens,omitempty"`
+	SessionUpdate     string                 `json:"sessionUpdate"`
+	Content           json.RawMessage        `json:"content,omitempty"`
+	ToolCallID        string                 `json:"toolCallId,omitempty"`
+	Title             string                 `json:"title,omitempty"`
+	Name              string                 `json:"name,omitempty"`
+	Kind              string                 `json:"kind,omitempty"`
+	Status            string                 `json:"status,omitempty"`
+	RawInput          json.RawMessage        `json:"rawInput,omitempty"`
+	RawOutput         json.RawMessage        `json:"rawOutput,omitempty"`
+	Locations         []toolLocation         `json:"locations,omitempty"`
+	Entries           []sdk.RuntimePlanEntry `json:"entries,omitempty"`
+	Usage             *usageStats            `json:"usage,omitempty"`
+	InputTokens       int                    `json:"inputTokens,omitempty"`
+	OutputTokens      int                    `json:"outputTokens,omitempty"`
+	CachedReadTokens  int                    `json:"cachedReadTokens,omitempty"`
+	CachedTokens      int                    `json:"cachedTokens,omitempty"`
+	Used              int                    `json:"used,omitempty"`
+	Size              int                    `json:"size,omitempty"`
+	AvailableCommands []acpAvailableCommand  `json:"availableCommands,omitempty"`
+	ConfigOptions     []sessionConfigOption  `json:"configOptions,omitempty"`
 }
 
 type permissionOption struct {
@@ -223,22 +304,28 @@ type requestPermissionResult struct {
 
 // parseAgentCapabilities decodes both ACP v1 and RFD capability layouts into sdk.RuntimeCapabilities.
 func parseAgentCapabilities(res initializeResult) sdk.RuntimeCapabilities {
+	caps, _ := parseAgentCapabilitiesDetailed(res)
+	return caps
+}
+
+func parseAgentCapabilitiesDetailed(res initializeResult) (sdk.RuntimeCapabilities, mcpTransportCaps) {
 	caps := sdk.RuntimeCapabilities{
 		SupportsApprovalBridge: true,
 		AgentName:              strings.TrimSpace(res.AgentInfo.Name),
 		AgentVersion:           strings.TrimSpace(res.AgentInfo.Version),
 		ProtocolVersion:        res.ProtocolVersion,
 	}
+	mcpCaps := mcpTransportCaps{Stdio: true}
 	if caps.AgentName == "" {
 		caps.AgentName = strings.TrimSpace(res.AgentInfo.Title)
 	}
 	if len(res.AgentCapabilities) == 0 {
-		return caps
+		return caps, mcpCaps
 	}
 
 	var raw map[string]any
 	if err := json.Unmarshal(res.AgentCapabilities, &raw); err != nil {
-		return caps
+		return caps, mcpCaps
 	}
 
 	if truthyField(raw["loadSession"]) {
@@ -249,9 +336,17 @@ func parseAgentCapabilities(res initializeResult) sdk.RuntimeCapabilities {
 	}
 	if truthyField(raw["mcpServers"]) {
 		caps.SupportsMCPServers = true
+		mcpCaps.HTTP = true
+		mcpCaps.SSE = true
+		mcpCaps.Stdio = true
 	}
-	if mcpCaps, ok := raw["mcpCapabilities"].(map[string]any); ok {
-		if truthyField(mcpCaps["http"]) || truthyField(mcpCaps["sse"]) || truthyField(mcpCaps["stdio"]) {
+	if rawMCP, ok := raw["mcpCapabilities"].(map[string]any); ok {
+		mcpCaps.HTTP = truthyField(rawMCP["http"])
+		mcpCaps.SSE = truthyField(rawMCP["sse"])
+		if _, hasStdio := rawMCP["stdio"]; hasStdio {
+			mcpCaps.Stdio = !isExplicitFalse(rawMCP["stdio"])
+		}
+		if mcpCaps.HTTP || mcpCaps.SSE || truthyField(rawMCP["stdio"]) {
 			caps.SupportsMCPServers = true
 		}
 	}
@@ -274,7 +369,7 @@ func parseAgentCapabilities(res initializeResult) sdk.RuntimeCapabilities {
 		}
 	}
 
-	return caps
+	return caps, mcpCaps
 }
 
 func truthyField(v any) bool {
@@ -293,25 +388,107 @@ func isExplicitFalse(v any) bool {
 	return ok && !b
 }
 
-func convertMCPServers(in []sdk.MCPServerSpec) []acpMCPServer {
-	out := make([]acpMCPServer, 0, len(in))
+func convertMCPServers(in []sdk.MCPServerSpec, caps mcpTransportCaps) []any {
+	out := make([]any, 0, len(in))
 	for _, s := range in {
-		srv := acpMCPServer{
-			Name:    s.Name,
-			Type:    s.Type,
-			Command: s.Command,
-			Args:    append([]string(nil), s.Args...),
-			URL:     s.URL,
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			continue
 		}
-		for k, v := range s.Env {
-			srv.Env = append(srv.Env, acpEnvVar{Name: k, Value: v})
+		transport := strings.ToLower(strings.TrimSpace(s.Type))
+		switch transport {
+		case "":
+			if strings.TrimSpace(s.Command) != "" {
+				transport = "stdio"
+			} else if strings.TrimSpace(s.URL) != "" {
+				transport = "http"
+			}
+		case "streamable_http", "streamable-http", "streamablehttp":
+			transport = "http"
 		}
-		for k, v := range s.Headers {
-			srv.Headers = append(srv.Headers, acpHTTPHeader{Name: k, Value: v})
+
+		switch transport {
+		case "stdio":
+			if !caps.Stdio {
+				continue
+			}
+			cmd := strings.TrimSpace(s.Command)
+			if cmd == "" {
+				continue
+			}
+			if !filepath.IsAbs(cmd) {
+				if resolved, err := exec.LookPath(cmd); err == nil && filepath.IsAbs(resolved) {
+					cmd = resolved
+				}
+			}
+			args := make([]string, len(s.Args))
+			copy(args, s.Args)
+			env := make([]acpEnvVar, 0, len(s.Env))
+			if len(s.Env) > 0 {
+				keys := make([]string, 0, len(s.Env))
+				for k := range s.Env {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					env = append(env, acpEnvVar{Name: k, Value: s.Env[k]})
+				}
+			}
+			out = append(out, acpMCPServerStdio{
+				Name:    name,
+				Command: cmd,
+				Args:    args,
+				Env:     env,
+			})
+
+		case "http":
+			if !caps.HTTP {
+				continue
+			}
+			rawURL := strings.TrimSpace(s.URL)
+			if rawURL == "" {
+				continue
+			}
+			out = append(out, acpMCPServerRemote{
+				Type:    "http",
+				Name:    name,
+				URL:     rawURL,
+				Headers: convertMCPHeaders(s.Headers),
+			})
+
+		case "sse":
+			if !caps.SSE {
+				continue
+			}
+			rawURL := strings.TrimSpace(s.URL)
+			if rawURL == "" {
+				continue
+			}
+			out = append(out, acpMCPServerRemote{
+				Type:    "sse",
+				Name:    name,
+				URL:     rawURL,
+				Headers: convertMCPHeaders(s.Headers),
+			})
 		}
-		out = append(out, srv)
 	}
 	return out
+}
+
+func convertMCPHeaders(in map[string]string) []acpHTTPHeader {
+	headers := make([]acpHTTPHeader, 0, len(in))
+	if len(in) == 0 {
+		return headers
+	}
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		headers = append(headers, acpHTTPHeader{Name: k, Value: in[k]})
+	}
+	return headers
 }
 
 func extractTextFromContent(raw json.RawMessage) string {
@@ -347,4 +524,85 @@ func extractTextFromContent(raw json.RawMessage) string {
 		return plain
 	}
 	return ""
+}
+
+func isNonEmptyJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return false
+	}
+	switch string(trimmed) {
+	case "null", "{}", "[]", `""`:
+		return false
+	default:
+		return true
+	}
+}
+
+func extractRawOutputText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var plain string
+	if err := json.Unmarshal(trimmed, &plain); err == nil {
+		return plain
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err == nil && len(obj) > 0 {
+		// Unwrap common ACP / Codex / Claude tool rawOutput envelopes cleanly.
+		for _, key := range []string{"formatted_output", "aggregated_output", "output", "text", "content"} {
+			if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		stdout, _ := obj["stdout"].(string)
+		stderr, _ := obj["stderr"].(string)
+		if strings.TrimSpace(stdout) != "" || strings.TrimSpace(stderr) != "" {
+			if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
+				return strings.TrimRight(stdout, "\n") + "\n" + stderr
+			}
+			if strings.TrimSpace(stdout) != "" {
+				return stdout
+			}
+			return stderr
+		}
+	}
+	if s := extractTextFromContent(trimmed); s != "" {
+		return s
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, trimmed, "", "  "); err == nil {
+		return pretty.String()
+	}
+	return string(trimmed)
+}
+
+func convertAvailableCommands(in []acpAvailableCommand) []sdk.RuntimeCommand {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]sdk.RuntimeCommand, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, c := range in {
+		name := strings.TrimPrefix(strings.TrimSpace(c.Name), "/")
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		hint := ""
+		if c.Input != nil {
+			hint = strings.TrimSpace(c.Input.Hint)
+		}
+		out = append(out, sdk.RuntimeCommand{
+			Name:        name,
+			Description: strings.TrimSpace(c.Description),
+			InputHint:   hint,
+		})
+	}
+	return out
 }

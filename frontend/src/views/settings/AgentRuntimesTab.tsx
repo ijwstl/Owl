@@ -289,7 +289,7 @@ export const AgentRuntimesTab: React.FC = () => {
               <Input
                 value={form.command}
                 onChange={(e) => setForm({ ...form, command: e.target.value })}
-                placeholder="e.g. dsh / claude-code-acp / gemini"
+                placeholder="e.g. claude-agent-acp / codex-acp / gemini"
                 className="font-mono"
               />
             </div>

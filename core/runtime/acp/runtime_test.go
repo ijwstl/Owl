@@ -27,7 +27,7 @@ func TestHelperProcess(t *testing.T) {
 
 func runMockACPServer() {
 	supportsMultiRoot := os.Getenv("MOCK_ACP_MULTI_ROOT") != "0"
-	mode := os.Getenv("MOCK_ACP_MODE") // "normal" | "permission_write" | "permission_read" | "permission_readonly" | "slow_cancel"
+	mode := os.Getenv("MOCK_ACP_MODE") // "normal" | "permission_write" | "permission_read" | "permission_readonly" | "slow_cancel" | "inspect_prompt" | "config_options_only" | "strict_mcp"
 	targetFile := os.Getenv("MOCK_ACP_TARGET_FILE")
 
 	var writeMu sync.Mutex
@@ -79,7 +79,7 @@ func runMockACPServer() {
 				"loadSession": true,
 				"mcpCapabilities": map[string]any{
 					"http": true,
-					"sse":  true,
+					"sse":  mode != "strict_mcp",
 				},
 				"promptCapabilities": map[string]any{
 					"image": true,
@@ -104,6 +104,53 @@ func runMockACPServer() {
 			})
 
 		case MethodSessionNew, MethodSessionLoad, MethodSessionResume:
+			if mode == "strict_mcp" {
+				var raw struct {
+					MCPServers []map[string]any `json:"mcpServers"`
+				}
+				_ = json.Unmarshal(env.Params, &raw)
+				for i, srv := range raw.MCPServers {
+					typ, hasType := srv["type"].(string)
+					if hasType {
+						if typ == "sse" {
+							writeJSON(rpcEnvelope{
+								JSONRPC: "2.0",
+								ID:      env.ID,
+								Error:   &rpcError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(`{"mcpServers":"sse unsupported"}`)},
+							})
+							continue
+						}
+						if typ == "http" {
+							if _, ok := srv["headers"].([]any); !ok {
+								writeJSON(rpcEnvelope{
+									JSONRPC: "2.0",
+									ID:      env.ID,
+									Error:   &rpcError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(fmt.Sprintf(`{"mcpServers":{"%d":{"headers":"expected array"}}}`, i))},
+								})
+								continue
+							}
+						}
+					} else {
+						if _, ok := srv["args"].([]any); !ok {
+							writeJSON(rpcEnvelope{
+								JSONRPC: "2.0",
+								ID:      env.ID,
+								Error:   &rpcError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(`{"args":"expected array"}`)},
+							})
+							continue
+						}
+						if _, ok := srv["env"].([]any); !ok {
+							writeJSON(rpcEnvelope{
+								JSONRPC: "2.0",
+								ID:      env.ID,
+								Error:   &rpcError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(`{"env":"expected array"}`)},
+							})
+							continue
+						}
+					}
+				}
+			}
+
 			var p sessionLoadParams
 			_ = json.Unmarshal(env.Params, &p)
 			stateMu.Lock()
@@ -113,14 +160,72 @@ func runMockACPServer() {
 			if sid == "" {
 				sid = "ext-sess-001"
 			}
-			resRaw, _ := json.Marshal(sessionNewResult{
-				SessionID: sid,
-				Models: &sessionModelsState{
-					CurrentModelID: "mock-model-v1",
-					AvailableModels: []sessionModelInfo{
-						{ModelID: "mock-model-v1"},
-						{ModelID: "mock-model-v2"},
+			var res sessionNewResult
+			if mode == "config_options_only" {
+				stateMu.Lock()
+				currentModel = "opus"
+				stateMu.Unlock()
+				res = sessionNewResult{
+					SessionID: sid,
+					ConfigOptions: []sessionConfigOption{
+						{
+							ID:           "model",
+							Name:         "Model",
+							Category:     "model",
+							Type:         "select",
+							CurrentValue: "opus",
+							Options: []sessionConfigSelectOption{
+								{Value: "default", Name: "Default"},
+								{Value: "opus", Name: "Opus"},
+								{Value: "sonnet", Name: "Sonnet"},
+								{Value: "haiku", Name: "Haiku"},
+							},
+						},
 					},
+				}
+			} else {
+				res = sessionNewResult{
+					SessionID: sid,
+					Models: &sessionModelsState{
+						CurrentModelID: "mock-model-v1",
+						AvailableModels: []sessionModelInfo{
+							{ModelID: "mock-model-v1"},
+							{ModelID: "mock-model-v2"},
+						},
+					},
+				}
+			}
+			resRaw, _ := json.Marshal(res)
+			writeJSON(rpcEnvelope{
+				JSONRPC: "2.0",
+				ID:      env.ID,
+				Result:  resRaw,
+			})
+			if mode == "streaming_tools_and_cmds" {
+				updRaw, _ := json.Marshal(map[string]any{
+					"sessionUpdate": "available_commands_update",
+					"availableCommands": []map[string]any{
+						{"name": "compact", "description": "Compact agent context", "input": map[string]any{"hint": "[focus]"}},
+						{"name": "code-review", "description": "Review current git diff"},
+						{"name": "usage", "description": "Show token usage"},
+					},
+				})
+				paramsRaw, _ := json.Marshal(sessionUpdateParams{SessionID: sid, Update: updRaw})
+				writeJSON(rpcEnvelope{JSONRPC: "2.0", Method: MethodSessionUpdate, Params: paramsRaw})
+			}
+
+		case MethodSessionSetConfigOption:
+			var p sessionSetConfigOptionParams
+			_ = json.Unmarshal(env.Params, &p)
+			stateMu.Lock()
+			if p.ConfigID == "model" && strings.TrimSpace(p.Value) != "" {
+				currentModel = strings.TrimSpace(p.Value)
+			}
+			m := currentModel
+			stateMu.Unlock()
+			resRaw, _ := json.Marshal(sessionSetConfigOptionResult{
+				ConfigOptions: []sessionConfigOption{
+					{ID: "model", Category: "model", Type: "select", CurrentValue: m},
 				},
 			})
 			writeJSON(rpcEnvelope{
@@ -130,6 +235,14 @@ func runMockACPServer() {
 			})
 
 		case MethodSessionSetModel:
+			if mode == "config_options_only" {
+				writeJSON(rpcEnvelope{
+					JSONRPC: "2.0",
+					ID:      env.ID,
+					Error:   &rpcError{Code: -32601, Message: "Method not found: session/set_model"},
+				})
+				continue
+			}
 			var p sessionSetModelParams
 			_ = json.Unmarshal(env.Params, &p)
 			stateMu.Lock()
@@ -168,7 +281,51 @@ func runMockACPServer() {
 					})
 				}
 
-				if mode == "inspect_prompt" {
+				if mode == "streaming_tools_and_cmds" {
+					// 1. Initial placeholder tool_call (like Claude Code streaming Bash before args finish)
+					sendUpdate(map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    "tc-stream-1",
+						"title":         "Terminal",
+						"kind":          "execute",
+						"status":        "pending",
+						"rawInput":      map[string]any{},
+					})
+					// 2. Intermediate in_progress update fills in real command input and streaming stdout (like Claude + Codex)
+					sendUpdate(map[string]any{
+						"sessionUpdate": "tool_call_update",
+						"toolCallId":    "tc-stream-1",
+						"title":         "Bash",
+						"kind":          "execute",
+						"status":        "in_progress",
+						"rawInput":      map[string]any{"command": "date '+%Y-%m-%d'"},
+						"content":       []map[string]any{{"type": "text", "text": "2026-12-23 CST"}},
+					})
+					// 3. Terminal completed update with empty content (must preserve accumulated stdout, not fallback to "completed")
+					sendUpdate(map[string]any{
+						"sessionUpdate": "tool_call_update",
+						"toolCallId":    "tc-stream-1",
+						"status":        "completed",
+					})
+					// 4. Usage update carrying ACP context window size/used + prompt cache metrics
+					sendUpdate(map[string]any{
+						"sessionUpdate":    "usage_update",
+						"used":             15000,
+						"size":             1000000,
+						"inputTokens":      13800,
+						"cachedReadTokens": 13500,
+						"outputTokens":     93,
+					})
+					sendUpdate(map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "Done"},
+					})
+					resRaw, _ := json.Marshal(sessionPromptResult{StopReason: "end_turn"})
+					writeJSON(rpcEnvelope{JSONRPC: "2.0", ID: promptID, Result: resRaw})
+					return
+				}
+
+				if mode == "inspect_prompt" || mode == "config_options_only" {
 					stateMu.Lock()
 					m := currentModel
 					stateMu.Unlock()
@@ -864,5 +1021,178 @@ func TestACPModelSwitchingAndImageContentBlocks(t *testing.T) {
 	cached, ok := rt.CachedCapabilities()
 	if !ok || !cached.SupportsImage || len(cached.AvailableModels) != 2 {
 		t.Fatalf("unexpected CachedCapabilities: ok=%v caps=%+v", ok, cached)
+	}
+}
+
+func TestACPMCPServerSchemaAndTransportFiltering(t *testing.T) {
+	// Unit test strict ACP McpServer JSON serialization (headers/args/env MUST be JSON arrays, never omitted/null).
+	converted := convertMCPServers([]sdk.MCPServerSpec{
+		{Name: "local-stdio", Type: "stdio", Command: "/bin/echo"},
+		{Name: "remote-http", Type: "http", URL: "https://mcp.example.com"},
+		{Name: "remote-sse", Type: "sse", URL: "https://sse.example.com"},
+	}, mcpTransportCaps{HTTP: true, SSE: false, Stdio: true})
+
+	if len(converted) != 2 {
+		t.Fatalf("expected SSE server filtered out when sse=false, got %d items: %+v", len(converted), converted)
+	}
+	raw, err := json.Marshal(converted)
+	if err != nil {
+		t.Fatalf("marshal converted MCP servers: %v", err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"args":[]`) || !strings.Contains(s, `"env":[]`) {
+		t.Fatalf("stdio MCP server must serialize empty args/env arrays, got: %s", s)
+	}
+	if strings.Contains(s, `"type":"stdio"`) {
+		t.Fatalf("stdio MCP server must omit type field for strict ACP untagged union, got: %s", s)
+	}
+	if !strings.Contains(s, `"type":"http"`) || !strings.Contains(s, `"headers":[]`) {
+		t.Fatalf("http MCP server must serialize type=http and headers:[], got: %s", s)
+	}
+	if strings.Contains(s, "remote-sse") {
+		t.Fatalf("sse MCP server must be omitted when sse=false, got: %s", s)
+	}
+
+	// End-to-end strict_mcp session/new verification against Mock ACP server.
+	ctx := context.Background()
+	primary := t.TempDir()
+	cfg := mockACPConfig("acp-strict-mcp", map[string]string{
+		"MOCK_ACP_MODE": "strict_mcp",
+	}, "")
+	rt := New(Options{Config: cfg})
+	defer rt.Shutdown(ctx)
+
+	extID, err := rt.EnsureSession(ctx, sdk.RuntimeSessionSpec{
+		OwlSessionID: "s-strict-mcp",
+		PrimaryCWD:   primary,
+		MCPServers: []sdk.MCPServerSpec{
+			{Name: "local-stdio", Type: "stdio", Command: "/bin/echo"},
+			{Name: "remote-http", Type: "http", URL: "https://mcp.example.com"},
+			{Name: "remote-sse", Type: "sse", URL: "https://sse.example.com"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnsureSession with strict_mcp failed: %v", err)
+	}
+	if extID == "" {
+		t.Fatal("expected non-empty external session id")
+	}
+}
+
+func TestACPConfigOptionsModelSwitching(t *testing.T) {
+	ctx := context.Background()
+	primary := t.TempDir()
+
+	// Simulates @agentclientprotocol/claude-agent-acp: returns configOptions only and rejects legacy session/set_model.
+	cfg := mockACPConfig("acp-config-opts", map[string]string{
+		"MOCK_ACP_MODE": "config_options_only",
+	}, "")
+
+	probe := Probe(ctx, cfg, "0.5.0-test", nil)
+	if !probe.Available {
+		t.Fatalf("expected probe available, got error: %s", probe.Error)
+	}
+	if probe.Capabilities.CurrentModel != "opus" {
+		t.Fatalf("expected CurrentModel=opus from configOptions, got %q", probe.Capabilities.CurrentModel)
+	}
+	if len(probe.Capabilities.AvailableModels) != 4 || probe.Capabilities.AvailableModels[2] != "sonnet" {
+		t.Fatalf("expected 4 models from configOptions, got %+v", probe.Capabilities.AvailableModels)
+	}
+
+	rt := New(Options{Config: cfg})
+	defer rt.Shutdown(ctx)
+
+	var out strings.Builder
+	_, err := rt.RunTurn(ctx, sdk.RuntimeTurnRequest{
+		SessionID:     "s-config-opts",
+		RunID:         "r-co-1",
+		Prompt:        "hello",
+		ModelOverride: "sonnet",
+		SessionSpec: sdk.RuntimeSessionSpec{
+			OwlSessionID:  "s-config-opts",
+			PrimaryCWD:    primary,
+			ModelOverride: "sonnet",
+		},
+	}, sdk.RuntimeEventSinkFunc(func(_ context.Context, ev sdk.RuntimeEvent) error {
+		if ev.Kind == sdk.RuntimeEventContentDelta {
+			out.WriteString(ev.Delta)
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatalf("RunTurn with configOptions model switch failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "model=sonnet") {
+		t.Fatalf("expected session/set_config_option to switch model to sonnet, got %q", out.String())
+	}
+}
+
+func TestACPStreamingToolUpdatesUsageAndAvailableCommands(t *testing.T) {
+	ctx := context.Background()
+	primary := t.TempDir()
+
+	cfg := mockACPConfig("acp-stream-tools", map[string]string{
+		"MOCK_ACP_MODE": "streaming_tools_and_cmds",
+	}, "")
+
+	// 1. Probe should capture available_commands_update emitted right after session/new.
+	probe := Probe(ctx, cfg, "0.5.0-test", nil)
+	if !probe.Available {
+		t.Fatalf("expected probe available, got error: %s", probe.Error)
+	}
+	if len(probe.Capabilities.AvailableCommands) != 3 {
+		t.Fatalf("expected 3 available commands from probe, got %+v", probe.Capabilities.AvailableCommands)
+	}
+	if probe.Capabilities.AvailableCommands[0].Name != "compact" || probe.Capabilities.AvailableCommands[0].InputHint != "[focus]" {
+		t.Fatalf("unexpected first command: %+v", probe.Capabilities.AvailableCommands[0])
+	}
+
+	// 2. RunTurn should emit updated tool_call args, preserve in_progress stdout on completed, and report context window size/used.
+	rt := New(Options{Config: cfg})
+	defer rt.Shutdown(ctx)
+
+	var (
+		mu          sync.Mutex
+		toolCalls   []sdk.RuntimeEvent
+		toolResults []sdk.RuntimeEvent
+		usageEvts   []sdk.RuntimeEvent
+	)
+	_, err := rt.RunTurn(ctx, sdk.RuntimeTurnRequest{
+		SessionID: "s-stream-tools",
+		RunID:     "r-st-1",
+		Prompt:    "check date",
+		SessionSpec: sdk.RuntimeSessionSpec{
+			OwlSessionID: "s-stream-tools",
+			PrimaryCWD:   primary,
+		},
+	}, sdk.RuntimeEventSinkFunc(func(_ context.Context, ev sdk.RuntimeEvent) error {
+		mu.Lock()
+		defer mu.Unlock()
+		switch ev.Kind {
+		case sdk.RuntimeEventObservedToolCall:
+			toolCalls = append(toolCalls, ev)
+		case sdk.RuntimeEventObservedToolResult:
+			toolResults = append(toolResults, ev)
+		case sdk.RuntimeEventUsage:
+			usageEvts = append(usageEvts, ev)
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+
+	if len(toolCalls) < 2 {
+		t.Fatalf("expected initial placeholder + enriched tool_call update, got %d calls: %+v", len(toolCalls), toolCalls)
+	}
+	lastCall := toolCalls[len(toolCalls)-1]
+	if lastCall.ToolName != "Bash" || !strings.Contains(string(lastCall.Arguments), `"command":"date '+%Y-%m-%d'"`) {
+		t.Fatalf("expected enriched tool_call with real command arguments, got name=%q args=%s", lastCall.ToolName, string(lastCall.Arguments))
+	}
+	if len(toolResults) != 1 || toolResults[0].Content != "2026-12-23 CST" {
+		t.Fatalf("expected accumulated stdout preserved on completed tool_result, got %+v", toolResults)
+	}
+	if len(usageEvts) != 1 || usageEvts[0].ContextMaxTokens != 1000000 || usageEvts[0].ContextUsedTokens != 15000 || usageEvts[0].CachedPromptTokens != 13500 {
+		t.Fatalf("expected full ACP context window & cache metrics, got %+v", usageEvts)
 	}
 }

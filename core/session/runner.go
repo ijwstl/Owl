@@ -481,6 +481,9 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	promptText := strings.TrimSpace(policyOverride.promptOverride)
 	if promptText == "" {
 		promptText = rawLatestPrompt
+		if skillBlock := s.buildExplicitSkillsBlockFromPrompt(runCtx, sess, ws, rawLatestPrompt); skillBlock != "" {
+			promptText = skillBlock + "\n\n" + promptText
+		}
 		if extraSys := strings.TrimSpace(policyOverride.extraSystemPrompt); extraSys != "" {
 			promptText = extraSys + "\n\n" + promptText
 		} else if sessCtx := s.sessionPromptContext(runCtx, sess); sessCtx != "" {
@@ -490,18 +493,21 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	r.markLLMSeenSeq(maxSeenSeq)
 
 	var (
-		mu                 sync.Mutex
-		contentBuf         strings.Builder
-		reasoningBuf       strings.Builder
-		pendingContent     strings.Builder
-		pendingReasoning   strings.Builder
-		streamStart        = time.Now()
-		firstTokenAt       time.Time
-		lastPublishAt      time.Time
-		promptTokens       int
-		cachedPromptTokens int
-		outputTokens       int
-		estOutTokens       int
+		mu                    sync.Mutex
+		contentBuf            strings.Builder
+		reasoningBuf          strings.Builder
+		pendingContent        strings.Builder
+		pendingReasoning      strings.Builder
+		streamStart           = time.Now()
+		firstTokenAt          time.Time
+		lastPublishAt         time.Time
+		promptTokens          int
+		cachedPromptTokens    int
+		outputTokens          int
+		contextUsedTokens     int
+		contextMaxTokens      int
+		estOutTokens          int
+		toolCallEventByCallID = make(map[string]string)
 	)
 
 	flushDeltaLocked := func(force bool) {
@@ -580,36 +586,62 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		case sdk.RuntimeEventObservedToolCall:
 			mu.Lock()
 			flushDeltaLocked(true)
-			mu.Unlock()
 			toolCallID := strings.TrimSpace(ev.ToolCallID)
 			if toolCallID == "" {
 				toolCallID = storage.NewID()
 			}
+			existingEvtID := toolCallEventByCallID[toolCallID]
+			mu.Unlock()
 			toolName := strings.TrimSpace(ev.ToolName)
 			if toolName == "" {
 				toolName = "acp_tool"
 			}
-			_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventToolCall, ToolCallPayload{
+			payload := ToolCallPayload{
 				ToolCallID: toolCallID,
 				ToolName:   toolName,
 				Arguments:  normalizeRawJSON(ev.Arguments),
 				Observed:   true,
 				RuntimeID:  rtID,
 				ToolKind:   ev.ToolKind,
-			})
-			return err
+			}
+			if existingEvtID != "" {
+				_, err := s.store.UpdateEventPayload(emitCtx, r.sessionID, existingEvtID, payload)
+				return err
+			}
+			evt, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventToolCall, payload)
+			if err != nil {
+				return err
+			}
+			if evt != nil {
+				mu.Lock()
+				toolCallEventByCallID[toolCallID] = evt.ID
+				mu.Unlock()
+			}
+			return nil
 
 		case sdk.RuntimeEventObservedToolResult:
 			mu.Lock()
 			flushDeltaLocked(true)
-			mu.Unlock()
 			toolCallID := strings.TrimSpace(ev.ToolCallID)
 			if toolCallID == "" {
 				toolCallID = storage.NewID()
 			}
+			existingEvtID := toolCallEventByCallID[toolCallID]
+			mu.Unlock()
 			toolName := strings.TrimSpace(ev.ToolName)
 			if toolName == "" {
 				toolName = "acp_tool"
+			}
+			// If final tool_call_update carried enriched title/arguments that weren't captured yet, update the tool_call event.
+			if existingEvtID != "" && len(ev.Arguments) > 0 && string(ev.Arguments) != "{}" {
+				_, _ = s.store.UpdateEventPayload(emitCtx, r.sessionID, existingEvtID, ToolCallPayload{
+					ToolCallID: toolCallID,
+					ToolName:   toolName,
+					Arguments:  normalizeRawJSON(ev.Arguments),
+					Observed:   true,
+					RuntimeID:  rtID,
+					ToolKind:   ev.ToolKind,
+				})
 			}
 			content := ev.Content
 			const maxPersistedToolResultBytes = 64 * 1024
@@ -665,6 +697,12 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 			if ev.OutputTokens > 0 {
 				outputTokens = ev.OutputTokens
 			}
+			if ev.ContextUsedTokens > 0 {
+				contextUsedTokens = ev.ContextUsedTokens
+			}
+			if ev.ContextMaxTokens > 0 {
+				contextMaxTokens = ev.ContextMaxTokens
+			}
 			mu.Unlock()
 		}
 		return nil
@@ -690,6 +728,8 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	finalPromptToks := promptTokens
 	finalCachedToks := cachedPromptTokens
 	finalOutputToks := outputTokens
+	finalCtxUsedToks := contextUsedTokens
+	finalCtxMaxToks := contextMaxTokens
 	firstTokAt := firstTokenAt
 	mu.Unlock()
 
@@ -716,6 +756,15 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		if turnRes.OutputTokens > 0 {
 			finalOutputToks = turnRes.OutputTokens
 		}
+		if turnRes.ContextUsedTokens > 0 {
+			finalCtxUsedToks = turnRes.ContextUsedTokens
+		}
+		if turnRes.ContextMaxTokens > 0 {
+			finalCtxMaxToks = turnRes.ContextMaxTokens
+		}
+	}
+	if finalPromptToks == 0 && finalCtxUsedToks > 0 {
+		finalPromptToks = finalCtxUsedToks
 	}
 
 	durationMs := time.Since(streamStart).Milliseconds()
@@ -755,6 +804,7 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 			PromptTokens:       finalPromptToks,
 			CachedPromptTokens: finalCachedToks,
 			OutputTokens:       finalOutputToks,
+			ContextMaxTokens:   finalCtxMaxToks,
 			DurationMs:         durationMs,
 			FirstTokenMs:       firstTokenMs,
 			TokensPerSec:       tokPerSec,
@@ -1102,10 +1152,14 @@ func (s *Scheduler) buildExplicitSkillsBlock(ctx context.Context, sess *sdk.Sess
 			break
 		}
 	}
-	if lastUser == "" {
+	return s.buildExplicitSkillsBlockFromPrompt(ctx, sess, ws, lastUser)
+}
+
+func (s *Scheduler) buildExplicitSkillsBlockFromPrompt(ctx context.Context, sess *sdk.Session, ws *sdk.Workspace, prompt string) string {
+	if s == nil || s.skillLoader == nil || sess == nil || prompt == "" {
 		return ""
 	}
-	_, _, skillKeys := extractUserPromptMeta(lastUser)
+	_, _, skillKeys := extractUserPromptMeta(prompt)
 	if len(skillKeys) == 0 {
 		return ""
 	}

@@ -87,6 +87,7 @@ import type {
   ContextCompactedPayload,
   JobCallbackPayload,
   ModeUpgradedPayload,
+  RuntimeCommand,
   SkillRecord,
   SystemNoticePayload,
   UserMessagePayload,
@@ -338,6 +339,8 @@ export const ChatWorkspace: React.FC = () => {
   const draftModelOverride = useOwlStore((s) => s.draftModelOverride);
   const draftApprovalPolicy = useOwlStore((s) => s.draftApprovalPolicy);
   const draftRuntimeId = useOwlStore((s) => s.draftRuntimeId);
+  const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
+  const refreshRuntimes = useOwlStore((s) => s.refreshRuntimes);
   const sessions = useOwlStore((s) => s.sessions);
   const workspaces = useOwlStore((s) => s.workspaces);
   const eventsBySession = useOwlStore((s) => s.eventsBySession);
@@ -452,6 +455,21 @@ export const ChatWorkspace: React.FC = () => {
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId]
   );
+
+  const effectiveRuntimeId =
+    (activeSession ? activeSession.runtime_id : draftRuntimeId) || 'owl-native';
+  const activeACPRuntime = useMemo(
+    () =>
+      effectiveRuntimeId !== 'owl-native'
+        ? agentRuntimes.find((r) => r.id === effectiveRuntimeId) ?? null
+        : null,
+    [agentRuntimes, effectiveRuntimeId]
+  );
+  const acpCommands = useMemo<RuntimeCommand[]>(
+    () => activeACPRuntime?.capabilities?.available_commands ?? [],
+    [activeACPRuntime]
+  );
+  const autoProbedRuntimeRef = useRef<Set<string>>(new Set());
 
   const effectiveWorkspaceId = activeSession?.workspace_id ?? draftWorkspaceId ?? undefined;
   const activeWorkspace = useMemo(
@@ -659,7 +677,28 @@ export const ChatWorkspace: React.FC = () => {
     };
   }, [activeTrigger?.kind, activeTrigger?.kind === 'at' ? activeTrigger.query : '', activeWorkspace]);
 
+  // Lazily probe an active ACP runtime once when the user opens `/` before any turn has run,
+  // so native ACP slash commands (e.g. Claude /compact, /code-review, /usage) appear immediately.
+  useEffect(() => {
+    if (
+      activeTrigger?.kind !== 'slash' ||
+      !activeACPRuntime ||
+      activeACPRuntime.kind !== 'acp' ||
+      !activeACPRuntime.command_available ||
+      acpCommands.length > 0 ||
+      autoProbedRuntimeRef.current.has(activeACPRuntime.id)
+    ) {
+      return;
+    }
+    autoProbedRuntimeRef.current.add(activeACPRuntime.id);
+    void owlApi
+      .probeRuntime(activeACPRuntime.id)
+      .then(() => refreshRuntimes())
+      .catch(() => {});
+  }, [activeTrigger?.kind, activeACPRuntime, acpCommands.length, refreshRuntimes]);
+
   type AutocompleteOption =
+    | { kind: 'acp_command'; id: string; command: RuntimeCommand; runtimeLabel: string }
     | { kind: 'skill'; id: string; skill: SkillRecord }
     | { kind: 'command'; id: string; command: SlashCommandSpec }
     | { kind: 'file'; id: string; entry: WorkspaceFileEntry }
@@ -672,6 +711,25 @@ export const ChatWorkspace: React.FC = () => {
 
     if (activeTrigger.kind === 'slash') {
       const opts: AutocompleteOption[] = [];
+      const acpCmdNameSet = new Set<string>();
+      if (activeACPRuntime && activeTrigger.atStart) {
+        const rtLabel = activeACPRuntime.name || activeACPRuntime.id;
+        for (const cmd of acpCommands) {
+          acpCmdNameSet.add(cmd.name.toLowerCase());
+          if (
+            !q ||
+            cmd.name.toLowerCase().includes(q) ||
+            (cmd.description || '').toLowerCase().includes(q)
+          ) {
+            opts.push({
+              kind: 'acp_command',
+              id: `acp_cmd:${cmd.name}`,
+              command: cmd,
+              runtimeLabel: rtLabel,
+            });
+          }
+        }
+      }
       for (const sk of sessionSkills) {
         if (
           !q ||
@@ -684,6 +742,10 @@ export const ChatWorkspace: React.FC = () => {
       }
       if (activeTrigger.atStart) {
         for (const cmd of SLASH_COMMANDS) {
+          // On external ACP runtimes, /compact is executed natively by the ACP agent rather than Owl host.
+          if (activeACPRuntime && cmd.cmd === '/compact' && acpCmdNameSet.has('compact')) {
+            continue;
+          }
           if (!q || cmd.cmd.slice(1).startsWith(q) || cmd.cmd.toLowerCase().includes(q)) {
             opts.push({ kind: 'command', id: `cmd:${cmd.cmd}`, command: cmd });
           }
@@ -701,7 +763,7 @@ export const ChatWorkspace: React.FC = () => {
     opts.push({ kind: 'browse_files', id: 'action:browse_files' });
     opts.push({ kind: 'browse_folders', id: 'action:browse_folders' });
     return opts;
-  }, [activeTrigger, sessionSkills, atFiles]);
+  }, [activeTrigger, activeACPRuntime, acpCommands, sessionSkills, atFiles]);
 
   useEffect(() => {
     setAutocompleteIdx(0);
@@ -1209,6 +1271,21 @@ export const ChatWorkspace: React.FC = () => {
 
   const applyAutocompleteOption = (opt: AutocompleteOption) => {
     if (!activeTrigger) return;
+
+    if (opt.kind === 'acp_command') {
+      const nextVal = opt.command.input_hint ? `/${opt.command.name} ` : `/${opt.command.name}`;
+      setInput(nextVal);
+      setCursorPos(nextVal.length);
+      setMenuDismissedAtKey(`slash:0:${opt.command.name}`);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextVal.length, nextVal.length);
+        }
+      });
+      return;
+    }
 
     if (opt.kind === 'skill') {
       const { nextInput, nextCursor } = stripActiveTrigger(activeTrigger);
@@ -2653,23 +2730,74 @@ export const ChatWorkspace: React.FC = () => {
             >
               {activeTrigger.kind === 'slash' ? (
                 <>
-                  {autocompleteOptions.some((o) => o.kind === 'skill') && (
-                    <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted">
-                      {t('chat.slashGroupSkills')}
-                    </div>
-                  )}
                   {autocompleteOptions.map((opt, idx) => {
-                    const isFirstCmd =
-                      opt.kind === 'command' &&
-                      (idx === 0 || autocompleteOptions[idx - 1].kind !== 'command');
+                    const prevKind = idx > 0 ? autocompleteOptions[idx - 1].kind : null;
+                    const isFirstAcp = opt.kind === 'acp_command' && prevKind !== 'acp_command';
+                    const isFirstSkill = opt.kind === 'skill' && prevKind !== 'skill';
+                    const isFirstCmd = opt.kind === 'command' && prevKind !== 'command';
                     return (
                       <React.Fragment key={opt.id}>
+                        {isFirstAcp && (
+                          <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                            {t('chat.slashGroupAcpCommands', {
+                              runtime: activeACPRuntime?.name || 'ACP',
+                            })}
+                          </div>
+                        )}
+                        {isFirstSkill && (
+                          <div
+                            className={`px-2.5 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted ${
+                              idx > 0 ? 'pt-1.5 border-t border-hairline/60 mt-1' : 'pt-1'
+                            }`}
+                          >
+                            {t('chat.slashGroupSkills')}
+                          </div>
+                        )}
                         {isFirstCmd && (
-                          <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted border-t border-hairline/60 mt-1">
+                          <div
+                            className={`px-2.5 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-muted ${
+                              idx > 0 ? 'pt-1.5 border-t border-hairline/60 mt-1' : 'pt-1'
+                            }`}
+                          >
                             {t('chat.slashGroupCommands')}
                           </div>
                         )}
-                        {opt.kind === 'skill' ? (
+                        {opt.kind === 'acp_command' ? (
+                          <button
+                            type="button"
+                            data-autocomplete-idx={idx}
+                            onMouseEnter={() => setAutocompleteIdx(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyAutocompleteOption(opt);
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                              idx === autocompleteIdx
+                                ? 'bg-active text-ink'
+                                : 'text-ink-secondary hover:bg-hover'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Terminal className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                              <span className="font-mono font-medium text-ink shrink-0">
+                                /{opt.command.name}
+                              </span>
+                              {opt.command.input_hint && (
+                                <span className="font-mono text-[11px] text-ink-faint truncate max-w-[140px]">
+                                  {opt.command.input_hint}
+                                </span>
+                              )}
+                              {opt.command.description && (
+                                <span className="text-ink-secondary truncate">
+                                  — {opt.command.description}
+                                </span>
+                              )}
+                            </div>
+                            <Badge variant="secondary" className="text-[10px] shrink-0">
+                              {opt.runtimeLabel}
+                            </Badge>
+                          </button>
+                        ) : opt.kind === 'skill' ? (
                           <button
                             type="button"
                             data-autocomplete-idx={idx}

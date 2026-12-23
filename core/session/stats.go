@@ -49,12 +49,23 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 		return nil, err
 	}
 
+	isExternalRuntime := sess != nil && strings.TrimSpace(sess.RuntimeID) != "" && strings.TrimSpace(sess.RuntimeID) != sdk.DefaultRuntimeID
+	defaultMaxCtx := fallbackDefaultContextTokens
+	if cfg != nil && cfg.Runtime.DefaultMaxContextTokens > 0 {
+		defaultMaxCtx = cfg.Runtime.DefaultMaxContextTokens
+	}
+	initialMaxCtx := defaultMaxCtx
+	if !isExternalRuntime {
+		initialMaxCtx = resolveMaxContextTokens(cfg, cfg.Models.Roles.PrimaryProviderID, cfg.Models.Roles.PrimaryModel)
+	}
+
 	stats := &SessionStats{
 		SessionID:        sessionID,
-		ContextMaxTokens: resolveMaxContextTokens(cfg, cfg.Models.Roles.PrimaryProviderID, cfg.Models.Roles.PrimaryModel),
+		ContextMaxTokens: initialMaxCtx,
 	}
 
 	var lastProviderID, lastModel string
+	var reportedMaxCtx int
 	var lastAssistantSeq int64 = -1
 	var lastCompactSeq int64 = -1
 	for _, ev := range events {
@@ -91,36 +102,49 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 			lastModel = p.Model
 		}
 		if p.ContextMaxTokens > 0 {
+			reportedMaxCtx = p.ContextMaxTokens
 			stats.ContextMaxTokens = p.ContextMaxTokens
 		}
 	}
 
-	if lastProviderID != "" || lastModel != "" {
-		if maxCtx := resolveMaxContextTokens(cfg, lastProviderID, lastModel); maxCtx > 0 {
-			stats.ContextMaxTokens = maxCtx
+	if isExternalRuntime {
+		// External ACP runtimes manage their own context window; never overwrite ACP's reported window size
+		// with Owl Native's primary model config.
+		if reportedMaxCtx > 0 {
+			stats.ContextMaxTokens = reportedMaxCtx
+		} else {
+			stats.ContextMaxTokens = defaultMaxCtx
 		}
-	}
-	if sess != nil && strings.TrimSpace(sess.ModelOverride) != "" {
-		override := strings.TrimSpace(sess.ModelOverride)
-		overrideProvider := cfg.Models.Roles.PrimaryProviderID
-		overrideModel := override
-		if idx := strings.IndexByte(override, '/'); idx > 0 {
-			overrideProvider = strings.TrimSpace(override[:idx])
-			overrideModel = strings.TrimSpace(override[idx+1:])
+	} else {
+		if lastProviderID != "" || lastModel != "" {
+			if maxCtx := resolveMaxContextTokens(cfg, lastProviderID, lastModel); maxCtx > 0 {
+				stats.ContextMaxTokens = maxCtx
+			}
 		}
-		if maxCtx := resolveMaxContextTokens(cfg, overrideProvider, overrideModel); maxCtx > 0 {
-			stats.ContextMaxTokens = maxCtx
+		if sess != nil && strings.TrimSpace(sess.ModelOverride) != "" {
+			override := strings.TrimSpace(sess.ModelOverride)
+			overrideProvider := cfg.Models.Roles.PrimaryProviderID
+			overrideModel := override
+			if idx := strings.IndexByte(override, '/'); idx > 0 {
+				overrideProvider = strings.TrimSpace(override[:idx])
+				overrideModel = strings.TrimSpace(override[idx+1:])
+			}
+			if maxCtx := resolveMaxContextTokens(cfg, overrideProvider, overrideModel); maxCtx > 0 {
+				stats.ContextMaxTokens = maxCtx
+			}
 		}
 	}
 
 	// Use latest reported prompt + output tokens if available AND no newer context compaction occurred;
-	// otherwise estimate from system prompt + currently projected (compacted) messages.
+	// otherwise estimate from projected messages (skipping Owl Native system prompt for external ACP runtimes).
 	if stats.LastPromptTokens > 0 && lastCompactSeq <= lastAssistantSeq {
 		stats.ContextUsedTokens = stats.LastPromptTokens + stats.LastOutputTokens
 	} else {
 		est := 0
-		if composed, err := s.PreviewSystemPrompt(ctx, sessionID); err == nil && composed != nil {
-			est += composed.TotalTokens
+		if !isExternalRuntime {
+			if composed, err := s.PreviewSystemPrompt(ctx, sessionID); err == nil && composed != nil {
+				est += composed.TotalTokens
+			}
 		}
 		msgs, _ := ProjectChatMessages(events)
 		est += estimateMessagesTokens(msgs)

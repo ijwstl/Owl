@@ -35,9 +35,30 @@ func TestBuiltinRuntimesSeedAndCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRuntime acp-claude: %v", err)
 	}
-	claude.Command = "/custom/bin/claude-code-acp"
-	claude.Enabled = false
+	if claude.Command != "claude-agent-acp" {
+		t.Fatalf("expected default acp-claude command claude-agent-acp, got %q", claude.Command)
+	}
+
+	// Simulate an untouched legacy DB row ("claude-code-acp") -> should auto-migrate to "claude-agent-acp".
+	claude.Command = "claude-code-acp"
 	if _, err := db.UpsertRuntime(ctx, *claude); err != nil {
+		t.Fatalf("UpsertRuntime legacy claude-code-acp: %v", err)
+	}
+	if err := db.EnsureBuiltinRuntimes(ctx); err != nil {
+		t.Fatalf("EnsureBuiltinRuntimes migration: %v", err)
+	}
+	migrated, err := db.GetRuntime(ctx, "acp-claude")
+	if err != nil {
+		t.Fatalf("GetRuntime migrated: %v", err)
+	}
+	if migrated.Command != "claude-agent-acp" {
+		t.Fatalf("expected legacy claude-code-acp to auto-migrate to claude-agent-acp, got %q", migrated.Command)
+	}
+
+	// Custom absolute command path MUST survive EnsureBuiltinRuntimes untouched.
+	migrated.Command = "/custom/bin/claude-agent-acp"
+	migrated.Enabled = false
+	if _, err := db.UpsertRuntime(ctx, *migrated); err != nil {
 		t.Fatalf("UpsertRuntime acp-claude: %v", err)
 	}
 	if err := db.EnsureBuiltinRuntimes(ctx); err != nil {
@@ -47,7 +68,7 @@ func TestBuiltinRuntimesSeedAndCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRuntime reloaded: %v", err)
 	}
-	if reloaded.Command != "/custom/bin/claude-code-acp" || reloaded.Enabled {
+	if reloaded.Command != "/custom/bin/claude-agent-acp" || reloaded.Enabled {
 		t.Fatalf("expected user edits to survive seeding, got %+v", reloaded)
 	}
 

@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,7 @@ import (
 
 const (
 	initHandshakeTimeout = 15 * time.Second
-	sessionSetupTimeout  = 15 * time.Second
+	sessionSetupTimeout  = 30 * time.Second
 )
 
 // ApprovalRequest describes an ACP session/request_permission call bridged to Owl's HITL engine.
@@ -48,11 +49,20 @@ type ApprovalBridge interface {
 
 // Options configures an ACPAgentRuntime instance.
 type Options struct {
-	Config         sdk.AgentRuntimeConfig
-	ClientVersion  string
-	Logger         *slog.Logger
-	ApprovalBridge ApprovalBridge
-	AuditSink      sdk.AuditSink
+	Config                sdk.AgentRuntimeConfig
+	ClientVersion         string
+	Logger                *slog.Logger
+	ApprovalBridge        ApprovalBridge
+	AuditSink             sdk.AuditSink
+	OnCapabilitiesUpdated func(runtimeID string, caps sdk.RuntimeCapabilities)
+}
+
+type observedToolState struct {
+	title    string
+	kind     string
+	rawInput json.RawMessage
+	output   string
+	finished bool
 }
 
 type activeTurnState struct {
@@ -63,18 +73,21 @@ type activeTurnState struct {
 	policy              sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk bool
 
-	mu            sync.Mutex
-	toolNames     map[string]string
-	finishedTools map[string]struct{}
+	mu    sync.Mutex
+	tools map[string]*observedToolState
 }
 
 type acpSessionHandle struct {
-	owlSessionID string
-	extSessionID string
-	currentModel string
-	client       *StdioClient
-	caps         sdk.RuntimeCapabilities
-	spec         sdk.RuntimeSessionSpec
+	owlSessionID   string
+	extSessionID   string
+	currentModel   string
+	modelConfigID  string
+	configModelSet map[string]struct{}
+	legacyModelSet map[string]struct{}
+	client         *StdioClient
+	caps           sdk.RuntimeCapabilities
+	mcpCaps        mcpTransportCaps
+	spec           sdk.RuntimeSessionSpec
 
 	noticeMu         sync.Mutex
 	degradedNotice   string
@@ -86,18 +99,22 @@ type acpSessionHandle struct {
 
 // Runtime implements sdk.AgentRuntime over standard ACP (JSON-RPC 2.0 over stdio).
 type Runtime struct {
-	cfg            sdk.AgentRuntimeConfig
-	clientVersion  string
-	logger         *slog.Logger
-	approvalBridge ApprovalBridge
-	auditSink      sdk.AuditSink
+	cfg                   sdk.AgentRuntimeConfig
+	clientVersion         string
+	logger                *slog.Logger
+	approvalBridge        ApprovalBridge
+	auditSink             sdk.AuditSink
+	onCapabilitiesUpdated func(runtimeID string, caps sdk.RuntimeCapabilities)
 
 	mu         sync.Mutex
 	sessions   map[string]*acpSessionHandle
 	cachedCaps *sdk.RuntimeCapabilities
 }
 
-var _ sdk.AgentRuntime = (*Runtime)(nil)
+var (
+	_ sdk.AgentRuntime               = (*Runtime)(nil)
+	_ sdk.CachedCapabilitiesProvider = (*Runtime)(nil)
+)
 
 // New constructs an ACPAgentRuntime for the given AgentRuntimeConfig.
 func New(opts Options) *Runtime {
@@ -106,12 +123,13 @@ func New(opts Options) *Runtime {
 		ver = "0.5.0"
 	}
 	return &Runtime{
-		cfg:            opts.Config,
-		clientVersion:  ver,
-		logger:         opts.Logger,
-		approvalBridge: opts.ApprovalBridge,
-		auditSink:      opts.AuditSink,
-		sessions:       make(map[string]*acpSessionHandle),
+		cfg:                   opts.Config,
+		clientVersion:         ver,
+		logger:                opts.Logger,
+		approvalBridge:        opts.ApprovalBridge,
+		auditSink:             opts.AuditSink,
+		onCapabilitiesUpdated: opts.OnCapabilitiesUpdated,
+		sessions:              make(map[string]*acpSessionHandle),
 	}
 }
 
@@ -184,7 +202,7 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 		}
 	}
 
-	client, caps, err := r.startAndInitialize(ctx, spec.PrimaryCWD, nil)
+	client, caps, mcpCaps, err := r.startAndInitialize(ctx, spec.PrimaryCWD, nil)
 	if err != nil {
 		return "", err
 	}
@@ -198,7 +216,7 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 			for _, p := range additionalPaths {
 				extraArgs = append(extraArgs, flag, p)
 			}
-			client, caps, err = r.startAndInitialize(ctx, spec.PrimaryCWD, extraArgs)
+			client, caps, mcpCaps, err = r.startAndInitialize(ctx, spec.PrimaryCWD, extraArgs)
 			if err != nil {
 				return "", err
 			}
@@ -221,6 +239,7 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 		owlSessionID:   owlSessionID,
 		client:         client,
 		caps:           caps,
+		mcpCaps:        mcpCaps,
 		spec:           spec,
 		degradedNotice: degradedNotice,
 	}
@@ -234,18 +253,21 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 		},
 	)
 
-	extSessionID, currentModel, models, err := r.openOrResumeACPSession(ctx, client, caps, spec, additionalPaths)
+	extSessionID, modelInfo, err := r.openOrResumeACPSession(ctx, client, caps, mcpCaps, spec, additionalPaths)
 	if err != nil {
 		client.Stop()
 		return "", err
 	}
 	handle.extSessionID = extSessionID
-	handle.currentModel = currentModel
-	if currentModel != "" {
-		handle.caps.CurrentModel = currentModel
+	handle.currentModel = modelInfo.CurrentModel
+	handle.modelConfigID = modelInfo.ModelConfigID
+	handle.configModelSet = modelInfo.ConfigModelSet
+	handle.legacyModelSet = modelInfo.LegacyModelSet
+	if modelInfo.CurrentModel != "" {
+		handle.caps.CurrentModel = modelInfo.CurrentModel
 	}
-	if len(models) > 0 {
-		handle.caps.AvailableModels = models
+	if len(modelInfo.AvailableModels) > 0 {
+		handle.caps.AvailableModels = modelInfo.AvailableModels
 	}
 	if desiredModel := normalizeACPModelID(spec.ModelOverride); desiredModel != "" && desiredModel != handle.currentModel {
 		r.applySessionModel(ctx, handle, desiredModel)
@@ -255,15 +277,23 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 	if prev := r.sessions[owlSessionID]; prev != nil && prev.client != nil && prev.client != client {
 		prev.client.Stop()
 	}
+	if r.cachedCaps != nil && len(handle.caps.AvailableCommands) == 0 && len(r.cachedCaps.AvailableCommands) > 0 {
+		handle.caps.AvailableCommands = append([]sdk.RuntimeCommand(nil), r.cachedCaps.AvailableCommands...)
+	}
 	r.sessions[owlSessionID] = handle
 	capsCopy := handle.caps
 	r.cachedCaps = &capsCopy
+	onCaps := r.onCapabilitiesUpdated
 	r.mu.Unlock()
+
+	if onCaps != nil {
+		go onCaps(r.cfg.ID, capsCopy)
+	}
 
 	return extSessionID, nil
 }
 
-func (r *Runtime) startAndInitialize(ctx context.Context, cwd string, extraArgs []string) (*StdioClient, sdk.RuntimeCapabilities, error) {
+func (r *Runtime) startAndInitialize(ctx context.Context, cwd string, extraArgs []string) (*StdioClient, sdk.RuntimeCapabilities, mcpTransportCaps, error) {
 	args := make([]string, 0, len(r.cfg.Args)+len(extraArgs))
 	args = append(args, r.cfg.Args...)
 	args = append(args, extraArgs...)
@@ -277,7 +307,7 @@ func (r *Runtime) startAndInitialize(ctx context.Context, cwd string, extraArgs 
 		Logger:    r.logger,
 	})
 	if err != nil {
-		return nil, sdk.RuntimeCapabilities{}, err
+		return nil, sdk.RuntimeCapabilities{}, mcpTransportCaps{}, err
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, initHandshakeTimeout)
@@ -300,26 +330,27 @@ func (r *Runtime) startAndInitialize(ctx context.Context, cwd string, extraArgs 
 		},
 	}, &initRes); err != nil {
 		client.Stop()
-		return nil, sdk.RuntimeCapabilities{}, fmt.Errorf("acp %s: initialize failed: %w", r.cfg.ID, err)
+		return nil, sdk.RuntimeCapabilities{}, mcpTransportCaps{}, fmt.Errorf("acp %s: initialize failed: %w", r.cfg.ID, err)
 	}
 
-	caps := parseAgentCapabilities(initRes)
-	return client, caps, nil
+	caps, mcpCaps := parseAgentCapabilitiesDetailed(initRes)
+	return client, caps, mcpCaps, nil
 }
 
 func (r *Runtime) openOrResumeACPSession(
 	ctx context.Context,
 	client *StdioClient,
 	caps sdk.RuntimeCapabilities,
+	mcpCaps mcpTransportCaps,
 	spec sdk.RuntimeSessionSpec,
 	additionalPaths []string,
-) (string, string, []string, error) {
+) (string, sessionModelDiscovery, error) {
 	setupCtx, cancel := context.WithTimeout(ctx, sessionSetupTimeout)
 	defer cancel()
 
-	mcpServers := []acpMCPServer{}
-	if caps.SupportsMCPServers && len(spec.MCPServers) > 0 {
-		mcpServers = convertMCPServers(spec.MCPServers)
+	mcpServers := []any{}
+	if len(spec.MCPServers) > 0 {
+		mcpServers = convertMCPServers(spec.MCPServers, mcpCaps)
 	}
 
 	var passAdditional []string
@@ -340,11 +371,7 @@ func (r *Runtime) openOrResumeACPSession(
 			if resolvedID == "" {
 				resolvedID = extID
 			}
-			curModel := ""
-			if loadRes.Models != nil {
-				curModel = strings.TrimSpace(loadRes.Models.CurrentModelID)
-			}
-			return resolvedID, curModel, extractModelIDs(loadRes.Models), nil
+			return resolvedID, extractSessionModels(loadRes), nil
 		}
 		var resumeRes sessionNewResult
 		if err := client.Call(setupCtx, MethodSessionResume, loadParams, &resumeRes); err == nil {
@@ -352,11 +379,7 @@ func (r *Runtime) openOrResumeACPSession(
 			if resolvedID == "" {
 				resolvedID = extID
 			}
-			curModel := ""
-			if resumeRes.Models != nil {
-				curModel = strings.TrimSpace(resumeRes.Models.CurrentModelID)
-			}
-			return resolvedID, curModel, extractModelIDs(resumeRes.Models), nil
+			return resolvedID, extractSessionModels(resumeRes), nil
 		}
 	}
 
@@ -366,17 +389,13 @@ func (r *Runtime) openOrResumeACPSession(
 		AdditionalDirectories: passAdditional,
 		MCPServers:            mcpServers,
 	}, &newRes); err != nil {
-		return "", "", nil, fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
+		return "", sessionModelDiscovery{}, fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
 	}
 	sessionID := strings.TrimSpace(newRes.SessionID)
 	if sessionID == "" {
-		return "", "", nil, fmt.Errorf("acp %s: session/new returned empty sessionId", r.cfg.ID)
+		return "", sessionModelDiscovery{}, fmt.Errorf("acp %s: session/new returned empty sessionId", r.cfg.ID)
 	}
-	curModel := ""
-	if newRes.Models != nil {
-		curModel = strings.TrimSpace(newRes.Models.CurrentModelID)
-	}
-	return sessionID, curModel, extractModelIDs(newRes.Models), nil
+	return sessionID, extractSessionModels(newRes), nil
 }
 
 func (r *Runtime) applySessionModel(ctx context.Context, handle *acpSessionHandle, modelID string) {
@@ -385,15 +404,48 @@ func (r *Runtime) applySessionModel(ctx context.Context, handle *acpSessionHandl
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if err := handle.client.Call(callCtx, MethodSessionSetModel, sessionSetModelParams{
-		SessionID: handle.extSessionID,
-		ModelID:   modelID,
-	}, nil); err != nil {
+
+	tryConfigOption := func() error {
+		if handle.modelConfigID == "" {
+			return errors.New("no model configOption advertised")
+		}
+		var res sessionSetConfigOptionResult
+		return handle.client.Call(callCtx, MethodSessionSetConfigOption, sessionSetConfigOptionParams{
+			SessionID: handle.extSessionID,
+			ConfigID:  handle.modelConfigID,
+			Value:     modelID,
+		}, &res)
+	}
+	tryLegacySetModel := func() error {
+		return handle.client.Call(callCtx, MethodSessionSetModel, sessionSetModelParams{
+			SessionID: handle.extSessionID,
+			ModelID:   modelID,
+		}, nil)
+	}
+
+	_, inConfig := handle.configModelSet[modelID]
+	_, inLegacy := handle.legacyModelSet[modelID]
+	preferConfig := handle.modelConfigID != "" && (len(handle.legacyModelSet) == 0 || inConfig || !inLegacy)
+
+	var appliedErr error
+	if preferConfig {
+		appliedErr = tryConfigOption()
+		if appliedErr != nil {
+			appliedErr = tryLegacySetModel()
+		}
+	} else {
+		appliedErr = tryLegacySetModel()
+		if appliedErr != nil && handle.modelConfigID != "" {
+			appliedErr = tryConfigOption()
+		}
+	}
+
+	if appliedErr != nil {
 		if r.logger != nil {
-			r.logger.Debug("acp session/set_model not applied",
+			r.logger.Debug("acp model switch not applied",
 				slog.String("runtime_id", r.cfg.ID),
 				slog.String("model_id", modelID),
-				slog.String("error", err.Error()),
+				slog.String("error", appliedErr.Error()),
 			)
 		}
 		return
@@ -490,8 +542,7 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 		sink:                sink,
 		policy:              policy,
 		unattendedDenyOnAsk: req.UnattendedDenyOnAsk,
-		toolNames:           make(map[string]string),
-		finishedTools:       make(map[string]struct{}),
+		tools:               make(map[string]*observedToolState),
 	}
 
 	handle.turnMu.Lock()
@@ -599,12 +650,6 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 	if method != MethodSessionUpdate {
 		return
 	}
-	handle.turnMu.RLock()
-	turn := handle.activeTurn
-	handle.turnMu.RUnlock()
-	if turn == nil || turn.sink == nil {
-		return
-	}
 
 	var p sessionUpdateParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -612,6 +657,66 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 	}
 	var upd sessionUpdateEnvelope
 	if err := json.Unmarshal(p.Update, &upd); err != nil {
+		return
+	}
+
+	// Session-level capability/metadata updates may arrive right after session/new (before any active turn).
+	switch upd.SessionUpdate {
+	case "available_commands_update":
+		cmds := convertAvailableCommands(upd.AvailableCommands)
+		r.mu.Lock()
+		handle.caps.AvailableCommands = cmds
+		if r.cachedCaps == nil {
+			cp := handle.caps
+			r.cachedCaps = &cp
+		} else {
+			r.cachedCaps.AvailableCommands = cmds
+		}
+		capsCopy := *r.cachedCaps
+		onCaps := r.onCapabilitiesUpdated
+		r.mu.Unlock()
+		if onCaps != nil {
+			go onCaps(r.cfg.ID, capsCopy)
+		}
+		return
+
+	case "config_option_update":
+		if len(upd.ConfigOptions) > 0 {
+			discovered := extractSessionModels(sessionNewResult{ConfigOptions: upd.ConfigOptions})
+			r.mu.Lock()
+			if discovered.ModelConfigID != "" {
+				handle.modelConfigID = discovered.ModelConfigID
+				handle.configModelSet = discovered.ConfigModelSet
+			}
+			if discovered.CurrentModel != "" {
+				handle.currentModel = discovered.CurrentModel
+				handle.caps.CurrentModel = discovered.CurrentModel
+			}
+			if len(discovered.AvailableModels) > 0 {
+				handle.caps.AvailableModels = discovered.AvailableModels
+			}
+			if r.cachedCaps != nil {
+				if discovered.CurrentModel != "" {
+					r.cachedCaps.CurrentModel = discovered.CurrentModel
+				}
+				if len(discovered.AvailableModels) > 0 {
+					r.cachedCaps.AvailableModels = discovered.AvailableModels
+				}
+			}
+			capsCopy := handle.caps
+			onCaps := r.onCapabilitiesUpdated
+			r.mu.Unlock()
+			if onCaps != nil {
+				go onCaps(r.cfg.ID, capsCopy)
+			}
+		}
+		return
+	}
+
+	handle.turnMu.RLock()
+	turn := handle.activeTurn
+	handle.turnMu.RUnlock()
+	if turn == nil || turn.sink == nil {
 		return
 	}
 
@@ -639,41 +744,42 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 		if callID == "" {
 			callID = storage.NewID()
 		}
-		toolName := strings.TrimSpace(upd.Title)
-		if toolName == "" {
-			toolName = strings.TrimSpace(upd.Kind)
-		}
-		if toolName == "" {
-			toolName = "acp_tool"
-		}
-		turn.mu.Lock()
-		turn.toolNames[callID] = toolName
-		turn.mu.Unlock()
+		toolName := firstNonEmpty(strings.TrimSpace(upd.Title), strings.TrimSpace(upd.Name), strings.TrimSpace(upd.Kind), "acp_tool")
 
-		args := upd.RawInput
-		if len(args) == 0 || !json.Valid(args) {
-			meta := map[string]any{
-				"title": toolName,
-			}
-			if upd.Kind != "" {
-				meta["kind"] = upd.Kind
-			}
-			if len(upd.Locations) > 0 {
-				meta["locations"] = upd.Locations
-			}
-			if b, err := json.Marshal(meta); err == nil {
-				args = b
-			}
+		var rawInput json.RawMessage
+		if isNonEmptyJSON(upd.RawInput) {
+			rawInput = append(json.RawMessage(nil), upd.RawInput...)
 		}
+		initialOutput := extractToolUpdateOutput(upd.Content, upd.RawOutput)
+
+		turn.mu.Lock()
+		st := turn.tools[callID]
+		if st == nil {
+			st = &observedToolState{}
+			turn.tools[callID] = st
+		}
+		st.title = toolName
+		if strings.TrimSpace(upd.Kind) != "" {
+			st.kind = strings.TrimSpace(upd.Kind)
+		}
+		if len(rawInput) > 0 {
+			st.rawInput = rawInput
+		}
+		if initialOutput != "" {
+			st.output = mergeToolOutput(st.output, initialOutput)
+		}
+		effectiveArgs := buildObservedToolArgs(st.title, st.kind, st.rawInput, upd.Locations)
+		effectiveKind := st.kind
+		turn.mu.Unlock()
 
 		_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
 			Kind:       sdk.RuntimeEventObservedToolCall,
 			RuntimeID:  r.cfg.ID,
 			ToolCallID: callID,
 			ToolName:   toolName,
-			ToolKind:   upd.Kind,
+			ToolKind:   effectiveKind,
 			ToolStatus: upd.Status,
-			Arguments:  args,
+			Arguments:  effectiveArgs,
 			Observed:   true,
 		})
 
@@ -683,40 +789,62 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 			return
 		}
 		status := strings.ToLower(strings.TrimSpace(upd.Status))
-		if status != "completed" && status != "failed" && status != "cancelled" {
-			return
-		}
+		isTerminal := status == "completed" || status == "failed" || status == "cancelled"
+		chunkOut := extractToolUpdateOutput(upd.Content, upd.RawOutput)
 
 		turn.mu.Lock()
-		if _, already := turn.finishedTools[callID]; already {
-			turn.mu.Unlock()
-			return
+		st := turn.tools[callID]
+		if st == nil {
+			st = &observedToolState{}
+			turn.tools[callID] = st
 		}
-		turn.finishedTools[callID] = struct{}{}
-		toolName := turn.toolNames[callID]
+
+		callChanged := false
+		if nextTitle := firstNonEmpty(strings.TrimSpace(upd.Title), strings.TrimSpace(upd.Name)); nextTitle != "" && nextTitle != st.title {
+			st.title = nextTitle
+			callChanged = true
+		}
+		if nextKind := strings.TrimSpace(upd.Kind); nextKind != "" && nextKind != st.kind {
+			st.kind = nextKind
+		}
+		if isNonEmptyJSON(upd.RawInput) && !bytes.Equal(bytes.TrimSpace(upd.RawInput), bytes.TrimSpace(st.rawInput)) {
+			st.rawInput = append(json.RawMessage(nil), upd.RawInput...)
+			callChanged = true
+		}
+		if chunkOut != "" {
+			st.output = mergeToolOutput(st.output, chunkOut)
+		}
+
+		toolName := firstNonEmpty(st.title, st.kind, "acp_tool")
+		effectiveKind := st.kind
+		effectiveArgs := buildObservedToolArgs(toolName, effectiveKind, st.rawInput, upd.Locations)
+		alreadyFinished := st.finished
+		if isTerminal && !alreadyFinished {
+			st.finished = true
+		}
+		finalOut := st.output
 		turn.mu.Unlock()
 
-		if toolName == "" {
-			toolName = strings.TrimSpace(upd.Title)
-		}
-		if toolName == "" {
-			toolName = strings.TrimSpace(upd.Kind)
-		}
-		if toolName == "" {
-			toolName = "acp_tool"
+		// Re-emit observed tool call whenever streaming ACP updates fill in real title / rawInput (e.g. Claude Code Bash args).
+		if callChanged {
+			_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
+				Kind:       sdk.RuntimeEventObservedToolCall,
+				RuntimeID:  r.cfg.ID,
+				ToolCallID: callID,
+				ToolName:   toolName,
+				ToolKind:   effectiveKind,
+				ToolStatus: upd.Status,
+				Arguments:  effectiveArgs,
+				Observed:   true,
+			})
 		}
 
-		resultContent := extractTextFromContent(upd.Content)
-		if resultContent == "" && len(upd.RawOutput) > 0 && string(upd.RawOutput) != "null" {
-			var plain string
-			if err := json.Unmarshal(upd.RawOutput, &plain); err == nil {
-				resultContent = plain
-			} else {
-				resultContent = string(upd.RawOutput)
-			}
+		if !isTerminal || alreadyFinished {
+			return
 		}
-		if resultContent == "" {
-			resultContent = status
+
+		if strings.TrimSpace(finalOut) == "" {
+			finalOut = status
 		}
 
 		_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
@@ -724,9 +852,10 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 			RuntimeID:  r.cfg.ID,
 			ToolCallID: callID,
 			ToolName:   toolName,
-			ToolKind:   upd.Kind,
+			ToolKind:   effectiveKind,
 			ToolStatus: status,
-			Content:    resultContent,
+			Arguments:  effectiveArgs,
+			Content:    finalOut,
 			IsError:    status == "failed" || status == "cancelled",
 			Observed:   true,
 		})
@@ -743,28 +872,101 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 	case "usage_update":
 		inTok := upd.InputTokens
 		outTok := upd.OutputTokens
-		cached := 0
+		cached := upd.CachedReadTokens
+		if cached == 0 {
+			cached = upd.CachedTokens
+		}
+		ctxUsed := upd.Used
+		ctxMax := upd.Size
 		if upd.Usage != nil {
 			if upd.Usage.InputTokens > 0 {
 				inTok = upd.Usage.InputTokens
+			} else if upd.Usage.PromptTokens > 0 {
+				inTok = upd.Usage.PromptTokens
 			}
 			if upd.Usage.OutputTokens > 0 {
 				outTok = upd.Usage.OutputTokens
+			} else if upd.Usage.CompletionTokens > 0 {
+				outTok = upd.Usage.CompletionTokens
 			}
 			if upd.Usage.CachedReadTokens > 0 {
 				cached = upd.Usage.CachedReadTokens
+			} else if upd.Usage.CachedTokens > 0 {
+				cached = upd.Usage.CachedTokens
 			}
 		}
-		if inTok > 0 || outTok > 0 || cached > 0 {
+		if inTok > 0 || outTok > 0 || cached > 0 || ctxUsed > 0 || ctxMax > 0 {
 			_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
 				Kind:               sdk.RuntimeEventUsage,
 				RuntimeID:          r.cfg.ID,
 				PromptTokens:       inTok,
 				CachedPromptTokens: cached,
 				OutputTokens:       outTok,
+				ContextUsedTokens:  ctxUsed,
+				ContextMaxTokens:   ctxMax,
 			})
 		}
 	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func extractToolUpdateOutput(content json.RawMessage, rawOutput json.RawMessage) string {
+	if s := extractTextFromContent(content); strings.TrimSpace(s) != "" {
+		return s
+	}
+	return extractRawOutputText(rawOutput)
+}
+
+func mergeToolOutput(prev, next string) string {
+	if next == "" {
+		return prev
+	}
+	if prev == "" {
+		return next
+	}
+	if next == prev {
+		return prev
+	}
+	// Many ACP agents send replacement snapshots (cumulative) rather than strict deltas.
+	if strings.HasPrefix(next, prev) {
+		return next
+	}
+	if strings.HasSuffix(prev, next) {
+		return prev
+	}
+	return prev + "\n" + next
+}
+
+func buildObservedToolArgs(toolName, kind string, rawInput json.RawMessage, locations []toolLocation) json.RawMessage {
+	if isNonEmptyJSON(rawInput) {
+		return rawInput
+	}
+	meta := map[string]any{}
+	if toolName != "" {
+		meta["title"] = toolName
+	}
+	if kind != "" {
+		meta["kind"] = kind
+	}
+	if len(locations) > 0 {
+		meta["locations"] = locations
+	}
+	if len(meta) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return b
 }
 
 func (r *Runtime) handleInboundRequest(rpcCtx context.Context, handle *acpSessionHandle, method string, params json.RawMessage) (any, error) {
@@ -1197,6 +1399,68 @@ func stripAttachedImageLines(raw string) string {
 		kept = append(kept, line)
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+type sessionModelDiscovery struct {
+	CurrentModel    string
+	AvailableModels []string
+	ModelConfigID   string
+	ConfigModelSet  map[string]struct{}
+	LegacyModelSet  map[string]struct{}
+}
+
+func extractSessionModels(res sessionNewResult) sessionModelDiscovery {
+	out := sessionModelDiscovery{
+		ConfigModelSet: make(map[string]struct{}),
+		LegacyModelSet: make(map[string]struct{}),
+	}
+	seen := make(map[string]struct{})
+	addModel := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out.AvailableModels = append(out.AvailableModels, id)
+	}
+
+	// 1. Legacy session/new result.models (still returned by Codex ACP with reasoning-effort variants).
+	if res.Models != nil {
+		if cur := strings.TrimSpace(res.Models.CurrentModelID); cur != "" {
+			out.CurrentModel = cur
+		}
+		for _, id := range extractModelIDs(res.Models) {
+			out.LegacyModelSet[id] = struct{}{}
+			addModel(id)
+		}
+	}
+
+	// 2. Stable ACP session/new result.configOptions (used by Claude Agent ACP & Codex ACP).
+	for _, opt := range res.ConfigOptions {
+		isModelOpt := strings.EqualFold(strings.TrimSpace(opt.Category), "model") ||
+			strings.EqualFold(strings.TrimSpace(opt.ID), "model")
+		if !isModelOpt {
+			continue
+		}
+		if out.ModelConfigID == "" {
+			out.ModelConfigID = strings.TrimSpace(opt.ID)
+		}
+		if out.CurrentModel == "" {
+			out.CurrentModel = strings.TrimSpace(opt.CurrentValue)
+		}
+		for _, choice := range opt.Options {
+			val := strings.TrimSpace(choice.Value)
+			if val == "" {
+				continue
+			}
+			out.ConfigModelSet[val] = struct{}{}
+			addModel(val)
+		}
+	}
+	return out
 }
 
 func extractModelIDs(m *sessionModelsState) []string {

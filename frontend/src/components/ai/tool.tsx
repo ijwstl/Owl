@@ -66,18 +66,32 @@ interface AIToolProps {
   compact?: boolean;
 }
 
-function summarizeArgs(toolName: string, args: unknown): string {
+function summarizeArgs(toolName: string, args: unknown, toolKind?: string): string {
   if (!args || typeof args !== 'object') return '';
   const obj = args as Record<string, unknown>;
-  if (toolName === 'shell_exec' && typeof obj.command === 'string') {
-    return obj.command.trim();
-  }
-  for (const key of ['path', 'query', 'pattern', 'role', 'task', 'job_id']) {
-    if (typeof obj[key] === 'string' && (obj[key] as string).trim()) {
-      return (obj[key] as string).trim();
+  let preview = '';
+  if ((toolName === 'shell_exec' || toolKind === 'execute' || typeof obj.command === 'string') && typeof obj.command === 'string') {
+    preview = obj.command.trim();
+  } else {
+    for (const key of ['file_path', 'filePath', 'path', 'query', 'pattern', 'role', 'task', 'job_id']) {
+      if (typeof obj[key] === 'string' && (obj[key] as string).trim()) {
+        preview = (obj[key] as string).trim();
+        break;
+      }
     }
   }
-  return '';
+  if (!preview) return '';
+  // Avoid duplicating the exact command when an ACP runtime (e.g. Codex) already puts it in tool_name.
+  const normTool = (toolName || '').trim();
+  if (
+    normTool &&
+    (normTool === preview ||
+      normTool.includes(preview) ||
+      (normTool.length >= 6 && preview.includes(normTool)))
+  ) {
+    return '';
+  }
+  return preview;
 }
 
 /**
@@ -106,8 +120,8 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
     : 'completed';
 
   const argPreview = useMemo(
-    () => summarizeArgs(call.tool_name, call.arguments),
-    [call.tool_name, call.arguments]
+    () => summarizeArgs(call.tool_name, call.arguments, call.tool_kind),
+    [call.tool_name, call.arguments, call.tool_kind]
   );
 
   // Lazy-format arguments & output previews ONLY when expanded so collapsed cards cost ~0ms
@@ -130,7 +144,7 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
     return { full, sizeLabel, ...preview };
   }, [open, result]);
 
-  const isShell = call.tool_name === 'shell_exec';
+  const isShell = call.tool_name === 'shell_exec' || call.tool_kind === 'execute';
   const isFileTool =
     call.tool_name === 'fs_read' ||
     call.tool_name === 'fs_write' ||
@@ -161,19 +175,26 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className={`flex w-full items-center justify-between gap-2 select-none leading-normal ${
+          className={`flex w-full items-center justify-between gap-2 overflow-hidden select-none leading-normal ${
             open ? 'rounded-t-xl' : 'rounded-xl'
           } ${
             compact ? 'px-3 py-1.5' : 'px-3.5 py-2'
           } hover:bg-hover transition-colors text-left`}
         >
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
             {isShell ? (
               <Terminal className="h-3.5 w-3.5 text-ink-muted shrink-0" />
             ) : (
               <Wrench className="h-3.5 w-3.5 text-ink-muted shrink-0" />
             )}
-            <span className="font-mono font-medium text-ink shrink-0">{call.tool_name}</span>
+            <span
+              className={`font-mono font-medium text-ink truncate min-w-0 ${
+                argPreview ? 'max-w-[45%] shrink-0' : ''
+              }`}
+              title={call.tool_name}
+            >
+              {call.tool_name}
+            </span>
             {observedRuntimeLabel && (
               <span
                 className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
@@ -198,15 +219,15 @@ export const AITool: React.FC<AIToolProps> = React.memo(({
                       openFilePreview({ path: argPreview });
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md bg-sky-500/[0.08] px-1.5 py-0.5 font-mono text-sky-700 hover:bg-sky-500/[0.16] dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:bg-sky-400/[0.20] truncate max-w-[340px] transition-colors"
+                  className="inline-flex items-center gap-1 rounded-md bg-sky-500/[0.08] px-1.5 py-0.5 font-mono text-sky-700 hover:bg-sky-500/[0.16] dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:bg-sky-400/[0.20] truncate min-w-0 max-w-[340px] transition-colors"
                   title={argPreview}
                 >
-                  <FileTypeIcon filename={argPreview} className="h-3 w-3" />
+                  <FileTypeIcon filename={argPreview} className="h-3 w-3 shrink-0" />
                   <span className="truncate">{argPreview}</span>
                 </span>
               ) : (
                 <span
-                  className="font-mono text-ink-muted truncate max-w-[340px]"
+                  className="font-mono text-ink-muted truncate min-w-0 max-w-[340px]"
                   title={argPreview}
                 >
                   {argPreview}

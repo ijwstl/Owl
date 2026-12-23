@@ -873,10 +873,11 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         get().flushQueuedDeltas();
         set((s) => {
           const existing = s.eventsBySession[targetSid] ?? [];
-          if (existing.some((x) => x.id === ev.id)) {
-            return s;
-          }
-          const nextEvents = [...existing, ev].sort((a, b) => a.seq - b.seq);
+          const existingIdx = existing.findIndex((x) => x.id === ev.id);
+          const nextEvents =
+            existingIdx >= 0
+              ? existing.map((x, i) => (i === existingIdx ? ev : x))
+              : [...existing, ev].sort((a, b) => a.seq - b.seq);
           const nextStreams = { ...s.streamingBuffers };
           if (ev.event_type === 'assistant_message') {
             delete nextStreams[targetSid];
@@ -1770,7 +1771,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     if (get().compactingBySession[sessionId]) {
       return;
     }
-    const isCompactCmd = /^\/compact(?:\s|$)/i.test(trimmed);
+    const targetSess = get().sessions.find((item) => item.id === sessionId);
+    const isExternalRuntime =
+      Boolean(targetSess?.runtime_id) && targetSess?.runtime_id !== 'owl-native';
+    const isCompactCmd = !isExternalRuntime && /^\/compact(?:\s|$)/i.test(trimmed);
     if (isCompactCmd) {
       set((s) => ({
         compactingBySession: { ...s.compactingBySession, [sessionId]: true },

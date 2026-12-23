@@ -108,6 +108,7 @@ export const StatusBar: React.FC = () => {
         {activeSession ? (
           <ModelSwitcherPopover
             sessionId={activeSession.id}
+            runtimeId={activeSession.runtime_id}
             sessionModelOverride={activeSession.model_override}
             compact
           />

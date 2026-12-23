@@ -114,6 +114,10 @@ func (r *CommandRouter) Handle(ctx context.Context, evt sdk.ChannelEvent) (Comma
 	case "export":
 		return r.handleExport(ctx, channelID, externalChatID, rest)
 	case "compact":
+		// External ACP runtimes (Claude Code / Codex) manage their own context window and native /compact command.
+		if r.isExternalRuntimeChat(ctx, channelID, externalChatID) {
+			return CommandResult{Handled: false}, nil
+		}
 		return r.handleCompact(ctx, channelID, externalChatID, rest)
 	case "cancel":
 		return r.handleCancel(ctx, channelID, externalChatID)
@@ -126,11 +130,32 @@ func (r *CommandRouter) Handle(ctx context.Context, evt sdk.ChannelEvent) (Comma
 	case "whoami":
 		return r.handleWhoAmI(channelID, externalChatID, senderID, evt.ChatType, evt.ThreadID), nil
 	default:
+		// In external ACP sessions, pass unrecognized /commands (e.g. /code-review, /usage, /init, ACP skills)
+		// straight through to the ACP agent rather than rejecting them as unknown Owl host commands.
+		if r.isExternalRuntimeChat(ctx, channelID, externalChatID) {
+			return CommandResult{Handled: false}, nil
+		}
 		return CommandResult{
 			Handled:   true,
 			ReplyText: fmt.Sprintf("Unknown command /%s. Use /help to list available commands.", cmdName),
 		}, nil
 	}
+}
+
+func (r *CommandRouter) isExternalRuntimeChat(ctx context.Context, channelID, externalChatID string) bool {
+	if r == nil || r.bindings == nil || r.store == nil {
+		return false
+	}
+	b, err := r.bindings.Get(ctx, channelID, externalChatID)
+	if err != nil || b == nil || strings.TrimSpace(b.SessionID) == "" {
+		return false
+	}
+	sess, err := r.store.GetSession(ctx, b.SessionID)
+	if err != nil || sess == nil {
+		return false
+	}
+	rtID := strings.TrimSpace(sess.RuntimeID)
+	return rtID != "" && rtID != sdk.DefaultRuntimeID
 }
 
 func (r *CommandRouter) handleHelp() CommandResult {

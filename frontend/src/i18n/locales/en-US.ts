@@ -223,6 +223,7 @@ export const enUS: TranslationDict = {
     channelFeishu: 'Feishu',
     channelSlack: 'Slack',
     slashCommands: 'Commands',
+    slashGroupAcpCommands: '{{runtime}} Commands',
     slashGroupSkills: 'Skills',
     slashGroupCommands: 'Commands',
     cmdDescNew: 'Create a new chat or workspace-bound task session',

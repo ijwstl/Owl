@@ -1531,6 +1531,75 @@ func (s *Store) AppendEvent(
 	return evt, nil
 }
 
+// UpdateEventPayload replaces payload_json for an existing event in place (used e.g. when streaming ACP
+// tool_call_update fills in real title/rawInput after an initial placeholder tool_call) and publishes
+// the updated event on the EventBus so live desktop clients upsert it seamlessly.
+func (s *Store) UpdateEventPayload(ctx context.Context, sessionID, eventID string, payload any) (*sdk.SessionEvent, error) {
+	if s.db == nil {
+		return nil, errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	eventID = strings.TrimSpace(eventID)
+	if sessionID == "" || eventID == "" {
+		return nil, fmt.Errorf("%w: empty session or event id", sdk.ErrNotFound)
+	}
+	payloadRaw, err := marshalEventPayload(payload)
+	if err != nil {
+		return nil, fmt.Errorf("session: marshal updated payload for %s: %w", eventID, err)
+	}
+	res, err := s.db.Writer().ExecContext(ctx, `
+		UPDATE session_events
+		SET payload_json = ?
+		WHERE id = ? AND session_id = ?
+	`, string(payloadRaw), eventID, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session: update event payload %s: %w", eventID, err)
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return nil, fmt.Errorf("%w: event %s", sdk.ErrNotFound, eventID)
+	}
+
+	var (
+		evt      sdk.SessionEvent
+		parentID sql.NullString
+		evType   string
+		pStr     string
+	)
+	if err := s.db.Reader().QueryRowContext(ctx, `
+		SELECT id, session_id, seq, parent_event_id, run_id, event_type, source_channel, payload_json, created_at
+		FROM session_events
+		WHERE id = ? AND session_id = ?
+	`, eventID, sessionID).Scan(
+		&evt.ID,
+		&evt.SessionID,
+		&evt.Seq,
+		&parentID,
+		&evt.RunID,
+		&evType,
+		&evt.SourceChannel,
+		&pStr,
+		&evt.CreatedAt,
+	); err != nil {
+		return nil, fmt.Errorf("session: reload updated event %s: %w", eventID, err)
+	}
+	evt.ParentEventID = parentID.String
+	evt.EventType = sdk.EventType(evType)
+	evt.Payload = json.RawMessage(pStr)
+
+	if s.bus != nil {
+		s.bus.Publish(BusEvent{
+			Type:      BusEventEventAppended,
+			SessionID: sessionID,
+			Payload:   &evt,
+			Timestamp: time.Now().UnixMilli(),
+		})
+	}
+	return &evt, nil
+}
+
 // ListEvents returns all events persisted for sessionID ordered by seq ASC.
 func (s *Store) ListEvents(ctx context.Context, sessionID string) ([]sdk.SessionEvent, error) {
 	if s.db == nil {

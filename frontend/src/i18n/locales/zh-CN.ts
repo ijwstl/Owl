@@ -221,6 +221,7 @@ export const zhCN = {
     channelFeishu: '飞书',
     channelSlack: 'Slack',
     slashCommands: '快捷指令',
+    slashGroupAcpCommands: '{{runtime}} 原生指令',
     slashGroupSkills: '技能 (Skills)',
     slashGroupCommands: '系统指令',
     cmdDescNew: '新建纯对话或绑定项目的任务会话',

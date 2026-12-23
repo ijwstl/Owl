@@ -28,7 +28,7 @@ func BuiltinRuntimePresets() []sdk.AgentRuntimeConfig {
 			Name:       "Claude Code",
 			Kind:       sdk.RuntimeKindACP,
 			Preset:     "claude_code",
-			Command:    "claude-code-acp",
+			Command:    "claude-agent-acp",
 			Args:       []string{},
 			Env:        map[string]string{},
 			AddDirFlag: "--add-dir",
@@ -123,6 +123,16 @@ func (d *DB) EnsureBuiltinRuntimes(ctx context.Context) error {
 		); err != nil {
 			return fmt.Errorf("storage: seed builtin runtime %s: %w", rt.ID, err)
 		}
+	}
+
+	// One-way migration for untouched legacy Claude ACP default (zed-industries/claude-code-acp -> agentclientprotocol/claude-agent-acp).
+	// User-customized commands (e.g. absolute paths) are preserved untouched.
+	if _, err := d.writer.ExecContext(ctx, `
+		UPDATE agent_runtimes
+		SET command = 'claude-agent-acp', updated_at = ?
+		WHERE id = 'acp-claude' AND command = 'claude-code-acp'
+	`, now); err != nil {
+		return fmt.Errorf("storage: migrate legacy acp-claude command: %w", err)
 	}
 	return nil
 }
