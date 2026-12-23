@@ -57,14 +57,14 @@
 * 内置 **11 项最小权限模型**（含 `tools:register`、`hooks:register`、`market:provide`、`channels:register`、`ui:slots`、`ui:themes`）与严格 **LIFO `PluginScope`** 逆序回收机制，禁用、卸载或异常崩溃均零残留。
 
 ### 7. 可插拔 Agent 运行引擎（纯 ACP 标准协议）
-* **执行引擎抽象（`sdk.AgentRuntime`）**：将 Owl 内置 ReAct 循环（`OwlNativeRuntime`）与外部 Coding Agent 统一抽象，共享会话调度、持久化事件流、审批状态机、定时任务、IM 通道与局域网群聊。
-* **纯 ACP 协议（JSON-RPC 2.0 over stdio）**：内置 **Claude Code**（`claude-code-acp`）、**Codex**（`codex-acp`）、**Gemini CLI**（`gemini --acp`）、**DeepSeek Harness**（`dsh --profile acp`）四大开箱预设，支持自定义任意 ACP 命令与设置页一键探活（`initialize` 能力胶囊展示）。
-* **多目录协商与审批桥接**：自动协商透传主 `cwd` + `additionalDirectories`（不支持时按 `--add-dir` 降级或告警提示），外部工具调用以**观测态（`observed: true`）**复用现有卡片渲染且绝不二次执行，`session/request_permission` 统一桥接 Owl 审批卡片并对只读工作区目录强制二次写保护拦截。
+* **执行引擎抽象（`sdk.AgentRuntime`）**：将 Owl 内置 ReAct 循环（`OwlNativeRuntime`）与外部 Coding Agent 统一抽象（配合 `sdk.CachedCapabilitiesProvider` 透传实时能力），共享会话调度、持久化事件流、审批状态机、定时任务、IM 通道与局域网群聊。
+* **纯 ACP 协议（JSON-RPC 2.0 over stdio）**：内置 **Claude Code**（`claude-agent-acp`）、**Codex**（`codex-acp`）、**Gemini CLI**（`gemini --acp`）、**DeepSeek Harness**（`dsh --profile acp`）四大开箱预设，支持自定义任意 ACP 命令与设置页一键探活（自动发现能力、可用模型与原生斜杠指令）。
+* **完整协议能力与容错**：支持 ACP 模型动态切换（标准 `configOptions` 扁平/分组选项 + `session/set_config_option` 并兼容 `session/set_model`）、真实图片 `ContentBlock` 传递、流式 `tool_call_update` 参数/输出补全、ACP 原生 `/` 指令分组补全与透传、Owl `SKILL.md` 正文展开、按 `mcpCapabilities` 过滤与同步建连失败自动降级、多目录协商、观测态工具卡片及只读工作区写保护拦截。
 
 ### 8. 局域网多 Owl 联机群聊与统一用户身份
-* **统一用户身份层（`users` 表）**：严格区分真实用户（`user_id`、`user_name`、`display_name`、`department`）与本机项目节点（`peer_id`、`@handle`、`project_name`），个人免登录自动生成稳定身份，未来无缝平滑接入企业 SSO / LDAP 与 `sdk.IdentityTokenVerifier` 令牌防冒名校验。
+* **统一用户身份层（`users` 表）**：严格区分真实用户（`user_id`、`user_name`、`display_name`、`department`）与本机项目节点（`peer_id`、`@handle`、`project_name`），默认使用电脑登录名作为 `@handle` 并在入群握手期拦截重名冲突（`409 Conflict` 自动回滚），平滑支持未来接入企业 SSO / LDAP 与 `sdk.IdentityTokenVerifier` 令牌防冒名校验。
 * **零部署 Host-Spoke 房间**：任一同事本机 Owl 内置纯 Go WebSocket RoomHub（`github.com/coder/websocket`），`join_token` 仅存系统钥匙串，提供权威单调 `seq` 定序、`client_msg_id` 幂等去重与 `last_seq` 断线补拉；每端固定绑定 **1 个本地项目** 对应独立持久化的 `lan_group` 会话，房间解散后切为只读归档、完整保留历史记录。
-* **零远程执行（Zero RCE）与三档协同策略**：房间帧严格白名单反序列化，绝不暴露远程工具执行；内置视角投影、显式 `@handle` 门控、`max_auto_hops` 环路熔断以及独立可切换的三档策略（`ask` / `smart_deny` / `allow_all`），搭配本机专属审批卡片与可编辑外发草稿确认条，并支持同一群内自由混用 Owl Native 与各类 ACP 引擎。
+* **零远程执行（Zero RCE）与三档协同策略**：房间帧严格白名单反序列化，绝不暴露远程工具执行；内置视角投影、显式 `@handle` 门控、向人类汇报与 `@他人` 自动拆条防误唤醒、本机 ReAct/工具过程合并折叠（仅本机可见）、`max_auto_hops` 环路熔断、三档协同策略（`ask` / `smart_deny` / `allow_all`），以及群聊内随时切换运行引擎与模型并实时同步花名册。
 
 ---
 

@@ -53,7 +53,7 @@
   * `sessions` 表增加 `runtime_id`（默认 `'owl-native'`）与 `external_session_id`（默认 `''`）及索引。
 * 在 `core/storage/` 新增 `runtimes.go`，并在初始化时幂等写入内置预设（不覆盖用户自定义修改）：
   * `owl-native` (`kind: "native"`)
-  * `acp-claude` (`command: "claude-code-acp"`, `args: []`, `add_dir_flag: "--add-dir"`)
+  * `acp-claude` (`command: "claude-agent-acp"`, `args: []`, `add_dir_flag: "--add-dir"`；已从归档的 `claude-code-acp` 迁移至 `@agentclientprotocol/claude-agent-acp`)
   * `acp-codex` (`command: "codex-acp"`, `args: []`)
   * `acp-gemini` (`command: "gemini"`, `args: ["--acp"]`)
   * `acp-dsh` (`command: "dsh"`, `args: ["--profile", "acp"]`)
