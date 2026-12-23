@@ -153,10 +153,14 @@ type sessionModelsState struct {
 	AvailableModels []sessionModelInfo `json:"availableModels,omitempty"`
 }
 
+// sessionConfigSelectOption decodes both flat SessionConfigSelectOption ({value, name})
+// and grouped SessionConfigSelectGroup ({group, name, options: [...]}) per the ACP spec.
 type sessionConfigSelectOption struct {
-	Value       string `json:"value"`
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
+	Value       string                      `json:"value,omitempty"`
+	Group       string                      `json:"group,omitempty"`
+	Name        string                      `json:"name,omitempty"`
+	Description string                      `json:"description,omitempty"`
+	Options     []sessionConfigSelectOption `json:"options,omitempty"`
 }
 
 type sessionConfigOption struct {

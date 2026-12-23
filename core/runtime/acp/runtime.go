@@ -84,6 +84,7 @@ type acpSessionHandle struct {
 	modelConfigID  string
 	configModelSet map[string]struct{}
 	legacyModelSet map[string]struct{}
+	legacyModels   []string
 	client         *StdioClient
 	caps           sdk.RuntimeCapabilities
 	mcpCaps        mcpTransportCaps
@@ -253,16 +254,24 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 		},
 	)
 
-	extSessionID, modelInfo, err := r.openOrResumeACPSession(ctx, client, caps, mcpCaps, spec, additionalPaths)
+	extSessionID, modelInfo, mcpNotice, err := r.openOrResumeACPSession(ctx, client, caps, mcpCaps, spec, additionalPaths)
 	if err != nil {
 		client.Stop()
 		return "", err
+	}
+	if mcpNotice != "" {
+		if handle.degradedNotice != "" {
+			handle.degradedNotice += "\n" + mcpNotice
+		} else {
+			handle.degradedNotice = mcpNotice
+		}
 	}
 	handle.extSessionID = extSessionID
 	handle.currentModel = modelInfo.CurrentModel
 	handle.modelConfigID = modelInfo.ModelConfigID
 	handle.configModelSet = modelInfo.ConfigModelSet
 	handle.legacyModelSet = modelInfo.LegacyModelSet
+	handle.legacyModels = modelInfo.LegacyModels
 	if modelInfo.CurrentModel != "" {
 		handle.caps.CurrentModel = modelInfo.CurrentModel
 	}
@@ -344,7 +353,7 @@ func (r *Runtime) openOrResumeACPSession(
 	mcpCaps mcpTransportCaps,
 	spec sdk.RuntimeSessionSpec,
 	additionalPaths []string,
-) (string, sessionModelDiscovery, error) {
+) (string, sessionModelDiscovery, string, error) {
 	setupCtx, cancel := context.WithTimeout(ctx, sessionSetupTimeout)
 	defer cancel()
 
@@ -371,7 +380,7 @@ func (r *Runtime) openOrResumeACPSession(
 			if resolvedID == "" {
 				resolvedID = extID
 			}
-			return resolvedID, extractSessionModels(loadRes), nil
+			return resolvedID, extractSessionModels(loadRes), "", nil
 		}
 		var resumeRes sessionNewResult
 		if err := client.Call(setupCtx, MethodSessionResume, loadParams, &resumeRes); err == nil {
@@ -379,23 +388,46 @@ func (r *Runtime) openOrResumeACPSession(
 			if resolvedID == "" {
 				resolvedID = extID
 			}
-			return resolvedID, extractSessionModels(resumeRes), nil
+			return resolvedID, extractSessionModels(resumeRes), "", nil
 		}
 	}
 
 	var newRes sessionNewResult
+	var mcpFallbackNotice string
 	if err := client.Call(setupCtx, MethodSessionNew, sessionNewParams{
 		CWD:                   spec.PrimaryCWD,
 		AdditionalDirectories: passAdditional,
 		MCPServers:            mcpServers,
 	}, &newRes); err != nil {
-		return "", sessionModelDiscovery{}, fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
+		// Some ACP runtimes (e.g. DeepSeek Harness) connect eagerly to every forwarded MCP server during session/new.
+		// If a flaky or unreachable MCP server fails setup, retry once without forwarded MCP servers and warn the user.
+		if len(mcpServers) > 0 && ctx.Err() == nil {
+			retryCtx, retryCancel := context.WithTimeout(ctx, sessionSetupTimeout)
+			var retryRes sessionNewResult
+			retryErr := client.Call(retryCtx, MethodSessionNew, sessionNewParams{
+				CWD:                   spec.PrimaryCWD,
+				AdditionalDirectories: passAdditional,
+				MCPServers:            []any{},
+			}, &retryRes)
+			retryCancel()
+			if retryErr == nil && strings.TrimSpace(retryRes.SessionID) != "" {
+				newRes = retryRes
+				mcpFallbackNotice = fmt.Sprintf(
+					"ACP 引擎（%s）初始化透传 MCP 服务失败，已自动降级为不透传 MCP 启动会话（原错误：%s）。",
+					r.cfg.Name, err.Error(),
+				)
+			} else {
+				return "", sessionModelDiscovery{}, "", fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
+			}
+		} else {
+			return "", sessionModelDiscovery{}, "", fmt.Errorf("acp %s: session/new failed: %w", r.cfg.ID, err)
+		}
 	}
 	sessionID := strings.TrimSpace(newRes.SessionID)
 	if sessionID == "" {
-		return "", sessionModelDiscovery{}, fmt.Errorf("acp %s: session/new returned empty sessionId", r.cfg.ID)
+		return "", sessionModelDiscovery{}, "", fmt.Errorf("acp %s: session/new returned empty sessionId", r.cfg.ID)
 	}
-	return sessionID, extractSessionModels(newRes), nil
+	return sessionID, extractSessionModels(newRes), mcpFallbackNotice, nil
 }
 
 func (r *Runtime) applySessionModel(ctx context.Context, handle *acpSessionHandle, modelID string) {
@@ -689,18 +721,25 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 				handle.configModelSet = discovered.ConfigModelSet
 			}
 			if discovered.CurrentModel != "" {
-				handle.currentModel = discovered.CurrentModel
-				handle.caps.CurrentModel = discovered.CurrentModel
+				// Keep richer reasoning-effort variant (e.g. "deepseek-flash[low]") when config_option_update
+				// only reports its base model id ("deepseek-flash").
+				if !strings.HasPrefix(handle.currentModel, discovered.CurrentModel+"[") {
+					handle.currentModel = discovered.CurrentModel
+					handle.caps.CurrentModel = discovered.CurrentModel
+				}
 			}
 			if len(discovered.AvailableModels) > 0 {
-				handle.caps.AvailableModels = discovered.AvailableModels
+				// Merge with session/new legacy models (e.g. Codex reasoning-effort variants) so config_option_update
+				// never wipes out models that were advertised in result.models.
+				merged := mergeUniqueStrings(handle.legacyModels, discovered.AvailableModels)
+				handle.caps.AvailableModels = merged
 			}
 			if r.cachedCaps != nil {
-				if discovered.CurrentModel != "" {
-					r.cachedCaps.CurrentModel = discovered.CurrentModel
+				if handle.caps.CurrentModel != "" {
+					r.cachedCaps.CurrentModel = handle.caps.CurrentModel
 				}
-				if len(discovered.AvailableModels) > 0 {
-					r.cachedCaps.AvailableModels = discovered.AvailableModels
+				if len(handle.caps.AvailableModels) > 0 {
+					r.cachedCaps.AvailableModels = append([]string(nil), handle.caps.AvailableModels...)
 				}
 			}
 			capsCopy := handle.caps
@@ -1404,6 +1443,7 @@ func stripAttachedImageLines(raw string) string {
 type sessionModelDiscovery struct {
 	CurrentModel    string
 	AvailableModels []string
+	LegacyModels    []string
 	ModelConfigID   string
 	ConfigModelSet  map[string]struct{}
 	LegacyModelSet  map[string]struct{}
@@ -1434,11 +1474,25 @@ func extractSessionModels(res sessionNewResult) sessionModelDiscovery {
 		}
 		for _, id := range extractModelIDs(res.Models) {
 			out.LegacyModelSet[id] = struct{}{}
+			out.LegacyModels = append(out.LegacyModels, id)
 			addModel(id)
 		}
 	}
 
-	// 2. Stable ACP session/new result.configOptions (used by Claude Agent ACP & Codex ACP).
+	// 2. Stable ACP session/new result.configOptions (flat options and grouped SessionConfigSelectGroup).
+	var collectChoices func(choices []sessionConfigSelectOption)
+	collectChoices = func(choices []sessionConfigSelectOption) {
+		for _, choice := range choices {
+			if val := strings.TrimSpace(choice.Value); val != "" {
+				out.ConfigModelSet[val] = struct{}{}
+				addModel(val)
+			}
+			if len(choice.Options) > 0 {
+				collectChoices(choice.Options)
+			}
+		}
+	}
+
 	for _, opt := range res.ConfigOptions {
 		isModelOpt := strings.EqualFold(strings.TrimSpace(opt.Category), "model") ||
 			strings.EqualFold(strings.TrimSpace(opt.ID), "model")
@@ -1451,13 +1505,25 @@ func extractSessionModels(res sessionNewResult) sessionModelDiscovery {
 		if out.CurrentModel == "" {
 			out.CurrentModel = strings.TrimSpace(opt.CurrentValue)
 		}
-		for _, choice := range opt.Options {
-			val := strings.TrimSpace(choice.Value)
-			if val == "" {
+		collectChoices(opt.Options)
+	}
+	return out
+}
+
+func mergeUniqueStrings(lists ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, list := range lists {
+		for _, item := range list {
+			item = strings.TrimSpace(item)
+			if item == "" {
 				continue
 			}
-			out.ConfigModelSet[val] = struct{}{}
-			addModel(val)
+			if _, dup := seen[item]; dup {
+				continue
+			}
+			seen[item] = struct{}{}
+			out = append(out, item)
 		}
 	}
 	return out

@@ -1196,3 +1196,79 @@ func TestACPStreamingToolUpdatesUsageAndAvailableCommands(t *testing.T) {
 		t.Fatalf("expected full ACP context window & cache metrics, got %+v", usageEvts)
 	}
 }
+
+func TestACPGroupedConfigOptionsAndConfigOptionUpdatePreservesLegacyModels(t *testing.T) {
+	// 1. Grouped SessionConfigSelectGroup (as returned by DeepSeek Harness `dsh --profile acp`).
+	raw := []byte(`{
+		"sessionId": "s-dsh",
+		"configOptions": [{
+			"id": "model",
+			"category": "model",
+			"type": "select",
+			"currentValue": "[\"deepseek-official\",\"deepseek-v4-flash\"]",
+			"options": [
+				{
+					"group": "deepseek-official",
+					"name": "DeepSeek API",
+					"options": [{"value": "[\"deepseek-official\",\"deepseek-v4-flash\"]", "name": "deepseek-v4-flash"}]
+				},
+				{
+					"group": "deepseek-account",
+					"name": "DeepSeek Account",
+					"options": [
+						{"value": "[\"deepseek-account\",\"deepseek-flash\"]", "name": "DeepSeek-V4.1-Flash"},
+						{"value": "[\"deepseek-account\",\"deepseek-v4-pro\"]", "name": "DeepSeek-V4-Pro"}
+					]
+				}
+			]
+		}]
+	}`)
+	var res sessionNewResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("unmarshal grouped configOptions: %v", err)
+	}
+	discovered := extractSessionModels(res)
+	if len(discovered.AvailableModels) != 3 {
+		t.Fatalf("expected 3 models extracted from grouped configOptions, got %+v", discovered.AvailableModels)
+	}
+	if discovered.CurrentModel != `["deepseek-official","deepseek-v4-flash"]` {
+		t.Fatalf("unexpected currentModel: %q", discovered.CurrentModel)
+	}
+
+	// 2. config_option_update must preserve legacy reasoning-effort variants (e.g. Codex [low]/[high]/[xhigh]/[max]).
+	rt := New(Options{Config: sdk.AgentRuntimeConfig{ID: "acp-codex", Name: "Codex", Kind: sdk.RuntimeKindACP}})
+	handle := &acpSessionHandle{
+		owlSessionID: "s-codex",
+		currentModel: "deepseek-flash[low]",
+		legacyModels: []string{"deepseek-flash[low]", "deepseek-flash[high]", "deepseek-flash[xhigh]", "deepseek-flash[max]"},
+		caps: sdk.RuntimeCapabilities{
+			CurrentModel:    "deepseek-flash[low]",
+			AvailableModels: []string{"deepseek-flash[low]", "deepseek-flash[high]", "deepseek-flash[xhigh]", "deepseek-flash[max]", "deepseek-flash"},
+		},
+	}
+	capsCopy := handle.caps
+	rt.cachedCaps = &capsCopy
+
+	updParams, _ := json.Marshal(sessionUpdateParams{
+		SessionID: "ext-1",
+		Update: json.RawMessage(`{
+			"sessionUpdate": "config_option_update",
+			"configOptions": [{
+				"id": "model",
+				"category": "model",
+				"type": "select",
+				"currentValue": "deepseek-flash",
+				"options": [{"value": "deepseek-flash", "name": "DeepSeek Flash"}]
+			}]
+		}`),
+	})
+	rt.handleInboundNotification(handle, MethodSessionUpdate, updParams)
+
+	cached, ok := rt.CachedCapabilities()
+	if !ok || len(cached.AvailableModels) != 5 {
+		t.Fatalf("expected config_option_update to preserve all 5 models, got %+v", cached.AvailableModels)
+	}
+	if cached.CurrentModel != "deepseek-flash[low]" {
+		t.Fatalf("expected current reasoning variant preserved, got %q", cached.CurrentModel)
+	}
+}
