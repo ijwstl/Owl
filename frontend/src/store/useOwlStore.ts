@@ -2,6 +2,21 @@ import { create } from 'zustand';
 import i18n, { getInitialLanguage, setAppLanguage } from '../i18n';
 import { owlApi, OwlApiError, saveTextFile } from '../api/client';
 import { slotRegistry } from '../slots/registry';
+import type { AttachedPathRef, InvokedSkillRef } from '../utils/messageRefs';
+
+export interface ComposerDraftFile {
+  id: string;
+  file: File;
+  isImage: boolean;
+  previewUrl?: string;
+}
+
+export interface ComposerDraftSnapshot {
+  input: string;
+  attachedPaths: AttachedPathRef[];
+  selectedSkills: InvokedSkillRef[];
+  pendingDraftFiles: ComposerDraftFile[];
+}
 import type {
   ActivePluginSlot,
   ActivePluginTheme,
@@ -219,6 +234,7 @@ export interface OwlState {
   commandNoticesBySession: Record<string, CommandNotice[]>;
   pendingDroppedFiles: DroppedFileItem[];
   compactingBySession: Record<string, boolean>;
+  composerDrafts: Record<string, ComposerDraftSnapshot>;
 
   // Workbench UI State
   activeAppView: AppView;
@@ -343,6 +359,8 @@ export interface OwlState {
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   revealWorkspaceSettings: () => void;
+  saveComposerDraft: (key: string, draft: ComposerDraftSnapshot) => void;
+  clearComposerDraft: (key: string, revokeUrls?: boolean) => void;
   setSelectedJobId: (jobId: string | null) => void;
   openJobDetails: (jobId: string, sessionId?: string) => void;
   openPromptInspector: () => void;
@@ -419,6 +437,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   commandNoticesBySession: {},
   pendingDroppedFiles: [],
   compactingBySession: {},
+  composerDrafts: {},
 
   activeAppView: 'workbench',
   activePluginAppId: null,
@@ -434,7 +453,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   toasts: [],
   notifications: [],
   notificationCenterOpen: false,
-  settingsTab: 'models',
+  settingsTab: 'runtime',
   modal: null,
   globalSearchOpen: false,
   pendingSearchJump: null,
@@ -1777,12 +1796,23 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         delete nextEvents[sessionId];
         const nextStats = { ...s.sessionStatsById };
         delete nextStats[sessionId];
+        const nextDrafts = { ...s.composerDrafts };
+        for (const k of [`session:${sessionId}`, `lan:${sessionId}`]) {
+          const old = nextDrafts[k];
+          if (old) {
+            for (const f of old.pendingDraftFiles) {
+              if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+            }
+            delete nextDrafts[k];
+          }
+        }
         const nextActive =
           s.activeSessionId === sessionId ? nextSessions[0]?.id ?? null : s.activeSessionId;
         return {
           sessions: nextSessions,
           eventsBySession: nextEvents,
           sessionStatsById: nextStats,
+          composerDrafts: nextDrafts,
           activeSessionId: nextActive,
         };
       });
@@ -2057,6 +2087,35 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       rightPanelTab: 'workspace',
       workspaceSettingsRevealTick: s.workspaceSettingsRevealTick + 1,
     })),
+  saveComposerDraft: (key, draft) =>
+    set((s) => {
+      const isEmpty =
+        !draft.input &&
+        draft.attachedPaths.length === 0 &&
+        draft.selectedSkills.length === 0 &&
+        draft.pendingDraftFiles.length === 0;
+      const next = { ...s.composerDrafts };
+      if (isEmpty) {
+        if (!(key in next)) return s;
+        delete next[key];
+      } else {
+        next[key] = draft;
+      }
+      return { composerDrafts: next };
+    }),
+  clearComposerDraft: (key, revokeUrls = false) =>
+    set((s) => {
+      const existing = s.composerDrafts[key];
+      if (!existing) return s;
+      if (revokeUrls) {
+        for (const f of existing.pendingDraftFiles) {
+          if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+        }
+      }
+      const next = { ...s.composerDrafts };
+      delete next[key];
+      return { composerDrafts: next };
+    }),
   setSelectedJobId: (jobId) => set({ selectedJobId: jobId }),
   openJobDetails: (jobId, sessionId) => {
     const sid = sessionId || get().activeSessionId;

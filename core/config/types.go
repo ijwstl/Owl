@@ -101,6 +101,8 @@ type ModelRoles struct {
 	PrimaryModel        string `json:"primary_model"`
 	LightProviderID     string `json:"light_provider_id,omitempty"`
 	LightModel          string `json:"light_model,omitempty"`
+	QuickAskProviderID  string `json:"quick_ask_provider_id,omitempty"`
+	QuickAskModel       string `json:"quick_ask_model,omitempty"`
 	EmbeddingProviderID string `json:"embedding_provider_id,omitempty"`
 	EmbeddingModel      string `json:"embedding_model,omitempty"`
 }

@@ -190,6 +190,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
         add(p.default_model);
         if (roles?.primary_provider_id === p.id) add(roles.primary_model);
         if (roles?.light_provider_id === p.id) add(roles.light_model);
+        if (roles?.quick_ask_provider_id === p.id) add(roles.quick_ask_model);
         if (active.providerId === p.id) add(active.modelId);
 
         for (const remote of providerModelsById[p.id] ?? []) {

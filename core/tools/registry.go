@@ -420,6 +420,7 @@ func RegisterBuiltinTools(reg *Registry, owlDataDir string, cfgMgr *config.Manag
 		reg.Register(NewFSEditTool(owlDataDir)),
 		reg.Register(NewFSDeleteTool(owlDataDir)),
 		reg.Register(NewShellExecTool(cfgMgr, promoter)),
+		reg.Register(NewWebSearchTool(cfgMgr)),
 	}
 	return func() error {
 		var firstErr error

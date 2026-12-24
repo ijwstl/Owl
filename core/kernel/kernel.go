@@ -928,7 +928,11 @@ func (k *Kernel) defaultModelResolver(_ context.Context, cfg *config.EffectiveCo
 				modelName = override
 				lightModel := strings.TrimSpace(cfg.Models.Roles.LightModel)
 				lightProvider := strings.TrimSpace(cfg.Models.Roles.LightProviderID)
-				if lightModel != "" && override == lightModel && lightProvider != "" {
+				qaModel := strings.TrimSpace(cfg.Models.Roles.QuickAskModel)
+				qaProvider := strings.TrimSpace(cfg.Models.Roles.QuickAskProviderID)
+				if qaModel != "" && override == qaModel && qaProvider != "" {
+					providerID = qaProvider
+				} else if lightModel != "" && override == lightModel && lightProvider != "" {
 					providerID = lightProvider
 				}
 			}

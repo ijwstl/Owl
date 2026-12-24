@@ -102,13 +102,13 @@ func TestRegistryFilteringAndDisposeFunc(t *testing.T) {
 	disposeBuiltins := RegisterBuiltinTools(reg, t.TempDir(), nil, nil)
 
 	chatSchemas := reg.SchemasForMode(sdk.SessionModeChat)
-	if len(chatSchemas) != 1 || chatSchemas[0].Name != "memory_search" {
-		t.Fatalf("expected only memory_search in Chat mode, got %+v", chatSchemas)
+	if len(chatSchemas) != 2 || chatSchemas[0].Name != "memory_search" || chatSchemas[1].Name != "web_search" {
+		t.Fatalf("expected memory_search and web_search in Chat mode, got %+v", chatSchemas)
 	}
 
 	taskSchemas := reg.SchemasForMode(sdk.SessionModeTask)
-	if len(taskSchemas) != 8 {
-		t.Fatalf("expected 8 tools in Task mode, got %d", len(taskSchemas))
+	if len(taskSchemas) != 9 {
+		t.Fatalf("expected 9 tools in Task mode, got %d", len(taskSchemas))
 	}
 
 	// Re-registering memory_search with a new instance: disposing the old registration must NOT delete the new one.

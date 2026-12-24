@@ -92,6 +92,8 @@ export interface ModelRoles {
   primary_model: string;
   light_provider_id?: string;
   light_model?: string;
+  quick_ask_provider_id?: string;
+  quick_ask_model?: string;
   embedding_provider_id?: string;
   embedding_model?: string;
 }

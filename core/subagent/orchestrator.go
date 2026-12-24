@@ -134,8 +134,8 @@ func NewOrchestrator(scheduler *session.Scheduler, jobMgr *jobs.Manager, cfgMgr 
 
 	o.RegisterProfile(Profile{
 		Name:               RoleResearch,
-		Description:        "Read-only research subagent for exploring codebases, files, and memory with isolated context.",
-		AllowedTools:       []string{"fs_read", "fs_list", "fs_search", "memory_search"},
+		Description:        "Read-only research subagent for exploring codebases, files, web, and memory with isolated context.",
+		AllowedTools:       []string{"fs_read", "fs_list", "fs_search", "memory_search", "web_search"},
 		ReadonlyOnly:       true,
 		UseLightModel:      true,
 		SystemPromptPrefix: "You are a read-only research subagent. Investigate the assigned task using only read and search tools, and return a concise, factual summary of your findings.",

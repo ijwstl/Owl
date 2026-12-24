@@ -68,21 +68,36 @@ func (k *Kernel) StreamQuickAsk(ctx context.Context, req QuickAskRequest) (<-cha
 		return nil, errors.New("quick ask: at least one user message is required")
 	}
 
-	// Build virtual session strictly for model resolution (inherits main session's model override).
+	// Resolve Quick Ask model independently from the main/ACP session so external ACP model IDs
+	// (e.g. claude-sonnet-4-6, gpt-5.4[high]) never fail against Owl's native provider.
+	// Priority: explicit req.ModelOverride (only if valid native) > QuickAsk role > Light role > Primary role.
+	cfg := k.Config.Current()
 	virtualSess := &sdk.Session{
-		Mode:          sdk.SessionModeChat,
-		ModelOverride: strings.TrimSpace(req.ModelOverride),
-		Incognito:     true,
+		Mode:      sdk.SessionModeChat,
+		Incognito: true,
+	}
+
+	if explicit := strings.TrimSpace(req.ModelOverride); explicit != "" {
+		virtualSess.ModelOverride = explicit
+	} else if cfg != nil {
+		if qaModel := strings.TrimSpace(cfg.Models.Roles.QuickAskModel); qaModel != "" {
+			if qaProv := strings.TrimSpace(cfg.Models.Roles.QuickAskProviderID); qaProv != "" {
+				virtualSess.ModelOverride = qaProv + "/" + qaModel
+			} else {
+				virtualSess.ModelOverride = qaModel
+			}
+		} else if lightModel := strings.TrimSpace(cfg.Models.Roles.LightModel); lightModel != "" {
+			if lightProv := strings.TrimSpace(cfg.Models.Roles.LightProviderID); lightProv != "" {
+				virtualSess.ModelOverride = lightProv + "/" + lightModel
+			} else {
+				virtualSess.ModelOverride = lightModel
+			}
+		}
 	}
 
 	var contextExcerpt string
 	sid := strings.TrimSpace(req.SessionID)
 	if sid != "" && k.Sessions != nil {
-		if mainSess, err := k.Sessions.GetSession(ctx, sid); err == nil && mainSess != nil {
-			if virtualSess.ModelOverride == "" {
-				virtualSess.ModelOverride = strings.TrimSpace(mainSess.ModelOverride)
-			}
-		}
 		contextExcerpt = k.buildQuickAskMainContext(ctx, sid)
 	}
 
@@ -90,7 +105,6 @@ func (k *Kernel) StreamQuickAsk(ctx context.Context, req QuickAskRequest) (<-cha
 	if resolver == nil {
 		resolver = k.defaultModelResolver
 	}
-	cfg := k.Config.Current()
 	provider, modelName, err := resolver(ctx, cfg, virtualSess)
 	if err != nil {
 		return nil, err

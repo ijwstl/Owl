@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import {
   Plus,
+  HelpCircle,
   KeyRound,
   Trash2,
   Zap,
@@ -42,6 +43,12 @@ import { Input } from '../../components/ui/input';
 import { Badge } from '../../components/ui/badge';
 import { Switch } from '../../components/ui/switch';
 import { SimpleSelect } from '../../components/ui/select';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../../components/ui/tooltip';
 import {
   Dialog,
   DialogContent,
@@ -253,6 +260,8 @@ export const ModelsSettingsTab: React.FC = () => {
     primary_model: '',
     light_provider_id: '',
     light_model: '',
+    quick_ask_provider_id: '',
+    quick_ask_model: '',
     embedding_provider_id: '',
     embedding_model: '',
   });
@@ -370,6 +379,8 @@ export const ModelsSettingsTab: React.FC = () => {
         primary_model: config.models.roles.primary_model ?? '',
         light_provider_id: config.models.roles.light_provider_id ?? '',
         light_model: config.models.roles.light_model ?? '',
+        quick_ask_provider_id: config.models.roles.quick_ask_provider_id ?? '',
+        quick_ask_model: config.models.roles.quick_ask_model ?? '',
         embedding_provider_id: config.models.roles.embedding_provider_id ?? '',
         embedding_model: config.models.roles.embedding_model ?? '',
       });
@@ -383,6 +394,7 @@ export const ModelsSettingsTab: React.FC = () => {
       const isRoleBound =
         roles.primary_provider_id === p.id ||
         roles.light_provider_id === p.id ||
+        roles.quick_ask_provider_id === p.id ||
         roles.embedding_provider_id === p.id;
       if (
         (isExpanded || isRoleBound) &&
@@ -398,6 +410,7 @@ export const ModelsSettingsTab: React.FC = () => {
     modelsByProvider,
     roles.primary_provider_id,
     roles.light_provider_id,
+    roles.quick_ask_provider_id,
     roles.embedding_provider_id,
     fetchSavedProviderModels,
   ]);
@@ -1588,12 +1601,28 @@ export const ModelsSettingsTab: React.FC = () => {
         </div>
 
         <form onSubmit={handleSaveRoles} className="space-y-4">
+          <TooltipProvider delayDuration={150}>
           <div className="grid gap-4 md:grid-cols-2">
             {/* Primary */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-ink">
-                {t('settings.models.rolePrimary')}
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label className="block text-xs font-medium text-ink">
+                  {t('settings.models.rolePrimary')}
+                </label>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      tabIndex={0}
+                      className="inline-flex items-center text-ink-muted hover:text-ink cursor-help transition-colors"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" align="start">
+                    {t('settings.models.rolePrimaryDesc')}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.primary_provider_id}
@@ -1627,9 +1656,24 @@ export const ModelsSettingsTab: React.FC = () => {
 
             {/* Light */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-ink">
-                {t('settings.models.roleLight')}
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label className="block text-xs font-medium text-ink">
+                  {t('settings.models.roleLight')}
+                </label>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      tabIndex={0}
+                      className="inline-flex items-center text-ink-muted hover:text-ink cursor-help transition-colors"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" align="start">
+                    {t('settings.models.roleLightDesc')}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.light_provider_id ?? ''}
@@ -1656,11 +1700,72 @@ export const ModelsSettingsTab: React.FC = () => {
               />
             </div>
 
+            {/* Quick Ask */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <label className="block text-xs font-medium text-ink">
+                  {t('settings.models.roleQuickAsk')}
+                </label>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      tabIndex={0}
+                      className="inline-flex items-center text-ink-muted hover:text-ink cursor-help transition-colors"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" align="start">
+                    {t('settings.models.roleQuickAskDesc')}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+              <SimpleSelect
+                disabled={rolesLocked}
+                value={roles.quick_ask_provider_id ?? ''}
+                onValueChange={(pid) => setRoles({ ...roles, quick_ask_provider_id: pid })}
+                placeholder={t('common.optional')}
+                options={[
+                  { value: '', label: t('common.optional') },
+                  ...providers.map((p) => ({ value: p.id, label: p.name || p.id })),
+                ]}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-ink-secondary">
+                {t('settings.models.defaultModel')}
+              </label>
+              <ModelPickerField
+                disabled={rolesLocked}
+                value={roles.quick_ask_model ?? ''}
+                onChange={(v) => setRoles({ ...roles, quick_ask_model: v })}
+                models={getCombinedModelsForRole(roles.quick_ask_provider_id)}
+                loading={Boolean(
+                  roles.quick_ask_provider_id && fetchingProviderId === roles.quick_ask_provider_id
+                )}
+              />
+            </div>
+
             {/* Embedding */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-ink">
-                {t('settings.models.roleEmbedding')}
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label className="block text-xs font-medium text-ink">
+                  {t('settings.models.roleEmbedding')}
+                </label>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      tabIndex={0}
+                      className="inline-flex items-center text-ink-muted hover:text-ink cursor-help transition-colors"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" align="start">
+                    {t('settings.models.roleEmbeddingDesc')}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.embedding_provider_id ?? ''}
@@ -1688,6 +1793,7 @@ export const ModelsSettingsTab: React.FC = () => {
               />
             </div>
           </div>
+          </TooltipProvider>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-hairline">
             <div className="flex items-center gap-2.5 text-xs">

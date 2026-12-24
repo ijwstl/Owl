@@ -234,7 +234,7 @@ func TestProfilesRegisterGetListAndDispose(t *testing.T) {
 	if !research.ReadonlyOnly || !research.UseLightModel {
 		t.Fatalf("unexpected research flags: %+v", research)
 	}
-	wantTools := map[string]bool{"fs_read": true, "fs_list": true, "fs_search": true, "memory_search": true}
+	wantTools := map[string]bool{"fs_read": true, "fs_list": true, "fs_search": true, "memory_search": true, "web_search": true}
 	if len(research.AllowedTools) != len(wantTools) {
 		t.Fatalf("unexpected research allowed tools: %v", research.AllowedTools)
 	}

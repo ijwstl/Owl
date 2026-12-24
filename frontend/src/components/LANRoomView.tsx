@@ -335,17 +335,51 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const resolveApproval = useOwlStore((s) => s.resolveApproval);
   const pushToast = useOwlStore((s) => s.pushToast);
+  const saveComposerDraft = useOwlStore((s) => s.saveComposerDraft);
+  const clearComposerDraft = useOwlStore((s) => s.clearComposerDraft);
 
+  const lanDraftKey = `lan:${session.id}`;
   const [rosterOpen, setRosterOpen] = useState(true);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(
+    () => useOwlStore.getState().composerDrafts[lanDraftKey]?.input ?? ''
+  );
   const [sending, setSending] = useState(false);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [busyAction, setBusyAction] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const lanDraftKeyRef = useRef(lanDraftKey);
+  const lanInputRef = useRef(input);
+  lanInputRef.current = input;
+
+  useEffect(() => {
+    const prevKey = lanDraftKeyRef.current;
+    if (prevKey !== lanDraftKey) {
+      saveComposerDraft(prevKey, {
+        input: lanInputRef.current,
+        attachedPaths: [],
+        selectedSkills: [],
+        pendingDraftFiles: [],
+      });
+      lanDraftKeyRef.current = lanDraftKey;
+      const saved = useOwlStore.getState().composerDrafts[lanDraftKey];
+      setInput(saved?.input ?? '');
+    }
+  }, [lanDraftKey, saveComposerDraft]);
+
+  useEffect(() => {
+    return () => {
+      saveComposerDraft(lanDraftKeyRef.current, {
+        input: lanInputRef.current,
+        attachedPaths: [],
+        selectedSkills: [],
+        pendingDraftFiles: [],
+      });
+    };
+  }, [saveComposerDraft]);
 
   useEffect(() => {
     void loadLANRoomBySession(session.id);
@@ -419,6 +453,8 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
     setSending(true);
     try {
       await owlApi.postLANRoomMessage(room.room_id, text);
+      lanInputRef.current = '';
+      clearComposerDraft(lanDraftKeyRef.current, false);
       setInput('');
     } catch (err) {
       pushToast({

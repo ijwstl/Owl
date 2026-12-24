@@ -379,14 +379,42 @@ export const ChatWorkspace: React.FC = () => {
   const openJobDetails = useOwlStore((s) => s.openJobDetails);
   const setPendingSearchJump = useOwlStore((s) => s.setPendingSearchJump);
   const pushToast = useOwlStore((s) => s.pushToast);
+  const saveComposerDraft = useOwlStore((s) => s.saveComposerDraft);
+  const clearComposerDraft = useOwlStore((s) => s.clearComposerDraft);
 
-  const [input, setInput] = useState('');
-  const [cursorPos, setCursorPos] = useState(0);
-  const [attachedPaths, setAttachedPaths] = useState<AttachedPathRef[]>([]);
+  const composerKey = activeSessionId
+    ? `session:${activeSessionId}`
+    : draftWorkspaceId
+    ? `draft:task:${draftWorkspaceId}`
+    : 'draft:chat';
+
+  const initialDraft = useOwlStore.getState().composerDrafts[composerKey];
+  const [input, setInput] = useState(() => initialDraft?.input ?? '');
+  const [cursorPos, setCursorPos] = useState(() => initialDraft?.input.length ?? 0);
+  const [attachedPaths, setAttachedPaths] = useState<AttachedPathRef[]>(
+    () => initialDraft?.attachedPaths ?? []
+  );
   const [pendingDraftFiles, setPendingDraftFiles] = useState<
     Array<{ id: string; file: File; isImage: boolean; previewUrl?: string }>
-  >([]);
-  const [selectedSkills, setSelectedSkills] = useState<InvokedSkillRef[]>([]);
+  >(() => initialDraft?.pendingDraftFiles ?? []);
+  const [selectedSkills, setSelectedSkills] = useState<InvokedSkillRef[]>(
+    () => initialDraft?.selectedSkills ?? []
+  );
+
+  // Live snapshot ref so session switches and view unmounts persist unsent drafts accurately.
+  const composerKeyRef = useRef(composerKey);
+  const draftStateRef = useRef({
+    input,
+    attachedPaths,
+    selectedSkills,
+    pendingDraftFiles,
+  });
+  draftStateRef.current = {
+    input,
+    attachedPaths,
+    selectedSkills,
+    pendingDraftFiles,
+  };
   const [composerHeight, setComposerHeight] = useState(148);
   const [sessionSkills, setSessionSkills] = useState<SkillRecord[]>([]);
   const [atFiles, setAtFiles] = useState<WorkspaceFileEntry[]>([]);
@@ -943,6 +971,38 @@ export const ChatWorkspace: React.FC = () => {
     [matchedItemIds, jumpToEventId]
   );
 
+  // Persist outgoing session's unsent draft & restore incoming session's isolated draft.
+  useEffect(() => {
+    const prevKey = composerKeyRef.current;
+    if (prevKey !== composerKey) {
+      saveComposerDraft(prevKey, draftStateRef.current);
+      composerKeyRef.current = composerKey;
+      const saved = useOwlStore.getState().composerDrafts[composerKey];
+      const nextInput = saved?.input ?? '';
+      setInput(nextInput);
+      setCursorPos(nextInput.length);
+      setAttachedPaths(saved?.attachedPaths ?? []);
+      setPendingDraftFiles(saved?.pendingDraftFiles ?? []);
+      setSelectedSkills(saved?.selectedSkills ?? []);
+      window.requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.style.height = 'auto';
+          if (nextInput) {
+            ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`;
+          }
+        }
+      });
+    }
+  }, [composerKey, saveComposerDraft]);
+
+  // Also save the current session's draft when navigating away from Workbench (e.g. to Settings).
+  useEffect(() => {
+    return () => {
+      saveComposerDraft(composerKeyRef.current, draftStateRef.current);
+    };
+  }, [saveComposerDraft]);
+
   useEffect(() => {
     stickyBottomRef.current = true;
     setShowScrollBottom(false);
@@ -954,14 +1014,6 @@ export const ChatWorkspace: React.FC = () => {
       if (el) el.scrollTop = el.scrollHeight;
     }
     setEditingTitle(false);
-    setAttachedPaths([]);
-    setPendingDraftFiles((prev) => {
-      for (const item of prev) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      }
-      return [];
-    });
-    setSelectedSkills([]);
     setMenuDismissedAtKey(null);
     setExpandedProcessIds({});
     setExpandedUserMsgIds({});
@@ -1428,6 +1480,15 @@ export const ChatWorkspace: React.FC = () => {
       const text = buildUserMessageContent(inputSnapshot, finalAttached, skillsSnapshot);
       if (!text.trim()) return;
 
+      const sentKey = composerKeyRef.current;
+      clearComposerDraft(sentKey, false);
+      clearComposerDraft(`session:${targetSessionId}`, false);
+      draftStateRef.current = {
+        input: '',
+        attachedPaths: [],
+        selectedSkills: [],
+        pendingDraftFiles: [],
+      };
       setInput('');
       setCursorPos(0);
       setAttachedPaths([]);
@@ -2682,11 +2743,10 @@ export const ChatWorkspace: React.FC = () => {
           </ContextMenuContent>
         </ContextMenu>
 
-        {/* Ephemeral Quick Ask ("随时问") Floating Side Dialog */}
+        {/* Ephemeral Quick Ask ("随时问") Floating Side Dialog — uses dedicated QuickAsk/Light/Primary model */}
         <QuickAskPanel
           open={quickAskOpen}
           sessionId={activeSession?.id}
-          modelOverride={activeSession ? activeSession.model_override : draftModelOverride}
           quotedText={quickAskQuote}
           focusNonce={quickAskFocusNonce}
           containerRef={conversationViewportRef}

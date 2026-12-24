@@ -45,6 +45,11 @@ export const SettingsView: React.FC = () => {
   const lockedCount = config?.locked_paths?.length ?? 0;
 
   const builtinTabs: Array<{ id: BuiltinSettingsTab; label: string; icon: React.ReactNode }> = [
+    {
+      id: 'runtime',
+      label: t('settings.tabRuntime'),
+      icon: <SlidersHorizontal className="h-4 w-4" />,
+    },
     { id: 'models', label: t('settings.tabModels'), icon: <Cpu className="h-4 w-4" /> },
     {
       id: 'agent_runtimes',
@@ -52,11 +57,6 @@ export const SettingsView: React.FC = () => {
       icon: <Bot className="h-4 w-4" />,
     },
     { id: 'channels', label: t('settings.tabChannels'), icon: <Radio className="h-4 w-4" /> },
-    {
-      id: 'runtime',
-      label: t('settings.tabRuntime'),
-      icon: <SlidersHorizontal className="h-4 w-4" />,
-    },
     {
       id: 'portability',
       label: t('settings.tabPortability'),
@@ -74,7 +74,7 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     if (!isBuiltin(activeTab) && !pluginSettingPages.some((p) => p.id === activeTab)) {
-      setActiveTab('models');
+      setActiveTab('runtime');
     }
   }, [activeTab, pluginSettingPages, setActiveTab]);
 
