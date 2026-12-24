@@ -95,18 +95,18 @@
   --owl-dur-slow: 260ms;
 }
 
-/* Comfortable root scale with live user scaling preference */
+/* Integer root scales so Tailwind rem values snap cleanly to integer CSS pixels on Windows DirectWrite/ClearType */
 html,
 html[data-font-scale='standard'] {
-  font-size: 15px;
+  font-size: 16px;
 }
 
 html[data-font-scale='large'] {
-  font-size: 16.5px;
+  font-size: 18px;
 }
 
 html[data-font-scale='xlarge'] {
-  font-size: 18px;
+  font-size: 20px;
 }
 
 /* Transparent root window surface for the frameless macOS/desktop menu-bar popover */
@@ -138,8 +138,17 @@ html.owl-tray-root #root {
     margin: 0;
     padding: 0;
     line-height: 1.6;
+  }
+
+  /* macOS Retina benefits from grayscale smoothing in dark mode; Windows DirectWrite/ClearType stays sharpest with auto */
+  html[data-os='darwin'] {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  html[data-os='windows'],
+  html[data-theme='light'] {
+    -webkit-font-smoothing: auto;
   }
 
   * {
@@ -157,10 +166,13 @@ html.owl-tray-root #root {
   }
 }
 
-/* Hard paint & selection clip boundary for chat text columns in Safari/WKWebView */
+/* Hard paint & selection clip boundary (clip-path is macOS Safari/WKWebView-only to avoid Chromium/Windows GPU text blur) */
 .owl-chat-column {
-  contain: paint;
   overflow-x: clip;
+}
+
+html[data-os='darwin'] .owl-chat-column {
+  contain: paint;
   clip-path: inset(0);
 }
 
@@ -359,22 +371,22 @@ html.owl-tray-root #root {
 @keyframes owl-dialog-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -48%) scale(0.965);
+    transform: translateY(8px) scale(0.975);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes owl-dialog-out {
   from {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
-    transform: translate(-50%, -48.5%) scale(0.975);
+    transform: translateY(6px) scale(0.98);
   }
 }
 
@@ -429,7 +441,7 @@ html.owl-tray-root #root {
 }
 
 .owl-dialog-anim[data-state='open'] {
-  animation: owl-dialog-in var(--owl-dur-base) var(--owl-ease-spring) both;
+  animation: owl-dialog-in var(--owl-dur-base) var(--owl-ease-spring) backwards;
 }
 
 .owl-dialog-anim[data-state='closed'] {
@@ -437,7 +449,7 @@ html.owl-tray-root #root {
 }
 
 .owl-popover-anim[data-state='open'] {
-  animation: owl-popover-in var(--owl-dur-fast) var(--owl-ease-spring) both;
+  animation: owl-popover-in var(--owl-dur-fast) var(--owl-ease-spring) backwards;
 }
 
 .owl-popover-anim[data-state='closed'] {

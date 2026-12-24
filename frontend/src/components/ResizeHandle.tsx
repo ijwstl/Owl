@@ -54,9 +54,9 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({
           dragging ? 'bg-ink/20' : 'bg-transparent group-hover:bg-ink/10'
         }`}
       />
-      {/* Crisp 2px visual indicator on hover / active drag */}
+      {/* Crisp 2px visual indicator on hover / active drag (integer pixel offset to avoid subpixel blur) */}
       <div
-        className={`pointer-events-none absolute inset-y-0 -left-[0.5px] w-[2px] transition-colors ${
+        className={`pointer-events-none absolute inset-y-0 -left-px w-[2px] transition-colors ${
           dragging ? 'bg-send' : 'bg-transparent group-hover:bg-hairline-strong'
         }`}
       />

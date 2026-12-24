@@ -274,6 +274,7 @@ type sessionUpdateEnvelope struct {
 	Size              int                    `json:"size,omitempty"`
 	AvailableCommands []acpAvailableCommand  `json:"availableCommands,omitempty"`
 	ConfigOptions     []sessionConfigOption  `json:"configOptions,omitempty"`
+	Meta              json.RawMessage        `json:"_meta,omitempty"`
 }
 
 type permissionOption struct {
@@ -580,6 +581,97 @@ func extractRawOutputText(raw json.RawMessage) string {
 		return pretty.String()
 	}
 	return string(trimmed)
+}
+
+// extractMetaToolOutput parses ACP `_meta` terminal payloads emitted by runtimes such as codex-acp
+// (e.g. `_meta.terminal_output_delta.data`, `_meta.terminal_output.data`, `_meta.terminal_exit.exit_code`).
+func extractMetaToolOutput(meta json.RawMessage) (delta string, snapshot string, exitCode *int) {
+	trimmed := bytes.TrimSpace(meta)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", "", nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
+		return "", "", nil
+	}
+	if rawDelta, ok := obj["terminal_output_delta"]; ok {
+		var d struct {
+			Data   string `json:"data"`
+			Output string `json:"output"`
+			Text   string `json:"text"`
+		}
+		if err := json.Unmarshal(rawDelta, &d); err == nil {
+			delta = firstNonEmptyString(d.Data, d.Output, d.Text)
+		} else {
+			var plain string
+			if err := json.Unmarshal(rawDelta, &plain); err == nil {
+				delta = plain
+			}
+		}
+	}
+	if rawOut, ok := obj["terminal_output"]; ok {
+		var o struct {
+			Data   string `json:"data"`
+			Output string `json:"output"`
+			Text   string `json:"text"`
+		}
+		if err := json.Unmarshal(rawOut, &o); err == nil {
+			snapshot = firstNonEmptyString(o.Data, o.Output, o.Text)
+		} else {
+			var plain string
+			if err := json.Unmarshal(rawOut, &plain); err == nil {
+				snapshot = plain
+			}
+		}
+	}
+	if snapshot == "" {
+		// Generic fallback for other _meta output keys (stdout/stderr/output).
+		var generic map[string]any
+		if err := json.Unmarshal(trimmed, &generic); err == nil {
+			for _, k := range []string{"formatted_output", "aggregated_output", "output"} {
+				if s, ok := generic[k].(string); ok && strings.TrimSpace(s) != "" {
+					snapshot = s
+					break
+				}
+			}
+			if snapshot == "" {
+				stdout, _ := generic["stdout"].(string)
+				stderr, _ := generic["stderr"].(string)
+				if stdout != "" || stderr != "" {
+					if stdout != "" && stderr != "" {
+						snapshot = strings.TrimRight(stdout, "\n") + "\n" + stderr
+					} else if stdout != "" {
+						snapshot = stdout
+					} else {
+						snapshot = stderr
+					}
+				}
+			}
+		}
+	}
+	if rawExit, ok := obj["terminal_exit"]; ok {
+		var ex struct {
+			ExitCode *int `json:"exit_code"`
+			Code     *int `json:"code"`
+		}
+		if err := json.Unmarshal(rawExit, &ex); err == nil {
+			if ex.ExitCode != nil {
+				exitCode = ex.ExitCode
+			} else if ex.Code != nil {
+				exitCode = ex.Code
+			}
+		}
+	}
+	return delta, snapshot, exitCode
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func convertAvailableCommands(in []acpAvailableCommand) []sdk.RuntimeCommand {

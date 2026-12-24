@@ -1272,3 +1272,53 @@ func TestACPGroupedConfigOptionsAndConfigOptionUpdatePreservesLegacyModels(t *te
 		t.Fatalf("expected current reasoning variant preserved, got %q", cached.CurrentModel)
 	}
 }
+
+func TestACPMetaTerminalOutputDeltaExtraction(t *testing.T) {
+	// Simulates codex-acp shell tool updates where stdout is carried in `_meta.terminal_output_delta.data`
+	// and exit code is in `_meta.terminal_exit.exit_code` (with empty `content`/`rawOutput`).
+	rt := New(Options{Config: sdk.AgentRuntimeConfig{ID: "acp-codex", Name: "Codex", Kind: sdk.RuntimeKindACP}})
+
+	var gotResults []sdk.RuntimeEvent
+	handle := &acpSessionHandle{
+		owlSessionID: "s-codex-meta",
+		activeTurn: &activeTurnState{
+			ctx: context.Background(),
+			sink: sdk.RuntimeEventSinkFunc(func(_ context.Context, ev sdk.RuntimeEvent) error {
+				if ev.Kind == sdk.RuntimeEventObservedToolResult {
+					gotResults = append(gotResults, ev)
+				}
+				return nil
+			}),
+			tools: make(map[string]*observedToolState),
+		},
+	}
+
+	send := func(updateJSON string) {
+		params, _ := json.Marshal(sessionUpdateParams{
+			SessionID: "ext-codex",
+			Update:    json.RawMessage(updateJSON),
+		})
+		rt.handleInboundNotification(handle, MethodSessionUpdate, params)
+	}
+
+	send(`{"sessionUpdate":"tool_call","toolCallId":"exec-1","name":"exec_command","kind":"execute","title":"echo hi","status":"in_progress","rawInput":{"command":"/bin/zsh -lc 'echo hi'"}}`)
+	send(`{"sessionUpdate":"tool_call_update","toolCallId":"exec-1","status":"in_progress","_meta":{"terminal_output_delta":{"data":"line1\n","terminal_id":"exec-1"}}}`)
+	send(`{"sessionUpdate":"tool_call_update","toolCallId":"exec-1","status":"completed","_meta":{"terminal_output_delta":{"data":"line2\n","terminal_id":"exec-1"},"terminal_exit":{"exit_code":0,"terminal_id":"exec-1"}}}`)
+
+	if len(gotResults) != 1 {
+		t.Fatalf("expected 1 observed tool result, got %d", len(gotResults))
+	}
+	if gotResults[0].Content != "line1\nline2\n" {
+		t.Fatalf("expected concatenated _meta terminal output, got %q", gotResults[0].Content)
+	}
+	if gotResults[0].IsError {
+		t.Fatalf("expected IsError=false on exit_code=0")
+	}
+
+	// Non-zero exit code with empty output should surface exit code and IsError=true.
+	send(`{"sessionUpdate":"tool_call","toolCallId":"exec-2","kind":"execute","title":"false","status":"in_progress"}`)
+	send(`{"sessionUpdate":"tool_call_update","toolCallId":"exec-2","status":"completed","_meta":{"terminal_exit":{"exit_code":1,"terminal_id":"exec-2"}}}`)
+	if len(gotResults) != 2 || gotResults[1].Content != "exit code 1" || !gotResults[1].IsError {
+		t.Fatalf("expected non-zero exit code surfaced as error, got %+v", gotResults)
+	}
+}

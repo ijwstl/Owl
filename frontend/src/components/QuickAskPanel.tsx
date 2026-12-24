@@ -498,7 +498,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
       ref={panelRef}
       style={panelStyle}
       aria-label={t('chat.quickAskTitle')}
-      className={`absolute ${dockPositionClass} ${defaultSizeClass} z-30 flex max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] min-w-[300px] min-h-[320px] flex-col rounded-2xl border bg-panel/95 shadow-2xl backdrop-blur-md owl-popover-anim ${
+      className={`absolute ${dockPositionClass} ${defaultSizeClass} z-30 flex max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] min-w-[300px] min-h-[320px] flex-col rounded-2xl border bg-panel shadow-2xl owl-popover-anim ${
         interacting
           ? 'select-none border-brand/60 ring-1 ring-brand/35 shadow-2xl'
           : 'border-hairline-strong'

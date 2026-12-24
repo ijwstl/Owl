@@ -74,7 +74,7 @@ export const App: React.FC = () => {
 
   const handleResizeSidebar = useCallback((deltaX: number) => {
     setSidebarWidth((prev) => {
-      const next = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, prev + deltaX));
+      const next = Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, prev + deltaX)));
       try {
         window.localStorage.setItem('owl.sidebarWidth', String(next));
       } catch {
@@ -86,7 +86,7 @@ export const App: React.FC = () => {
 
   const handleResizeDetails = useCallback((deltaX: number) => {
     setDetailsWidth((prev) => {
-      const next = Math.min(DETAILS_MAX, Math.max(DETAILS_MIN, prev + deltaX));
+      const next = Math.round(Math.min(DETAILS_MAX, Math.max(DETAILS_MIN, prev + deltaX)));
       try {
         window.localStorage.setItem('owl.detailsWidth', String(next));
       } catch {
@@ -116,6 +116,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-font-scale', fontScale);
   }, [fontScale]);
+
+  useEffect(() => {
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+    const plat = typeof navigator !== 'undefined' ? (navigator.platform || '').toLowerCase() : '';
+    const detected =
+      plat.includes('mac') || ua.includes('macintosh')
+        ? 'darwin'
+        : plat.includes('win') || ua.includes('windows')
+        ? 'windows'
+        : 'linux';
+    document.documentElement.setAttribute('data-os', detected);
+  }, []);
 
   // Global keyboard shortcut: Cmd/Ctrl + Shift + F opens cross-session Global Search
   useEffect(() => {

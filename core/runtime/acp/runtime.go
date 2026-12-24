@@ -62,6 +62,7 @@ type observedToolState struct {
 	kind     string
 	rawInput json.RawMessage
 	output   string
+	exitCode *int
 	finished bool
 }
 
@@ -790,6 +791,7 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 			rawInput = append(json.RawMessage(nil), upd.RawInput...)
 		}
 		initialOutput := extractToolUpdateOutput(upd.Content, upd.RawOutput)
+		metaDelta, metaSnapshot, metaExit := extractMetaToolOutput(upd.Meta)
 
 		turn.mu.Lock()
 		st := turn.tools[callID]
@@ -806,6 +808,14 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 		}
 		if initialOutput != "" {
 			st.output = mergeToolOutput(st.output, initialOutput)
+		}
+		if metaDelta != "" {
+			st.output += metaDelta
+		} else if metaSnapshot != "" {
+			st.output = mergeToolOutput(st.output, metaSnapshot)
+		}
+		if metaExit != nil {
+			st.exitCode = metaExit
 		}
 		effectiveArgs := buildObservedToolArgs(st.title, st.kind, st.rawInput, upd.Locations)
 		effectiveKind := st.kind
@@ -830,6 +840,7 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 		status := strings.ToLower(strings.TrimSpace(upd.Status))
 		isTerminal := status == "completed" || status == "failed" || status == "cancelled"
 		chunkOut := extractToolUpdateOutput(upd.Content, upd.RawOutput)
+		metaDelta, metaSnapshot, metaExit := extractMetaToolOutput(upd.Meta)
 
 		turn.mu.Lock()
 		st := turn.tools[callID]
@@ -853,6 +864,14 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 		if chunkOut != "" {
 			st.output = mergeToolOutput(st.output, chunkOut)
 		}
+		if metaDelta != "" {
+			st.output += metaDelta
+		} else if metaSnapshot != "" {
+			st.output = mergeToolOutput(st.output, metaSnapshot)
+		}
+		if metaExit != nil {
+			st.exitCode = metaExit
+		}
 
 		toolName := firstNonEmpty(st.title, st.kind, "acp_tool")
 		effectiveKind := st.kind
@@ -862,6 +881,7 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 			st.finished = true
 		}
 		finalOut := st.output
+		finalExit := st.exitCode
 		turn.mu.Unlock()
 
 		// Re-emit observed tool call whenever streaming ACP updates fill in real title / rawInput (e.g. Claude Code Bash args).
@@ -883,7 +903,11 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 		}
 
 		if strings.TrimSpace(finalOut) == "" {
-			finalOut = status
+			if finalExit != nil && *finalExit != 0 {
+				finalOut = fmt.Sprintf("exit code %d", *finalExit)
+			} else {
+				finalOut = status
+			}
 		}
 
 		_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
@@ -895,7 +919,7 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 			ToolStatus: status,
 			Arguments:  effectiveArgs,
 			Content:    finalOut,
-			IsError:    status == "failed" || status == "cancelled",
+			IsError:    status == "failed" || status == "cancelled" || (finalExit != nil && *finalExit != 0),
 			Observed:   true,
 		})
 

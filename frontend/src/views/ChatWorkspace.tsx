@@ -1810,7 +1810,7 @@ export const ChatWorkspace: React.FC = () => {
       >
         {/* In-Conversation Search Bar (Cmd/Ctrl + F) */}
         {chatSearchOpen && (
-          <div className="absolute right-10 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-hairline-strong bg-elevated/95 px-2.5 py-1.5 shadow-xl backdrop-blur select-none">
+          <div className="absolute right-10 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-hairline-strong bg-elevated px-2.5 py-1.5 shadow-xl select-none">
             <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             <input
               ref={chatSearchInputRef}
@@ -2709,18 +2709,20 @@ export const ChatWorkspace: React.FC = () => {
         {/* Floating Rounded Composer (aligned pixel-for-pixel with message column above; right-[6px] clears scrollbar) */}
         <div className="pointer-events-none absolute bottom-0 left-0 right-[6px] z-20 px-8 sm:px-10 pb-4 pt-8 bg-gradient-to-t from-canvas via-canvas/90 to-transparent select-none">
           <div ref={composerShellRef} className="pointer-events-auto relative mx-auto w-full max-w-[820px]">
-            {/* Floating Scroll-to-Bottom Button hovering cleanly above the floating composer */}
+            {/* Floating Scroll-to-Bottom Button hovering cleanly above the floating composer (flex centered, no -translate-x-1/2 subpixel shift) */}
             {showScrollBottom && (
-              <button
-                type="button"
-                onClick={scrollToBottom}
-                title={t('chat.scrollToBottom')}
-                aria-label={t('chat.scrollToBottom')}
-                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-elevated/95 px-3 py-1.5 text-xs font-medium text-ink shadow-lg backdrop-blur hover:bg-hover transition-colors select-none"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-                <span>{t('chat.scrollToBottom')}</span>
-              </button>
+              <div className="pointer-events-none absolute bottom-full inset-x-0 mb-2.5 z-10 flex justify-center">
+                <button
+                  type="button"
+                  onClick={scrollToBottom}
+                  title={t('chat.scrollToBottom')}
+                  aria-label={t('chat.scrollToBottom')}
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-elevated px-3 py-1.5 text-xs font-medium text-ink shadow-lg hover:bg-hover transition-colors select-none"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                  <span>{t('chat.scrollToBottom')}</span>
+                </button>
+              </div>
             )}
           {/* Unified `/` (Skills + Slash Commands) & `@` (Workspace/Local Files) Autocomplete Popover */}
           {activeTrigger && (autocompleteOptions.length > 0 || loadingAtFiles) && (

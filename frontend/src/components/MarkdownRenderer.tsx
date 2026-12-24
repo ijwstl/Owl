@@ -248,7 +248,7 @@ const CodeBlock: React.FC<CodeBlockProps> = React.memo(({ lang, code, highlightQ
           )}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3.5 font-mono text-[0.84rem] leading-relaxed text-[#e6e8ec] select-text cursor-text">
+      <pre className="overflow-x-auto p-3.5 font-mono text-[0.8125rem] leading-relaxed text-[#e6e8ec] select-text cursor-text">
         <code>{renderedCode}</code>
       </pre>
     </div>
@@ -360,7 +360,61 @@ function renderInline(text: string, highlightQuery = '', enableFileChips = true)
 
 const BLOCK_START_REGEX = /^(#{1,6}\s+|---+$|>|\s*[-*•]\s+|\s*\d+\.\s+)/;
 
-function parseMarkdownToNodes(content: string, highlightQuery = ''): React.ReactNode[] {
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.includes('-')) return false;
+  // Require at least one pipe or a multi-column dash separator; only allow |, :, -, and spaces.
+  if (!trimmed.includes('|')) return false;
+  if (!/^\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?$/.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+function isTableStart(lines: string[], idx: number): boolean {
+  if (idx < 0 || idx + 1 >= lines.length) return false;
+  const header = lines[idx].trim();
+  if (!header || !header.includes('|')) return false;
+  return isTableSeparatorLine(lines[idx + 1]);
+}
+
+function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells: string[] = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && i + 1 < s.length && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+      continue;
+    }
+    if (s[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += s[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableAlignments(sepLine: string): Array<'left' | 'center' | 'right'> {
+  return splitTableRow(sepLine).map((cell) => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+}
+
+function parseMarkdownToNodes(rawContent: string, highlightQuery = ''): React.ReactNode[] {
+  // Normalize CRLF/CR line endings so block and table regexes behave identically on Windows & macOS
+  const content = rawContent.replace(/\r\n?/g, '\n');
+
   // Split by fenced code blocks first so code is preserved verbatim
   const segments: Array<{ type: 'text' | 'code'; lang?: string; body: string }> = [];
   const fenceRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)(?:```|$)/g;
@@ -478,31 +532,34 @@ function parseMarkdownToNodes(content: string, highlightQuery = ''): React.React
         continue;
       }
 
-      // Simple Markdown table
-      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
+      // GFM Markdown table (works with or without a blank line before the header row)
+      if (isTableStart(lines, i)) {
         const startIdx = i;
-        const headerCells = line
-          .split('|')
-          .map((c) => c.trim())
-          .filter(Boolean);
+        const headerCells = splitTableRow(lines[i]);
+        const alignments = parseTableAlignments(lines[i + 1]);
         i += 2;
         const rows: string[][] = [];
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-          rows.push(
-            lines[i]
-              .split('|')
-              .map((c) => c.trim())
-              .filter(Boolean)
-          );
+        while (i < lines.length && lines[i].trim() !== '' && lines[i].includes('|')) {
+          const parsedRow = splitTableRow(lines[i]);
+          while (parsedRow.length < headerCells.length) {
+            parsedRow.push('');
+          }
+          rows.push(parsedRow.slice(0, Math.max(headerCells.length, parsedRow.length)));
           i++;
         }
+        const alignCls = (colIdx: number) =>
+          alignments[colIdx] === 'right'
+            ? 'text-right'
+            : alignments[colIdx] === 'center'
+            ? 'text-center'
+            : 'text-left';
         blocks.push(
           <div key={startIdx} className="overflow-x-auto my-2 rounded-lg border border-hairline">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-panel border-b border-hairline">
                   {headerCells.map((hc, hi) => (
-                    <th key={hi} className="px-2.5 py-1.5 font-medium text-ink-secondary">
+                    <th key={hi} className={`px-2.5 py-1.5 font-medium text-ink-secondary ${alignCls(hi)}`}>
                       {renderInline(hc, highlightQuery)}
                     </th>
                   ))}
@@ -512,7 +569,7 @@ function parseMarkdownToNodes(content: string, highlightQuery = ''): React.React
                 {rows.map((r, ri) => (
                   <tr key={ri} className="border-b border-hairline last:border-0">
                     {r.map((cell, ci) => (
-                      <td key={ci} className="px-2.5 py-1.5 text-ink">
+                      <td key={ci} className={`px-2.5 py-1.5 text-ink ${alignCls(ci)}`}>
                         {renderInline(cell, highlightQuery)}
                       </td>
                     ))}
@@ -525,13 +582,14 @@ function parseMarkdownToNodes(content: string, highlightQuery = ''): React.React
         continue;
       }
 
-      // Paragraph (with guaranteed forward progress guard so streaming partial tokens can never hang)
+      // Paragraph (stop before block starters AND GFM table starts even when no blank line separates them)
       const startIdx = i;
       const paraLines: string[] = [];
       while (
         i < lines.length &&
         lines[i].trim() !== '' &&
-        !BLOCK_START_REGEX.test(lines[i])
+        !BLOCK_START_REGEX.test(lines[i]) &&
+        !isTableStart(lines, i)
       ) {
         paraLines.push(lines[i]);
         i++;
@@ -569,7 +627,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     }
 
     return (
-      <div className="owl-prose space-y-2.5 text-[0.96rem] leading-[1.68] text-ink break-words cursor-text">
+      <div className="owl-prose space-y-2.5 text-[0.9375rem] leading-[1.68] text-ink break-words cursor-text">
         {rendered}
         {streaming && <span className="owl-stream-cursor" />}
       </div>
