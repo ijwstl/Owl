@@ -350,3 +350,75 @@ func TestIsProtectedMemoryPath(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceSortOrderAndReorder(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	mgr := NewManager(db)
+
+	dir1 := filepath.Join(t.TempDir(), "p1")
+	dir2 := filepath.Join(t.TempDir(), "p2")
+	dir3 := filepath.Join(t.TempDir(), "p3")
+	for _, d := range []string{dir1, dir2, dir3} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// Newly created projects should appear at the top of the list.
+	ws1, err := mgr.Create(ctx, "First", "", []string{dir1})
+	if err != nil {
+		t.Fatalf("Create ws1: %v", err)
+	}
+	ws2, err := mgr.Create(ctx, "Second", "", []string{dir2})
+	if err != nil {
+		t.Fatalf("Create ws2: %v", err)
+	}
+	ws3, err := mgr.Create(ctx, "Third", "", []string{dir3})
+	if err != nil {
+		t.Fatalf("Create ws3: %v", err)
+	}
+
+	assertOrder := func(want ...string) {
+		t.Helper()
+		list, err := mgr.List(ctx)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(list) != len(want) {
+			t.Fatalf("got %d workspaces, want %d", len(list), len(want))
+		}
+		for i, id := range want {
+			if list[i].ID != id {
+				t.Fatalf("index %d: got %s (%s), want %s", i, list[i].ID, list[i].Name, id)
+			}
+		}
+	}
+
+	assertOrder(ws3.ID, ws2.ID, ws1.ID)
+
+	// Toggling project memory or updating metadata must NOT jump the workspace to the top.
+	if _, err := mgr.SetMemoryConfig(ctx, ws1.ID, false, sdk.MemoryStorageAppData); err != nil {
+		t.Fatalf("SetMemoryConfig ws1: %v", err)
+	}
+	if _, err := mgr.Update(ctx, ws2.ID, "Second Renamed", "desc"); err != nil {
+		t.Fatalf("Update ws2: %v", err)
+	}
+	assertOrder(ws3.ID, ws2.ID, ws1.ID)
+
+	// Explicit Reorder persists custom ordering and ignores unknown/duplicate IDs.
+	reordered, err := mgr.Reorder(ctx, []string{ws1.ID, "nonexistent", ws3.ID, ws1.ID})
+	if err != nil {
+		t.Fatalf("Reorder: %v", err)
+	}
+	if len(reordered) != 3 || reordered[0].ID != ws1.ID || reordered[1].ID != ws3.ID || reordered[2].ID != ws2.ID {
+		t.Fatalf("unexpected reordered list: %+v", reordered)
+	}
+	assertOrder(ws1.ID, ws3.ID, ws2.ID)
+
+	// Another SetMemoryConfig on the last workspace still preserves custom order.
+	if _, err := mgr.SetMemoryConfig(ctx, ws2.ID, false, sdk.MemoryStorageWorkspaceDotOwl); err != nil {
+		t.Fatalf("SetMemoryConfig ws2: %v", err)
+	}
+	assertOrder(ws1.ID, ws3.ID, ws2.ID)
+}

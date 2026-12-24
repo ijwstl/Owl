@@ -28,7 +28,7 @@
 * **四大原生协议 + 20+ 厂商预置**：原生支持 OpenAI Compatible、Anthropic、Google Gemini、Ollama；支持按模型配置任意整数上下文窗口、思考强度调节，以及截图粘贴/文件拖放多模态视觉理解。
 * **完整会话操控能力**：支持**纯对话**与**多目录绑定项目任务**双模式（可平滑升级）、会话置顶、呼吸状态灯、标题+正文全局检索（`Cmd/Ctrl+Shift+F`）、会话内搜索（`Cmd/Ctrl+F`）、会话分支 Fork、事务级 `/rewind` 撤回与 `/compact` 上下文压缩。
 * **「随时问」临时侧边浮窗**：在对话区右键选中内容或任意位置呼出临时追问浮窗，支持 8 向自由拖拽缩放与左右停靠，只读附带主对话上下文、纯文本零工具流式回答、严格零 SQLite 写入，关闭或切换主会话即刻销毁。
-* **桌面端深度打磨**：VS Code 风格项目文件树、代码/图片/SVG/视频 `206 Range` 多介质内联预览、多标签内置 `@xterm/xterm` 真终端、macOS 菜单栏实时浮窗，以及专属 **Owl 琥珀-曜石（Amber-Obsidian）** 亮/暗双色视觉体系与主题工作室。
+* **桌面端深度打磨**：左侧项目长按拖动排序、沉浸式 Native/ACP 会话引擎图标与品牌自适应切换器底色；右侧 VS Code 风格 4 分区可折叠拖拽「项目」面板（项目设置 / 文件目录 / Git & SVN 变更与提交 / 提交历史与 SVG Git Graph）、统一外框代码/Diff/图片/SVG/视频 `206 Range` 预览（支持 `Cmd/Ctrl+F` 页内搜索）、多标签内置 `@xterm/xterm` 真终端、macOS 菜单栏实时浮窗，以及专属 **Owl 琥珀-曜石（Amber-Obsidian）** 亮/暗双色视觉体系与主题工作室。
 
 ### 3. 四阶段工具权限门控与无人值守定时任务
 * **精细化交互审批流**：按会话支持**默认确认 / 智能模式（自动放行常规文件编辑与只读安全 Shell）/ 全部允许**三种策略；审批单持久化入库、重启不丢，支持桌面端弹窗与 IM 消息卡片双向同步审批。
@@ -183,7 +183,8 @@ Owl/
 │   ├── plugin/             # 插件管理器、LIFO PluginScope 与双向 stdio JSON-RPC 2.0 运行时
 │   ├── jobs/               # 后台长耗时任务管理与异步回调唤醒
 │   ├── terminal/           # 跨平台内置多标签 PTY 终端
-│   └── storage/            # 纯 Go SQLite WAL 引擎（001-008 迁移）与 OS Keychain 封装
+│   ├── vcs/                # 纯 Go Git & SVN 版本控制集成（变更/暂存/提交/历史/Diff）
+│   └── storage/            # 纯 Go SQLite WAL 引擎（001-009 迁移）与 OS Keychain 封装
 ├── builtin/                # 内置飞书、Telegram、QQ、局域网群聊、桌面渠道适配器与默认市场
 ├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui 桌面前端
 └── docs/                   # 架构图与插件开发文档

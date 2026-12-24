@@ -178,9 +178,89 @@ export interface Workspace {
   description: string;
   memory_enabled: boolean;
   memory_storage_mode: MemoryStorageMode;
+  sort_order?: number;
   paths?: WorkspacePath[];
   created_at: number;
   updated_at: number;
+}
+
+// ---- Version Control (Git & SVN Read-Only) ----
+
+export type VCSKind = 'git' | 'svn';
+
+export interface VCSRepoInfo {
+  path_id: string;
+  name: string;
+  root_path: string;
+  repo_root: string;
+  kind: VCSKind;
+  branch?: string;
+  revision?: string;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+  readonly?: boolean;
+  tool_missing?: boolean;
+  error?: string;
+}
+
+export interface VCSCommitResult {
+  hash?: string;
+  summary?: string;
+}
+
+export interface VCSChangeEntry {
+  path: string;
+  orig_path?: string;
+  status: string;
+  section: 'staged' | 'unstaged' | 'untracked' | 'conflicted' | string;
+}
+
+export interface VCSStatusResult {
+  repo: VCSRepoInfo;
+  changes: VCSChangeEntry[];
+}
+
+export interface VCSRefBadge {
+  name: string;
+  kind: 'head' | 'branch' | 'remote' | 'tag' | string;
+}
+
+export interface VCSCommitEntry {
+  hash: string;
+  short_hash: string;
+  parents: string[];
+  refs?: VCSRefBadge[];
+  author: string;
+  author_email?: string;
+  timestamp: number;
+  subject: string;
+  body?: string;
+}
+
+export interface VCSHistoryResult {
+  repo: VCSRepoInfo;
+  commits: VCSCommitEntry[];
+  has_more: boolean;
+}
+
+export interface VCSCommitFileChange {
+  path: string;
+  orig_path?: string;
+  status: string;
+}
+
+export interface VCSCommitDetail {
+  commit: VCSCommitEntry;
+  files: VCSCommitFileChange[];
+  truncated?: boolean;
+}
+
+export interface VCSDiffResult {
+  path: string;
+  diff: string;
+  truncated?: boolean;
+  is_binary?: boolean;
 }
 
 // ---- Sessions & Append-only Event Stream ----

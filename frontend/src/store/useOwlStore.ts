@@ -239,11 +239,13 @@ export interface OwlState {
   globalSearchOpen: boolean;
   pendingSearchJump: { sessionId: string; eventId?: string; query?: string } | null;
   filePreviewTarget: FilePreviewTarget | null;
+  workspaceSettingsRevealTick: number;
 
   // Actions: Bootstrap & Connection
   bootstrap: () => Promise<void>;
   refreshConfig: () => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
+  reorderWorkspaces: (workspaceIds: string[]) => Promise<void>;
   refreshSessions: () => Promise<void>;
   refreshSessionStats: (sessionId: string) => Promise<void>;
   refreshApprovals: (sessionId?: string) => Promise<void>;
@@ -340,6 +342,7 @@ export interface OwlState {
   setActivePluginAppId: (id: string | null) => void;
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
+  revealWorkspaceSettings: () => void;
   setSelectedJobId: (jobId: string | null) => void;
   openJobDetails: (jobId: string, sessionId?: string) => void;
   openPromptInspector: () => void;
@@ -422,6 +425,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   rightPanelOpen: false,
   rightPanelTab: 'jobs',
   selectedJobId: null,
+  workspaceSettingsRevealTick: 0,
   theme: getInitialTheme(),
   activeThemeId: getInitialThemeId(),
   customThemeCSS: getInitialCustomThemeCSS(),
@@ -570,6 +574,36 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       });
     } catch {
       // ignore
+    }
+  },
+
+  reorderWorkspaces: async (workspaceIds) => {
+    const prev = get().workspaces;
+    const byId = new Map(prev.map((w) => [w.id, w]));
+    const next: Workspace[] = [];
+    const seen = new Set<string>();
+    for (const id of workspaceIds) {
+      const ws = byId.get(id);
+      if (ws && !seen.has(id)) {
+        seen.add(id);
+        next.push(ws);
+      }
+    }
+    for (const ws of prev) {
+      if (!seen.has(ws.id)) {
+        seen.add(ws.id);
+        next.push(ws);
+      }
+    }
+    set({ workspaces: next });
+    try {
+      const persisted = await owlApi.reorderWorkspaces(next.map((w) => w.id));
+      if (persisted.length > 0) {
+        set({ workspaces: persisted });
+      }
+    } catch {
+      set({ workspaces: prev });
+      void get().refreshWorkspaces();
     }
   },
 
@@ -2017,6 +2051,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       if (sid) void get().refreshJobs(sid);
     }
   },
+  revealWorkspaceSettings: () =>
+    set((s) => ({
+      rightPanelOpen: true,
+      rightPanelTab: 'workspace',
+      workspaceSettingsRevealTick: s.workspaceSettingsRevealTick + 1,
+    })),
   setSelectedJobId: (jobId) => set({ selectedJobId: jobId }),
   openJobDetails: (jobId, sessionId) => {
     const sid = sessionId || get().activeSessionId;

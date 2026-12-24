@@ -29,8 +29,12 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  GitBranch,
+  History,
   Pencil,
   Puzzle,
+  Search,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -45,6 +49,60 @@ import { Input } from './ui/input';
 import { SimpleSelect } from './ui/select';
 import { TerminalPanel } from './TerminalPanel';
 import { WorkspaceFileTree } from './WorkspaceFileTree';
+import {
+  useWorkspaceVCS,
+  WorkspaceVCSChangesBody,
+  WorkspaceVCSHistoryBody,
+} from './WorkspaceVCSPanels';
+import { WorkspaceVCSDiffModal } from './WorkspaceVCSDiffModal';
+
+type ProjectPaneId = 'settings' | 'files' | 'changes' | 'history';
+
+const PROJECT_PANE_IDS: ProjectPaneId[] = ['settings', 'files', 'changes', 'history'];
+const PROJECT_PANES_STORAGE_KEY = 'owl.projectPanes.v1';
+const MIN_PROJECT_PANE_PX = 84;
+
+const DEFAULT_PANE_OPEN: Record<ProjectPaneId, boolean> = {
+  settings: false,
+  files: true,
+  changes: true,
+  history: true,
+};
+
+const DEFAULT_PANE_WEIGHTS: Record<ProjectPaneId, number> = {
+  settings: 28,
+  files: 42,
+  changes: 24,
+  history: 32,
+};
+
+function readPersistedProjectPanes(): {
+  open: Record<ProjectPaneId, boolean>;
+  weights: Record<ProjectPaneId, number>;
+} {
+  try {
+    const raw = window.localStorage.getItem(PROJECT_PANES_STORAGE_KEY);
+    if (!raw) return { open: { ...DEFAULT_PANE_OPEN }, weights: { ...DEFAULT_PANE_WEIGHTS } };
+    const parsed = JSON.parse(raw) as {
+      open?: Partial<Record<ProjectPaneId, boolean>>;
+      weights?: Partial<Record<ProjectPaneId, number>>;
+    };
+    const open: Record<ProjectPaneId, boolean> = { ...DEFAULT_PANE_OPEN };
+    const weights: Record<ProjectPaneId, number> = { ...DEFAULT_PANE_WEIGHTS };
+    for (const id of PROJECT_PANE_IDS) {
+      if (typeof parsed.open?.[id] === 'boolean') {
+        open[id] = parsed.open[id]!;
+      }
+      const w = parsed.weights?.[id];
+      if (typeof w === 'number' && Number.isFinite(w) && w > 1) {
+        weights[id] = w;
+      }
+    }
+    return { open, weights };
+  } catch {
+    return { open: { ...DEFAULT_PANE_OPEN }, weights: { ...DEFAULT_PANE_WEIGHTS } };
+  }
+}
 
 const LAYER_BAR_CLASSES: Record<string, string> = {
   P0: 'bg-zinc-400',
@@ -85,6 +143,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const refreshWorkspaces = useOwlStore((s) => s.refreshWorkspaces);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
   const pushToast = useOwlStore((s) => s.pushToast);
+  const workspaceSettingsRevealTick = useOwlStore((s) => s.workspaceSettingsRevealTick);
 
   const [capabilities, setCapabilities] = useState<SessionCapabilities | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
@@ -127,19 +186,77 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const logContainerRef = useRef<HTMLPreElement | null>(null);
   const stickyLogBottomRef = useRef(true);
 
-  // Draggable vertical split ratio between workspace config (top) and VS Code-style file tree (bottom)
-  const [wsSplitRatio, setWsSplitRatio] = useState<number>(() => {
-    try {
-      const raw = window.localStorage.getItem('owl.workspaceSplitRatio');
-      const parsed = raw ? parseFloat(raw) : NaN;
-      if (!Number.isNaN(parsed)) return Math.min(0.75, Math.max(0.22, parsed));
-    } catch {
-      // ignore
-    }
-    return 0.44;
+  // VS Code-style 4-pane vertical accordion state for the Project tab
+  const initialProjectPanes = useMemo(() => readPersistedProjectPanes(), []);
+  const [paneOpen, setPaneOpen] = useState<Record<ProjectPaneId, boolean>>(
+    initialProjectPanes.open
+  );
+  const [paneWeights, setPaneWeights] = useState<Record<ProjectPaneId, number>>(
+    initialProjectPanes.weights
+  );
+  const [draggingPaneSash, setDraggingPaneSash] = useState<ProjectPaneId | null>(null);
+  const paneElRefs = useRef<Record<ProjectPaneId, HTMLDivElement | null>>({
+    settings: null,
+    files: null,
+    changes: null,
+    history: null,
   });
-  const [draggingWsSplit, setDraggingWsSplit] = useState(false);
-  const wsContainerRef = useRef<HTMLDivElement | null>(null);
+  const paneDragStateRef = useRef<{
+    upperId: ProjectPaneId;
+    lowerId: ProjectPaneId;
+    startY: number;
+    startUpperH: number;
+    startLowerH: number;
+    startUpperW: number;
+    startLowerW: number;
+  } | null>(null);
+  const paneWeightsRef = useRef(paneWeights);
+  paneWeightsRef.current = paneWeights;
+  const paneOpenRef = useRef(paneOpen);
+  paneOpenRef.current = paneOpen;
+
+  // Embedded WorkspaceFileTree controls hosted in the Files pane header
+  const [fileTreeSearchOpen, setFileTreeSearchOpen] = useState(false);
+  const [fileTreeCollapseSignal, setFileTreeCollapseSignal] = useState(0);
+  const [fileTreeRefreshSignal, setFileTreeRefreshSignal] = useState(0);
+  const [fileTreeLoading, setFileTreeLoading] = useState(false);
+
+  const persistProjectPanes = useCallback(
+    (nextOpen: Record<ProjectPaneId, boolean>, nextWeights: Record<ProjectPaneId, number>) => {
+      try {
+        window.localStorage.setItem(
+          PROJECT_PANES_STORAGE_KEY,
+          JSON.stringify({ open: nextOpen, weights: nextWeights })
+        );
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
+  const toggleProjectPane = useCallback(
+    (id: ProjectPaneId) => {
+      setPaneOpen((prev) => {
+        const next = { ...prev, [id]: !prev[id] };
+        persistProjectPanes(next, paneWeightsRef.current);
+        return next;
+      });
+    },
+    [persistProjectPanes]
+  );
+
+  // Auto-expand the Project Settings pane when triggered via sidebar "Project Settings" context menu
+  useEffect(() => {
+    if (workspaceSettingsRevealTick > 0) {
+      setPaneOpen((prev) => {
+        if (prev.settings) return prev;
+        const next = { ...prev, settings: true };
+        persistProjectPanes(next, paneWeightsRef.current);
+        return next;
+      });
+    }
+  }, [workspaceSettingsRevealTick, persistProjectPanes]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -154,6 +271,8 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
         : null,
     [workspaces, effectiveWorkspaceId]
   );
+
+  const vcs = useWorkspaceVCS(activeWorkspace, rightPanelOpen && rightPanelTab === 'workspace');
 
   useEffect(() => {
     setEditingWsMeta(false);
@@ -260,45 +379,67 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
     [draggingJobsSplit]
   );
 
-  const handleWsSplitPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const container = wsContainerRef.current;
-    if (!container) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDraggingWsSplit(true);
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-  }, []);
-
-  const handleWsSplitPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!draggingWsSplit || !wsContainerRef.current) return;
-      const rect = wsContainerRef.current.getBoundingClientRect();
-      if (rect.height <= 0) return;
-      const next = Math.min(0.75, Math.max(0.22, (e.clientY - rect.top) / rect.height));
-      setWsSplitRatio(next);
-      try {
-        window.localStorage.setItem('owl.workspaceSplitRatio', next.toFixed(3));
-      } catch {
-        // ignore
-      }
+  const handlePaneSashPointerDown = useCallback(
+    (upperId: ProjectPaneId, lowerId: ProjectPaneId, e: React.PointerEvent<HTMLDivElement>) => {
+      const upperEl = paneElRefs.current[upperId];
+      const lowerEl = paneElRefs.current[lowerId];
+      if (!upperEl || !lowerEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const startUpperH = upperEl.getBoundingClientRect().height;
+      const startLowerH = lowerEl.getBoundingClientRect().height;
+      paneDragStateRef.current = {
+        upperId,
+        lowerId,
+        startY: e.clientY,
+        startUpperH,
+        startLowerH,
+        startUpperW: paneWeightsRef.current[upperId],
+        startLowerW: paneWeightsRef.current[lowerId],
+      };
+      setDraggingPaneSash(lowerId);
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
     },
-    [draggingWsSplit]
+    []
   );
 
-  const handleWsSplitPointerUp = useCallback(
+  const handlePaneSashPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const st = paneDragStateRef.current;
+    if (!st) return;
+    const totalH = st.startUpperH + st.startLowerH;
+    if (totalH <= MIN_PROJECT_PANE_PX * 2) return;
+    const deltaY = e.clientY - st.startY;
+    const nextUpperH = Math.min(
+      totalH - MIN_PROJECT_PANE_PX,
+      Math.max(MIN_PROJECT_PANE_PX, st.startUpperH + deltaY)
+    );
+    const totalW = st.startUpperW + st.startLowerW;
+    const nextUpperW = Math.max(4, (totalW * nextUpperH) / totalH);
+    const nextLowerW = Math.max(4, totalW - nextUpperW);
+    setPaneWeights((prev) => ({
+      ...prev,
+      [st.upperId]: nextUpperW,
+      [st.lowerId]: nextLowerW,
+    }));
+  }, []);
+
+  const handlePaneSashPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!draggingWsSplit) return;
-      setDraggingWsSplit(false);
+      if (!paneDragStateRef.current) return;
+      paneDragStateRef.current = null;
+      setDraggingPaneSash(null);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
+      persistProjectPanes(paneOpenRef.current, paneWeightsRef.current);
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {
         // ignore
       }
     },
-    [draggingWsSplit]
+    [persistProjectPanes]
   );
 
   const loadCapabilities = useCallback(async () => {
@@ -943,7 +1084,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
           )}
         </div>
 
-        {/* TAB 3: Workspace Paths (Top) & VS Code-Style Project File Explorer (Bottom) */}
+        {/* TAB 3: VS Code-Style 4-Pane Collapsible & Resizable Project View */}
         <div
           className={
             rightPanelTab === 'workspace'
@@ -957,248 +1098,535 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
               <p className="text-sm text-ink-secondary">{t('details.noWorkspaceBound')}</p>
             </div>
           ) : (
-            <div ref={wsContainerRef} className="flex flex-1 flex-col min-h-0 overflow-hidden">
-              {/* Upper Half: Project Metadata, Mounted Folders & Memory Settings */}
-              <div
-                style={{ flexBasis: `${Math.round(wsSplitRatio * 100)}%` }}
-                className="min-h-[120px] shrink-0 overflow-y-auto p-3 space-y-3.5"
-              >
-                <div className="rounded-lg border border-hairline bg-elevated p-3 space-y-2">
-                  {editingWsMeta ? (
-                    <form onSubmit={handleSaveWsMeta} className="space-y-2.5">
-                      <div className="space-y-1">
-                        <label className="block text-[11px] text-ink-muted">
-                          {t('sidebar.projectNameLabel')}
-                        </label>
-                        <Input
-                          autoFocus
-                          required
-                          value={wsNameDraft}
-                          onChange={(e) => setWsNameDraft(e.target.value)}
-                          placeholder={t('sidebar.projectNamePlaceholder')}
-                          className="h-8 text-xs"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="block text-[11px] text-ink-muted">
-                          {t('sidebar.projectDescLabel')}
-                        </label>
-                        <Input
-                          value={wsDescDraft}
-                          onChange={(e) => setWsDescDraft(e.target.value)}
-                          placeholder={t('sidebar.projectDescPlaceholder')}
-                          className="h-8 text-xs"
-                        />
-                      </div>
-                      <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={wsBusy}
-                          onClick={() => {
-                            setEditingWsMeta(false);
-                            setWsNameDraft(activeWorkspace.name);
-                            setWsDescDraft(activeWorkspace.description ?? '');
-                          }}
-                          className="h-7 px-2.5 text-xs"
-                        >
-                          {t('common.cancel')}
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={wsBusy || !wsNameDraft.trim()}
-                          className="h-7 px-2.5 text-xs"
-                        >
-                          {wsBusy ? t('common.saving') : t('common.save')}
-                        </Button>
-                      </div>
-                    </form>
-                  ) : (
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1">
-                        <h4 className="text-sm font-semibold text-ink truncate">
-                          {activeWorkspace.name}
-                        </h4>
-                        {activeWorkspace.description && (
-                          <p className="text-xs text-ink-secondary">{activeWorkspace.description}</p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWsNameDraft(activeWorkspace.name);
-                          setWsDescDraft(activeWorkspace.description ?? '');
-                          setEditingWsMeta(true);
-                        }}
-                        title={t('details.editWorkspaceMeta')}
-                        className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors shrink-0"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+            (() => {
+              const findPrevOpenPane = (id: ProjectPaneId): ProjectPaneId | null => {
+                const idx = PROJECT_PANE_IDS.indexOf(id);
+                for (let i = idx - 1; i >= 0; i--) {
+                  if (paneOpen[PROJECT_PANE_IDS[i]]) return PROJECT_PANE_IDS[i];
+                }
+                return null;
+              };
 
-                {/* Mounted Folders */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-ink-muted">
-                      {t('details.workspacePathsTitle')} ({activeWorkspace.paths?.length ?? 0})
-                    </span>
-                    <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
-                      <Switch checked={newPathReadonly} onCheckedChange={setNewPathReadonly} />
-                      <span>{t('common.readonly')}</span>
-                    </label>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    {(activeWorkspace.paths ?? []).map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <Badge variant={p.readonly ? 'warning' : 'success'}>
-                            {p.readonly ? t('common.readonly') : t('common.readwrite')}
-                          </Badge>
-                          <p className="font-mono text-xs text-ink truncate" title={p.path}>
-                            {p.path}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenPathFolder(p.id)}
-                          title={t('sidebar.openFolder')}
-                          className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover transition-colors"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePathReadonly(p.id, !p.readonly)}
-                          title={p.readonly ? t('common.readwrite') : t('common.readonly')}
-                          className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover"
-                        >
-                          {p.readonly ? (
-                            <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                          ) : (
-                            <Unlock className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRemovePath(p.id)}
-                          title={t('common.delete')}
-                          className="p-1.5 text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 rounded hover:bg-hover"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={pickingFolder}
-                    onClick={() => void handlePickAndAddFolders()}
-                    className="w-full justify-center border-dashed border-hairline-strong"
+              const renderPaneSash = (paneId: ProjectPaneId) => {
+                if (!paneOpen[paneId]) return null;
+                const prevOpen = findPrevOpenPane(paneId);
+                if (!prevOpen) return null;
+                const isDragging = draggingPaneSash === paneId;
+                return (
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label={t('details.resizeWorkspaceSplit')}
+                    onPointerDown={(e) => handlePaneSashPointerDown(prevOpen, paneId, e)}
+                    onPointerMove={handlePaneSashPointerMove}
+                    onPointerUp={handlePaneSashPointerUp}
+                    onPointerCancel={handlePaneSashPointerUp}
+                    className={`group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center transition-colors select-none ${
+                      isDragging ? 'bg-amber-500/40' : 'bg-hairline/40 hover:bg-amber-500/30'
+                    }`}
                   >
-                    <FolderPlus className="h-3.5 w-3.5" />
-                    <span>
-                      {pickingFolder ? t('sidebar.pickingFolders') : t('details.addFolderBtn')}
-                    </span>
-                  </Button>
-
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowManualPath((v) => !v)}
-                      className="text-xs text-ink-muted hover:text-ink underline-offset-2 hover:underline"
-                    >
-                      {t('sidebar.manualPathToggle')}
-                    </button>
-                    {showManualPath && (
-                      <form onSubmit={handleAddManualPath} className="mt-2 flex items-center gap-2">
-                        <Input
-                          value={manualPathInput}
-                          onChange={(e) => setManualPathInput(e.target.value)}
-                          placeholder={t('sidebar.manualPathPlaceholder')}
-                          className="font-mono text-xs h-8"
-                        />
-                        <Button
-                          type="submit"
-                          variant="secondary"
-                          size="sm"
-                          disabled={wsBusy || !manualPathInput.trim()}
-                        >
-                          {t('common.add')}
-                        </Button>
-                      </form>
-                    )}
-                  </div>
-                </div>
-
-                {/* Project Memory Governance */}
-                <div className="space-y-2 border-t border-hairline pt-3">
-                  <span className="text-xs font-medium text-ink-muted">
-                    {t('details.workspaceMemoryTitle')}
-                  </span>
-
-                  <div className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3 py-2">
-                    <span className="text-xs text-ink">{t('details.workspaceMemoryEnabled')}</span>
-                    <Switch
-                      checked={activeWorkspace.memory_enabled}
-                      onCheckedChange={(checked) =>
-                        void handleUpdateWsMemory({ memory_enabled: checked })
-                      }
+                    <span
+                      className={`h-0.5 w-8 rounded-full transition-colors ${
+                        isDragging
+                          ? 'bg-amber-500'
+                          : 'bg-ink-muted/30 group-hover:bg-amber-500/80'
+                      }`}
                     />
                   </div>
+                );
+              };
 
-                  <SimpleSelect
-                    value={activeWorkspace.memory_storage_mode}
-                    onValueChange={(v) =>
-                      void handleUpdateWsMemory({
-                        memory_storage_mode: v as MemoryStorageMode,
-                      })
-                    }
-                    className="h-8 text-xs"
-                    options={[
-                      { value: 'app_data', label: t('details.storageModeAppData') },
-                      { value: 'workspace_dot_owl', label: t('details.storageModeDotOwl') },
-                    ]}
-                  />
+              const openPaneCount = PROJECT_PANE_IDS.filter((id) => paneOpen[id]).length;
+              const paneFlexStyle = (id: ProjectPaneId): React.CSSProperties | undefined => {
+                if (!paneOpen[id]) return undefined;
+                if (openPaneCount === 1) return { flex: '1 1 0%', minHeight: 0 };
+                return {
+                  flexGrow: paneWeights[id],
+                  flexShrink: 1,
+                  flexBasis: 0,
+                  minHeight: MIN_PROJECT_PANE_PX,
+                };
+              };
+
+              const changesCount = vcs.status?.changes.length ?? 0;
+
+              return (
+                <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+                  {/* PANE 1: Project Settings */}
+                  <div
+                    ref={(el) => {
+                      paneElRefs.current.settings = el;
+                    }}
+                    style={paneFlexStyle('settings')}
+                    className={`flex flex-col overflow-hidden ${
+                      paneOpen.settings ? '' : 'shrink-0'
+                    }`}
+                  >
+                    <div
+                      onClick={() => toggleProjectPane('settings')}
+                      className="flex h-[28px] shrink-0 cursor-pointer items-center justify-between gap-1.5 border-b border-hairline-strong/70 bg-rail dark:bg-elevated px-2.5 select-none hover:bg-hover transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {paneOpen.settings ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        )}
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
+                          {t('details.paneProjectSettings')}
+                        </span>
+                        <span className="truncate text-[11px] text-ink-muted">
+                          {activeWorkspace.name}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                        {activeWorkspace.paths?.length ?? 0}
+                      </span>
+                    </div>
+
+                    {paneOpen.settings && (
+                      <div className="flex-1 min-h-0 overflow-y-auto bg-canvas/85 dark:bg-sidebar/40 p-3 space-y-3.5">
+                        <div className="rounded-lg border border-hairline bg-elevated p-3 space-y-2">
+                          {editingWsMeta ? (
+                            <form onSubmit={handleSaveWsMeta} className="space-y-2.5">
+                              <div className="space-y-1">
+                                <label className="block text-[11px] text-ink-muted">
+                                  {t('sidebar.projectNameLabel')}
+                                </label>
+                                <Input
+                                  autoFocus
+                                  required
+                                  value={wsNameDraft}
+                                  onChange={(e) => setWsNameDraft(e.target.value)}
+                                  placeholder={t('sidebar.projectNamePlaceholder')}
+                                  className="h-8 text-xs"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label className="block text-[11px] text-ink-muted">
+                                  {t('sidebar.projectDescLabel')}
+                                </label>
+                                <Input
+                                  value={wsDescDraft}
+                                  onChange={(e) => setWsDescDraft(e.target.value)}
+                                  placeholder={t('sidebar.projectDescPlaceholder')}
+                                  className="h-8 text-xs"
+                                />
+                              </div>
+                              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={wsBusy}
+                                  onClick={() => {
+                                    setEditingWsMeta(false);
+                                    setWsNameDraft(activeWorkspace.name);
+                                    setWsDescDraft(activeWorkspace.description ?? '');
+                                  }}
+                                  className="h-7 px-2.5 text-xs"
+                                >
+                                  {t('common.cancel')}
+                                </Button>
+                                <Button
+                                  type="submit"
+                                  size="sm"
+                                  disabled={wsBusy || !wsNameDraft.trim()}
+                                  className="h-7 px-2.5 text-xs"
+                                >
+                                  {wsBusy ? t('common.saving') : t('common.save')}
+                                </Button>
+                              </div>
+                            </form>
+                          ) : (
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <h4 className="text-sm font-semibold text-ink truncate">
+                                  {activeWorkspace.name}
+                                </h4>
+                                {activeWorkspace.description && (
+                                  <p className="text-xs text-ink-secondary">
+                                    {activeWorkspace.description}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWsNameDraft(activeWorkspace.name);
+                                  setWsDescDraft(activeWorkspace.description ?? '');
+                                  setEditingWsMeta(true);
+                                }}
+                                title={t('details.editWorkspaceMeta')}
+                                className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink transition-colors shrink-0"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Mounted Folders */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-medium text-ink-muted">
+                              {t('details.workspacePathsTitle')} ({activeWorkspace.paths?.length ?? 0})
+                            </span>
+                            <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
+                              <Switch checked={newPathReadonly} onCheckedChange={setNewPathReadonly} />
+                              <span>{t('common.readonly')}</span>
+                            </label>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {(activeWorkspace.paths ?? []).map((p) => (
+                              <div
+                                key={p.id}
+                                className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <Badge variant={p.readonly ? 'warning' : 'success'}>
+                                    {p.readonly ? t('common.readonly') : t('common.readwrite')}
+                                  </Badge>
+                                  <p className="font-mono text-xs text-ink truncate" title={p.path}>
+                                    {p.path}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenPathFolder(p.id)}
+                                  title={t('sidebar.openFolder')}
+                                  className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover transition-colors"
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleTogglePathReadonly(p.id, !p.readonly)}
+                                  title={p.readonly ? t('common.readwrite') : t('common.readonly')}
+                                  className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-hover"
+                                >
+                                  {p.readonly ? (
+                                    <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                                  ) : (
+                                    <Unlock className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemovePath(p.id)}
+                                  title={t('common.delete')}
+                                  className="p-1.5 text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 rounded hover:bg-hover"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={pickingFolder}
+                            onClick={() => void handlePickAndAddFolders()}
+                            className="w-full justify-center border-dashed border-hairline-strong"
+                          >
+                            <FolderPlus className="h-3.5 w-3.5" />
+                            <span>
+                              {pickingFolder ? t('sidebar.pickingFolders') : t('details.addFolderBtn')}
+                            </span>
+                          </Button>
+
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setShowManualPath((v) => !v)}
+                              className="text-xs text-ink-muted hover:text-ink underline-offset-2 hover:underline"
+                            >
+                              {t('sidebar.manualPathToggle')}
+                            </button>
+                            {showManualPath && (
+                              <form onSubmit={handleAddManualPath} className="mt-2 flex items-center gap-2">
+                                <Input
+                                  value={manualPathInput}
+                                  onChange={(e) => setManualPathInput(e.target.value)}
+                                  placeholder={t('sidebar.manualPathPlaceholder')}
+                                  className="font-mono text-xs h-8"
+                                />
+                                <Button
+                                  type="submit"
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={wsBusy || !manualPathInput.trim()}
+                                >
+                                  {t('common.add')}
+                                </Button>
+                              </form>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Project Memory Governance */}
+                        <div className="space-y-2 border-t border-hairline pt-3">
+                          <span className="text-xs font-medium text-ink-muted">
+                            {t('details.workspaceMemoryTitle')}
+                          </span>
+
+                          <div className="flex items-center justify-between rounded-lg border border-hairline bg-elevated px-3 py-2">
+                            <span className="text-xs text-ink">{t('details.workspaceMemoryEnabled')}</span>
+                            <Switch
+                              checked={activeWorkspace.memory_enabled}
+                              onCheckedChange={(checked) =>
+                                void handleUpdateWsMemory({ memory_enabled: checked })
+                              }
+                            />
+                          </div>
+
+                          <SimpleSelect
+                            value={activeWorkspace.memory_storage_mode}
+                            onValueChange={(v) =>
+                              void handleUpdateWsMemory({
+                                memory_storage_mode: v as MemoryStorageMode,
+                              })
+                            }
+                            className="h-8 text-xs"
+                            options={[
+                              { value: 'app_data', label: t('details.storageModeAppData') },
+                              { value: 'workspace_dot_owl', label: t('details.storageModeDotOwl') },
+                            ]}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {renderPaneSash('files')}
+
+                  {/* PANE 2: File Explorer */}
+                  <div
+                    ref={(el) => {
+                      paneElRefs.current.files = el;
+                    }}
+                    style={paneFlexStyle('files')}
+                    className={`flex flex-col overflow-hidden ${paneOpen.files ? '' : 'shrink-0'}`}
+                  >
+                    <div
+                      onClick={() => toggleProjectPane('files')}
+                      className="flex h-[28px] shrink-0 cursor-pointer items-center justify-between gap-1.5 border-b border-hairline-strong/70 bg-rail dark:bg-elevated px-2.5 select-none hover:bg-hover transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {paneOpen.files ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        )}
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
+                          {t('details.fileTreeTitle')}
+                        </span>
+                      </div>
+                      {paneOpen.files && (
+                        <div
+                          className="flex items-center gap-0.5 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setFileTreeSearchOpen((v) => !v)}
+                            title={t('details.fileTreeFilter')}
+                            className={`rounded p-1 transition-colors ${
+                              fileTreeSearchOpen
+                                ? 'bg-active text-ink'
+                                : 'text-ink-muted hover:bg-hover hover:text-ink'
+                            }`}
+                          >
+                            <Search className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFileTreeCollapseSignal((n) => n + 1)}
+                            title={t('details.fileTreeCollapseAll')}
+                            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                          >
+                            <ChevronsDownUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={fileTreeLoading}
+                            onClick={() => setFileTreeRefreshSignal((n) => n + 1)}
+                            title={t('common.refresh')}
+                            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${fileTreeLoading ? 'animate-spin' : ''}`}
+                            />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {paneOpen.files && (
+                      <WorkspaceFileTree
+                        workspace={activeWorkspace}
+                        sessionId={activeSessionId}
+                        hideHeader
+                        externalSearchOpen={fileTreeSearchOpen}
+                        collapseSignal={fileTreeCollapseSignal}
+                        refreshSignal={fileTreeRefreshSignal}
+                        onLoadingChange={setFileTreeLoading}
+                      />
+                    )}
+                  </div>
+
+                  {renderPaneSash('changes')}
+
+                  {/* PANE 3: Version Control Changes (Git & SVN) */}
+                  <div
+                    ref={(el) => {
+                      paneElRefs.current.changes = el;
+                    }}
+                    style={paneFlexStyle('changes')}
+                    className={`flex flex-col overflow-hidden ${paneOpen.changes ? '' : 'shrink-0'}`}
+                  >
+                    <div
+                      onClick={() => toggleProjectPane('changes')}
+                      className="flex h-[28px] shrink-0 cursor-pointer items-center justify-between gap-1.5 border-b border-hairline-strong/70 bg-rail dark:bg-elevated px-2.5 select-none hover:bg-hover transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {paneOpen.changes ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        )}
+                        <GitBranch className="h-3 w-3 text-ink-muted shrink-0" />
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
+                          {t('vcs.paneChanges')}
+                        </span>
+                        {changesCount > 0 && (
+                          <span className="rounded-full bg-amber-500/20 px-1.5 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+                            {changesCount}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {vcs.activeRepo && !paneOpen.changes && (
+                          <span className="text-[10px] font-mono text-ink-muted truncate max-w-[90px]">
+                            {vcs.activeRepo.branch || vcs.activeRepo.revision}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={vcs.statusLoading || vcs.reposLoading}
+                          onClick={() => {
+                            if (vcs.repos.length === 0) {
+                              void vcs.refreshRepos();
+                            } else {
+                              void vcs.refreshStatus();
+                            }
+                          }}
+                          title={t('common.refresh')}
+                          className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${
+                              vcs.statusLoading || vcs.reposLoading ? 'animate-spin' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {paneOpen.changes && (
+                      <div className="flex-1 min-h-0 overflow-hidden bg-canvas/85 dark:bg-sidebar/40">
+                        <WorkspaceVCSChangesBody vcs={vcs} />
+                      </div>
+                    )}
+                  </div>
+
+                  {renderPaneSash('history')}
+
+                  {/* PANE 4: Commit History & Git Graph */}
+                  <div
+                    ref={(el) => {
+                      paneElRefs.current.history = el;
+                    }}
+                    style={paneFlexStyle('history')}
+                    className={`flex flex-col overflow-hidden ${paneOpen.history ? '' : 'shrink-0'}`}
+                  >
+                    <div
+                      onClick={() => toggleProjectPane('history')}
+                      className="flex h-[28px] shrink-0 cursor-pointer items-center justify-between gap-1.5 border-b border-hairline-strong/70 bg-rail dark:bg-elevated px-2.5 select-none hover:bg-hover transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {paneOpen.history ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
+                        )}
+                        <History className="h-3 w-3 text-ink-muted shrink-0" />
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
+                          {vcs.activeRepo?.kind === 'git'
+                            ? t('vcs.paneHistoryGraph')
+                            : t('vcs.paneHistory')}
+                        </span>
+                      </div>
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {vcs.activeRepo?.kind === 'git' && paneOpen.history && (
+                          <button
+                            type="button"
+                            onClick={() => vcs.setAllBranches(!vcs.allBranches)}
+                            title={
+                              vcs.allBranches
+                                ? t('vcs.scopeAllBranchesHint')
+                                : t('vcs.scopeCurrentBranchHint')
+                            }
+                            className="rounded border border-hairline bg-elevated px-1.5 py-0.5 text-[10px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
+                          >
+                            {vcs.allBranches
+                              ? t('vcs.scopeAllBranches')
+                              : t('vcs.scopeCurrentBranch')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={vcs.historyLoading || vcs.reposLoading}
+                          onClick={() => {
+                            if (vcs.repos.length === 0) {
+                              void vcs.refreshRepos();
+                            } else {
+                              void vcs.refreshHistory();
+                            }
+                          }}
+                          title={t('common.refresh')}
+                          className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${
+                              vcs.historyLoading || vcs.reposLoading ? 'animate-spin' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {paneOpen.history && (
+                      <div className="flex-1 min-h-0 overflow-hidden bg-canvas/85 dark:bg-sidebar/40">
+                        <WorkspaceVCSHistoryBody workspaceId={activeWorkspace.id} vcs={vcs} />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Unified Read-Only Diff Preview Modal for both Changes & History */}
+                  <WorkspaceVCSDiffModal state={vcs.diffModal} onClose={vcs.closeDiffModal} />
                 </div>
-              </div>
-
-              {/* Draggable Horizontal Splitter */}
-              <div
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label={t('details.resizeWorkspaceSplit')}
-                onPointerDown={handleWsSplitPointerDown}
-                onPointerMove={handleWsSplitPointerMove}
-                onPointerUp={handleWsSplitPointerUp}
-                onPointerCancel={handleWsSplitPointerUp}
-                className={`group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center border-y border-hairline transition-colors select-none ${
-                  draggingWsSplit ? 'bg-active' : 'bg-panel hover:bg-hover'
-                }`}
-              >
-                <span
-                  className={`h-0.5 w-10 rounded-full transition-colors ${
-                    draggingWsSplit
-                      ? 'bg-ink'
-                      : 'bg-ink-muted/40 group-hover:bg-ink-muted'
-                  }`}
-                />
-              </div>
-
-              {/* Lower Half: VS Code-Style Project File Tree Explorer */}
-              <WorkspaceFileTree workspace={activeWorkspace} sessionId={activeSessionId} />
-            </div>
+              );
+            })()
           )}
         </div>
 

@@ -32,8 +32,7 @@ export function getFileExt(filename: string): string {
 }
 
 /**
- * Crisp language & file-type inline icon matching Antigravity / Codex desktop chips.
- * Strictly adheres to Owl's Zinc/Obsidian palette.
+ * Crisp language & file-type inline icon with high contrast in both light and dark themes.
  */
 export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename, className = 'h-3.5 w-3.5' }) => {
   const ext = getFileExt(filename);
@@ -41,7 +40,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
   switch (ext) {
     case 'go':
       return (
-        <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-cyan-400`} fill="none" aria-hidden="true">
+        <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-cyan-700 dark:text-cyan-400`} fill="none" aria-hidden="true">
           <path
             d="M3.5 9.5h3.5M2.5 12h4M4 14.5h3"
             stroke="currentColor"
@@ -56,7 +55,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'tsx':
     case 'jsx':
       return (
-        <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-sky-400`} fill="none" aria-hidden="true">
+        <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-sky-700 dark:text-sky-400`} fill="none" aria-hidden="true">
           <circle cx="12" cy="12" r="1.9" fill="currentColor" />
           <ellipse cx="12" cy="12" rx="9" ry="3.6" stroke="currentColor" strokeWidth="1.5" />
           <ellipse
@@ -85,7 +84,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'cts':
       return (
         <span
-          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-blue-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-blue-400"
+          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-blue-600/15 dark:bg-blue-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-blue-700 dark:text-blue-400"
           aria-hidden="true"
         >
           TS
@@ -97,7 +96,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'cjs':
       return (
         <span
-          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-amber-400/20 px-0.5 font-mono text-[9px] font-bold leading-none text-amber-400"
+          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-amber-600/15 dark:bg-amber-400/20 px-0.5 font-mono text-[9px] font-bold leading-none text-amber-700 dark:text-amber-400"
           aria-hidden="true"
         >
           JS
@@ -107,7 +106,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'py':
       return (
         <span
-          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-sky-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-sky-400"
+          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-sky-600/15 dark:bg-sky-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-sky-700 dark:text-sky-400"
           aria-hidden="true"
         >
           PY
@@ -117,7 +116,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'rs':
       return (
         <span
-          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-orange-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-orange-400"
+          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-orange-600/15 dark:bg-orange-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-orange-700 dark:text-orange-400"
           aria-hidden="true"
         >
           RS
@@ -126,17 +125,17 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
 
     case 'json':
     case 'jsonc':
-      return <Braces className={`${className} shrink-0 text-amber-400`} aria-hidden="true" />;
+      return <Braces className={`${className} shrink-0 text-amber-700 dark:text-amber-400`} aria-hidden="true" />;
 
     case 'sql':
-      return <Database className={`${className} shrink-0 text-emerald-400`} aria-hidden="true" />;
+      return <Database className={`${className} shrink-0 text-emerald-700 dark:text-emerald-400`} aria-hidden="true" />;
 
     case 'sh':
     case 'bash':
     case 'zsh':
     case 'ps1':
     case 'makefile':
-      return <Terminal className={`${className} shrink-0 text-emerald-400`} aria-hidden="true" />;
+      return <Terminal className={`${className} shrink-0 text-emerald-700 dark:text-emerald-400`} aria-hidden="true" />;
 
     case 'yaml':
     case 'yml':
@@ -144,14 +143,14 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'ini':
     case 'env':
     case 'conf':
-      return <Settings2 className={`${className} shrink-0 text-amber-400`} aria-hidden="true" />;
+      return <Settings2 className={`${className} shrink-0 text-amber-700 dark:text-amber-400`} aria-hidden="true" />;
 
     case 'css':
     case 'scss':
     case 'less':
       return (
         <span
-          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-cyan-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-cyan-400"
+          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-cyan-600/15 dark:bg-cyan-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-cyan-700 dark:text-cyan-400"
           aria-hidden="true"
         >
           #
@@ -164,7 +163,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'xml':
       return (
         <span
-          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-orange-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-orange-400"
+          className="inline-flex h-3.5 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] bg-orange-600/15 dark:bg-orange-500/20 px-0.5 font-mono text-[9px] font-bold leading-none text-orange-700 dark:text-orange-400"
           aria-hidden="true"
         >
           &lt;&gt;
@@ -175,7 +174,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'mdx':
     case 'markdown':
     case 'txt':
-      return <FileText className={`${className} shrink-0 text-sky-400`} aria-hidden="true" />;
+      return <FileText className={`${className} shrink-0 text-sky-700 dark:text-sky-400`} aria-hidden="true" />;
 
     case 'png':
     case 'jpg':
@@ -185,7 +184,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'bmp':
     case 'ico':
     case 'avif':
-      return <ImageIcon className={`${className} shrink-0 text-emerald-500 dark:text-emerald-400`} aria-hidden="true" />;
+      return <ImageIcon className={`${className} shrink-0 text-emerald-700 dark:text-emerald-400`} aria-hidden="true" />;
 
     case 'mp4':
     case 'm4v':
@@ -194,10 +193,10 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
     case 'ogv':
     case 'mkv':
     case 'avi':
-      return <Film className={`${className} shrink-0 text-sky-500 dark:text-sky-400`} aria-hidden="true" />;
+      return <Film className={`${className} shrink-0 text-sky-700 dark:text-sky-400`} aria-hidden="true" />;
 
     default:
-      return <FileCode2 className={`${className} shrink-0 text-zinc-400`} aria-hidden="true" />;
+      return <FileCode2 className={`${className} shrink-0 text-zinc-600 dark:text-zinc-400`} aria-hidden="true" />;
   }
 });
 

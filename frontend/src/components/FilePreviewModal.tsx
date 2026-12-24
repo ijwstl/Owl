@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   FileWarning,
   FolderOpen,
   Loader2,
+  Search,
   X,
   ZoomIn,
   ZoomOut,
@@ -19,6 +20,11 @@ import type { FilePreviewResult } from '../types/owl';
 import { FileTypeIcon } from './FileTypeIcon';
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
 import { Badge } from './ui/badge';
+import {
+  CodeSearchBar,
+  computeLineMatches,
+  renderHighlightedLine,
+} from './CodeSearchBar';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -59,7 +65,15 @@ export const FilePreviewModal: React.FC = () => {
   const [mediaLoadError, setMediaLoadError] = useState(false);
   const [svgViewMode, setSvgViewMode] = useState<'preview' | 'source'>('preview');
 
+  // In-modal Ctrl/Cmd+F search state
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [focusNonce, setFocusNonce] = useState(0);
+
   const highlightLineRef = useRef<HTMLTableRowElement | null>(null);
+  const activeMarkRef = useRef<HTMLElement | null>(null);
 
   const resolvedSessionId = target?.sessionId || activeSessionId || undefined;
   const resolvedWorkspaceId = useMemo(() => {
@@ -143,6 +157,57 @@ export const FilePreviewModal: React.FC = () => {
     if (!showTextCode || !data) return [];
     return data.content.split('\n');
   }, [showTextCode, data]);
+
+  const { matchesByLine, totalMatches } = useMemo(
+    () => computeLineMatches(lines, searchOpen ? searchQuery : '', caseSensitive),
+    [lines, searchOpen, searchQuery, caseSensitive]
+  );
+
+  // Reset search when switching files or closing modal
+  useEffect(() => {
+    if (!target?.path) {
+      setSearchOpen(false);
+      setSearchQuery('');
+      setActiveMatchIndex(0);
+    } else {
+      setActiveMatchIndex(0);
+    }
+  }, [target?.path]);
+
+  useEffect(() => {
+    setActiveMatchIndex(0);
+  }, [searchQuery, caseSensitive]);
+
+  // Intercept Ctrl+F / Cmd+F while previewing text code
+  useEffect(() => {
+    if (!target?.path || !showTextCode || loading) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchOpen(true);
+        setFocusNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [target?.path, showTextCode, loading]);
+
+  useEffect(() => {
+    if (searchOpen && searchQuery && totalMatches > 0 && activeMarkRef.current) {
+      activeMarkRef.current.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+  }, [searchOpen, searchQuery, totalMatches, activeMatchIndex]);
+
+  const handlePrevMatch = useCallback(() => {
+    if (totalMatches <= 0) return;
+    setActiveMatchIndex((i) => (i - 1 + totalMatches) % totalMatches);
+  }, [totalMatches]);
+
+  const handleNextMatch = useCallback(() => {
+    if (totalMatches <= 0) return;
+    setActiveMatchIndex((i) => (i + 1) % totalMatches);
+  }, [totalMatches]);
 
   useEffect(() => {
     if (!loading && showTextCode && effectiveStartLine > 0 && highlightLineRef.current) {
@@ -235,8 +300,8 @@ export const FilePreviewModal: React.FC = () => {
           {t('filePreview.title')}: {displayName}
         </DialogTitle>
 
-        {/* Top Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-hairline bg-elevated/90 px-4 py-2.5 shrink-0">
+        {/* Unified Top Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-hairline bg-panel px-4 py-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <FileTypeIcon filename={displayName} className="h-4 w-4" />
             <div className="min-w-0">
@@ -335,6 +400,24 @@ export const FilePreviewModal: React.FC = () => {
               </div>
             )}
 
+            {showTextCode && data && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen((v) => !v);
+                  setFocusNonce((n) => n + 1);
+                }}
+                title={t('filePreview.searchShortcut')}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  searchOpen
+                    ? 'bg-active text-ink'
+                    : 'text-ink-muted hover:bg-hover hover:text-ink'
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleCopyPath}
@@ -397,152 +480,178 @@ export const FilePreviewModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Truncated banner (text files only) */}
-        {showTextCode && data?.truncated && (
-          <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-300 shrink-0">
-            {t('filePreview.truncatedNotice')}
-          </div>
-        )}
+        {/* Unified Framed Body (matches VCS Diff Modal white/themed outer frame) */}
+        <div className="flex-1 min-h-0 overflow-hidden p-3 flex flex-col gap-2 bg-panel">
+          {showTextCode && data && (
+            <CodeSearchBar
+              open={searchOpen}
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              caseSensitive={caseSensitive}
+              onToggleCaseSensitive={() => setCaseSensitive((v) => !v)}
+              activeIndex={activeMatchIndex}
+              totalMatches={totalMatches}
+              onPrev={handlePrevMatch}
+              onNext={handleNextMatch}
+              onClose={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+              }}
+              focusNonce={focusNonce}
+            />
+          )}
 
-        {/* Body */}
-        <div
-          className={`owl-code-surface flex-1 overflow-auto text-[#e6e8ec] ${
-            isImagePreview ? 'owl-media-checkerboard' : 'bg-[#14161a]'
-          }`}
-        >
-          {loading ? (
-            <div className="flex h-full items-center justify-center gap-2 text-sm text-zinc-400">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>{t('filePreview.loading')}</span>
+          {/* Truncated banner (text files only) */}
+          {showTextCode && data?.truncated && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] owl-text-warning shrink-0">
+              {t('filePreview.truncatedNotice')}
             </div>
-          ) : error ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-              <AlertCircle className="h-8 w-8 text-rose-400" />
-              <p className="text-sm font-medium text-zinc-200">{t('filePreview.loadFailed')}</p>
-              <p className="max-w-lg font-mono text-xs text-zinc-400 break-all">{error}</p>
-            </div>
-          ) : isImagePreview ? (
-            mediaLoadError ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
-                <FileWarning className="h-8 w-8 text-amber-400" />
-                <p className="text-sm font-medium text-zinc-200">{t('filePreview.imageLoadFailed')}</p>
-                <button
-                  type="button"
-                  onClick={() => void handleReveal()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>{t('filePreview.revealInFolder')}</span>
-                </button>
+          )}
+
+          <div
+            className={`owl-code-surface flex-1 min-h-0 overflow-auto rounded-md border border-zinc-800/90 text-[#e6e8ec] ${
+              isImagePreview ? 'owl-media-checkerboard' : 'bg-[#14161a]'
+            }`}
+          >
+            {loading ? (
+              <div className="flex h-full items-center justify-center gap-2 text-sm text-zinc-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>{t('filePreview.loading')}</span>
               </div>
-            ) : (
-              <div className="flex min-h-full min-w-full items-center justify-center p-6">
-                <img
-                  src={rawMediaUrl}
-                  alt={displayName}
-                  onLoad={(e) => {
-                    const img = e.currentTarget;
-                    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                      setImageDims({ w: img.naturalWidth, h: img.naturalHeight });
-                    }
-                  }}
-                  onError={() => setMediaLoadError(true)}
-                  onClick={() => setImageZoom((z) => (z === 'fit' ? 1 : 'fit'))}
-                  style={
-                    imageZoom === 'fit'
-                      ? undefined
-                      : {
-                          width: imageDims ? `${Math.round(imageDims.w * imageZoom)}px` : `${Math.round(imageZoom * 100)}%`,
-                          maxWidth: 'none',
-                          maxHeight: 'none',
-                        }
-                  }
-                  className={`rounded-md shadow-2xl transition-all duration-150 ${
-                    imageZoom === 'fit'
-                      ? 'max-h-[calc(82vh-110px)] max-w-full object-contain cursor-zoom-in'
-                      : 'object-contain cursor-zoom-out'
-                  }`}
-                />
+            ) : error ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                <AlertCircle className="h-8 w-8 text-rose-400" />
+                <p className="text-sm font-medium text-zinc-200">{t('filePreview.loadFailed')}</p>
+                <p className="max-w-lg font-mono text-xs text-zinc-400 break-all">{error}</p>
               </div>
-            )
-          ) : isVideoPreview ? (
-            mediaLoadError ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
-                <FileWarning className="h-8 w-8 text-amber-400" />
-                <p className="text-sm font-medium text-zinc-200">{t('filePreview.videoLoadFailed')}</p>
-                <p className="text-xs text-zinc-400">{t('filePreview.binaryDesc')}</p>
-                <button
-                  type="button"
-                  onClick={() => void handleReveal()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>{t('filePreview.revealInFolder')}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex h-full w-full items-center justify-center p-5 bg-[#0d0f12]">
-                <video
-                  key={rawMediaUrl}
-                  src={rawMediaUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  onLoadedMetadata={(e) => {
-                    const v = e.currentTarget;
-                    setVideoMeta({
-                      w: v.videoWidth || 0,
-                      h: v.videoHeight || 0,
-                      duration: v.duration || 0,
-                    });
-                  }}
-                  onError={() => setMediaLoadError(true)}
-                  className="max-h-full max-w-full rounded-lg bg-black shadow-2xl outline-none"
-                />
-              </div>
-            )
-          ) : data?.is_binary ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-              <FileWarning className="h-8 w-8 text-amber-400" />
-              <p className="text-sm font-medium text-zinc-200">{t('filePreview.binaryTitle')}</p>
-              <p className="text-xs text-zinc-400">{t('filePreview.binaryDesc')}</p>
-            </div>
-          ) : data ? (
-            <table className="w-full border-collapse font-mono text-[12.5px] leading-[1.6]">
-              <tbody>
-                {lines.map((line, idx) => {
-                  const lineNo = idx + 1;
-                  const isHighlighted =
-                    effectiveStartLine > 0 &&
-                    lineNo >= effectiveStartLine &&
-                    lineNo <= effectiveEndLine;
-                  const isScrollTarget = effectiveStartLine > 0 && lineNo === effectiveStartLine;
-                  return (
-                    <tr
-                      key={lineNo}
-                      ref={isScrollTarget ? highlightLineRef : undefined}
-                      className={
-                        isHighlighted
-                          ? 'bg-sky-500/15 border-l-2 border-sky-400'
-                          : 'hover:bg-white/[0.03]'
+            ) : isImagePreview ? (
+              mediaLoadError ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                  <FileWarning className="h-8 w-8 text-amber-400" />
+                  <p className="text-sm font-medium text-zinc-200">{t('filePreview.imageLoadFailed')}</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleReveal()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>{t('filePreview.revealInFolder')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex min-h-full min-w-full items-center justify-center p-6">
+                  <img
+                    src={rawMediaUrl}
+                    alt={displayName}
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        setImageDims({ w: img.naturalWidth, h: img.naturalHeight });
                       }
-                    >
-                      <td
-                        className={`w-[52px] select-none border-r border-zinc-800/80 px-3 py-0 text-right align-top text-[11px] ${
-                          isHighlighted ? 'text-sky-300 font-semibold' : 'text-zinc-500'
-                        }`}
+                    }}
+                    onError={() => setMediaLoadError(true)}
+                    onClick={() => setImageZoom((z) => (z === 'fit' ? 1 : 'fit'))}
+                    style={
+                      imageZoom === 'fit'
+                        ? undefined
+                        : {
+                            width: imageDims ? `${Math.round(imageDims.w * imageZoom)}px` : `${Math.round(imageZoom * 100)}%`,
+                            maxWidth: 'none',
+                            maxHeight: 'none',
+                          }
+                    }
+                    className={`rounded-md shadow-2xl transition-all duration-150 ${
+                      imageZoom === 'fit'
+                        ? 'max-h-[calc(82vh-130px)] max-w-full object-contain cursor-zoom-in'
+                        : 'object-contain cursor-zoom-out'
+                    }`}
+                  />
+                </div>
+              )
+            ) : isVideoPreview ? (
+              mediaLoadError ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                  <FileWarning className="h-8 w-8 text-amber-400" />
+                  <p className="text-sm font-medium text-zinc-200">{t('filePreview.videoLoadFailed')}</p>
+                  <p className="text-xs text-zinc-400">{t('filePreview.binaryDesc')}</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleReveal()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>{t('filePreview.revealInFolder')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex h-full w-full items-center justify-center p-5 bg-[#0d0f12]">
+                  <video
+                    key={rawMediaUrl}
+                    src={rawMediaUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      setVideoMeta({
+                        w: v.videoWidth || 0,
+                        h: v.videoHeight || 0,
+                        duration: v.duration || 0,
+                      });
+                    }}
+                    onError={() => setMediaLoadError(true)}
+                    className="max-h-full max-w-full rounded-lg bg-black shadow-2xl outline-none"
+                  />
+                </div>
+              )
+            ) : data?.is_binary ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                <FileWarning className="h-8 w-8 text-amber-400" />
+                <p className="text-sm font-medium text-zinc-200">{t('filePreview.binaryTitle')}</p>
+                <p className="text-xs text-zinc-400">{t('filePreview.binaryDesc')}</p>
+              </div>
+            ) : data ? (
+              <table className="w-full border-collapse font-mono text-[12px] leading-[1.55]">
+                <tbody>
+                  {lines.map((line, idx) => {
+                    const lineNo = idx + 1;
+                    const isHighlighted =
+                      effectiveStartLine > 0 &&
+                      lineNo >= effectiveStartLine &&
+                      lineNo <= effectiveEndLine;
+                    const isScrollTarget = effectiveStartLine > 0 && lineNo === effectiveStartLine;
+                    return (
+                      <tr
+                        key={lineNo}
+                        ref={isScrollTarget ? highlightLineRef : undefined}
+                        className={
+                          isHighlighted
+                            ? 'bg-sky-500/15 border-l-2 border-sky-400'
+                            : 'hover:bg-white/[0.03]'
+                        }
                       >
-                        {lineNo}
-                      </td>
-                      <td className="whitespace-pre px-4 py-0 text-[#e6e8ec] select-text cursor-text">
-                        {line || ' '}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          ) : null}
+                        <td
+                          className={`w-[50px] select-none border-r border-zinc-800/80 px-2.5 py-0 text-right align-top text-[10.5px] ${
+                            isHighlighted ? 'text-sky-300 font-semibold' : 'text-zinc-500'
+                          }`}
+                        >
+                          {lineNo}
+                        </td>
+                        <td className="whitespace-pre px-3.5 py-0 text-[#e6e8ec] select-text cursor-text">
+                          {renderHighlightedLine(
+                            line,
+                            matchesByLine.get(idx),
+                            activeMatchIndex,
+                            activeMarkRef
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : null}
+          </div>
         </div>
       </DialogContent>
     </Dialog>

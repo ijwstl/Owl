@@ -140,6 +140,7 @@ export interface SimpleSelectProps {
   placeholder?: string;
   disabled?: boolean;
   className?: string;
+  itemClassName?: string;
 }
 
 export const SimpleSelect: React.FC<SimpleSelectProps> = ({
@@ -149,9 +150,15 @@ export const SimpleSelect: React.FC<SimpleSelectProps> = ({
   placeholder,
   disabled,
   className,
+  itemClassName,
 }) => {
   const mappedValue = value === '' ? EMPTY_SENTINEL : value;
   const hasEmptyOption = options.some((o) => o.value === '');
+  const inferredItemClass =
+    itemClassName ??
+    (className && /\btext-\[1[01]px\]|\btext-xs\b/.test(className)
+      ? 'py-1.5 pl-2.5 pr-7 text-xs'
+      : undefined);
 
   return (
     <Select
@@ -167,6 +174,7 @@ export const SimpleSelect: React.FC<SimpleSelectProps> = ({
           <SelectItem
             key={opt.value === '' ? EMPTY_SENTINEL : opt.value}
             value={opt.value === '' ? EMPTY_SENTINEL : opt.value}
+            className={inferredItemClass}
           >
             {opt.label}
           </SelectItem>

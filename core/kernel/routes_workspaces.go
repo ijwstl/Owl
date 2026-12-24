@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/owl-agent/owl/core/vcs"
 	"github.com/owl-agent/owl/core/workspace"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
@@ -25,6 +26,24 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 			}
 			c.JSON(http.StatusOK, list)
 		})
+
+		reorderWS := func(c *gin.Context) {
+			var body struct {
+				WorkspaceIDs []string `json:"workspace_ids"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			list, err := svc.Workspaces.Reorder(c.Request.Context(), body.WorkspaceIDs)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, list)
+		}
+		ws.PATCH("/reorder", reorderWS)
+		ws.PUT("/reorder", reorderWS)
 
 		ws.POST("", func(c *gin.Context) {
 			var body struct {
@@ -193,6 +212,141 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 				return
 			}
 			c.JSON(http.StatusOK, list)
+		})
+
+		// Read-only Version Control (Git & SVN) inspection routes
+		ws.GET("/:id/vcs/repos", func(c *gin.Context) {
+			repos, err := svc.Workspaces.ListVCSRepos(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, repos)
+		})
+
+		ws.GET("/:id/vcs/status", func(c *gin.Context) {
+			res, err := svc.Workspaces.GetVCSStatus(c.Request.Context(), c.Param("id"), c.Query("path_id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.GET("/:id/vcs/diff", func(c *gin.Context) {
+			res, err := svc.Workspaces.GetVCSWorkingDiff(
+				c.Request.Context(),
+				c.Param("id"),
+				c.Query("path_id"),
+				c.Query("file"),
+				c.Query("section"),
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.GET("/:id/vcs/history", func(c *gin.Context) {
+			limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
+			skip, _ := strconv.Atoi(strings.TrimSpace(c.Query("skip")))
+			allRaw := strings.ToLower(strings.TrimSpace(c.Query("all")))
+			allBranches := allRaw != "0" && allRaw != "false"
+			res, err := svc.Workspaces.GetVCSHistory(
+				c.Request.Context(),
+				c.Param("id"),
+				c.Query("path_id"),
+				vcs.HistoryOptions{
+					Limit:       limit,
+					Skip:        skip,
+					AllBranches: allBranches,
+					BeforeRev:   c.Query("before_rev"),
+				},
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.GET("/:id/vcs/commit", func(c *gin.Context) {
+			res, err := svc.Workspaces.GetVCSCommitDetail(
+				c.Request.Context(),
+				c.Param("id"),
+				c.Query("path_id"),
+				c.Query("hash"),
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.GET("/:id/vcs/commit-diff", func(c *gin.Context) {
+			res, err := svc.Workspaces.GetVCSCommitDiff(
+				c.Request.Context(),
+				c.Param("id"),
+				c.Query("path_id"),
+				c.Query("hash"),
+				c.Query("file"),
+			)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.POST("/:id/vcs/stage", func(c *gin.Context) {
+			var body struct {
+				PathID string   `json:"path_id"`
+				Files  []string `json:"files"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if err := svc.Workspaces.StageVCSFiles(c.Request.Context(), c.Param("id"), body.PathID, body.Files); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		ws.POST("/:id/vcs/unstage", func(c *gin.Context) {
+			var body struct {
+				PathID string   `json:"path_id"`
+				Files  []string `json:"files"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if err := svc.Workspaces.UnstageVCSFiles(c.Request.Context(), c.Param("id"), body.PathID, body.Files); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		ws.POST("/:id/vcs/commit", func(c *gin.Context) {
+			var body struct {
+				PathID  string `json:"path_id"`
+				Message string `json:"message"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			res, err := svc.Workspaces.CommitVCS(c.Request.Context(), c.Param("id"), body.PathID, body.Message)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
 		})
 
 		updateWS := func(c *gin.Context) {

@@ -386,6 +386,7 @@
 | **M5.1（Phase 5A）：可插拔 `AgentRuntime` + 纯 ACP 驱动** | ✅ 已完成 | `afd0177` | `pkg/sdk/runtime.go`、`007_agent_runtimes.sql`、`core/runtime/native`、`core/runtime/acp`、4 大内置预设（Claude Code / Codex / Gemini / DSH）、多目录 `additionalDirectories` 协商与只读守卫、审批桥接与设置页探活 UI |
 | **M5.2（Phase 5B）：统一用户身份层 + 局域网多 Owl 群聊（Host 模式）** | ✅ 已完成 | `e827ae5` | `008_users_and_lan_rooms.sql`、`users` 统一用户表与 `IdentityTokenVerifier`、`core/lanroom`（Zero-RCE 协议/RoomHub/Peer 客户端/视角投影/`@` 门控/`max_auto_hops` 熔断/三档策略）、`builtin/channel-lan-room`、群聊工作台与花名册/草稿确认 UI |
 | **M5.2.1（Phase 5A/5B 联调精修 & 新版 ACP 生态适配）** | ✅ 已完成 | `8a9b483` / `b7b3b45` | `agentclientprotocol` 新版协议全兼容（`claude-agent-acp` / `codex-acp` / `dsh`）、ACP 模型切换/图片块/流式工具补全/原生 `/` 指令与 `SKILL.md` 展开、上下文容量精准统计、`sdk.CachedCapabilitiesProvider` 接口抽离；群聊默认登录名句柄+重名拦截、消息拆分、本机 ReAct 折叠与群内切换引擎/模型 |
+| **M5.2.2（工作台精修、Git/SVN 版本控制与品牌图标）** | ✅ 已完成 | 本次提交 | 迁移 `009` 项目持久化排序与长按拖动（修复修改项目记忆置顶）、右侧 4 分区 VS Code 折叠拖拽「项目」面板、`core/vcs/` 纯 Go Git/SVN 变更/暂存/提交/历史与 SVG Git Graph、统一文件/Diff 预览框与 `Ctrl/Cmd+F` 搜索、沉浸式 Owl/ACP 引擎品牌图标与自适应切换器底色 |
 | **M5.3（Phase 5C）：可选注册中心与按需独立中继** | ⏳ 待实施 | — | `cmd/owl-registry` 在线通讯录按人/部门拉群、`cmd/owl-relay` 复用 `core/lanroom/hub` 独立无头中继 |
 
 ### M5.1（Phase 5A）可插拔 `AgentRuntime` 与纯 ACP 标准协议驱动（✅ 2026-12-20 完成）
@@ -424,6 +425,23 @@
   * **流式工具更新、长命令防遮挡、精准上下文统计与原生 `/` 指令**：[runtime.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/runtime/acp/runtime.go) 聚合流式 `tool_call_update` 的标题、入参与增量输出，经 [store.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/store.go) `UpdateEventPayload` 与 [useOwlStore.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/store/useOwlStore.ts) 原地 upsert 解决 Claude Code 丢入参和 Codex 输出仅显示 `completed`；[tool.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/ai/tool.tsx) 修复超长 Shell 命令标题溢出遮挡；解析 `usage_update` 的 `used`/`size` 并修正 [stats.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/stats.go) 外部引擎窗口上限与估算；监听 `available_commands_update` 并在 [ChatWorkspace.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/ChatWorkspace.tsx) 按「引擎原生指令 / 技能 / 系统指令」分组展示，[commands.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/channel/commands.go) 透传外部引擎 `/compact` 与原生命令，[runner.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/session/runner.go) 为外部引擎展开 Owl Skill `SKILL.md` 正文。
   * **架构解耦**：在 [pkg/sdk/runtime.go](file:///Users/wangqi/CodeProject/AIProject/Owl/pkg/sdk/runtime.go) 抽离可选接口 `sdk.CachedCapabilitiesProvider`，消除 [services_runtimes.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/services_runtimes.go) 对 `*acp.Runtime` 的具体类型断言。
 * **验收**：新增 ACP 严格 MCP、分组 `configOptions`、流式工具/指令/用量与群聊重名/拆分单测；前端构建 0 错误、i18n **1184/1184** 键对称、三平台 `go vet` 0 告警、全量 `CGO_ENABLED=0 go test` 与 `-race` 零竞态通过；并在本机真实二进制完成端到端探活与会话验证（`@agentclientprotocol/claude-agent-acp@0.119.2` 6 模型/36 指令、`@agentclientprotocol/codex-acp@2.17.0` 5 模型/17 指令、`@deepseek-ai/dsh@0.3.0-rc.4` 3 分组模型 + MCP 自动降级）。
+
+---
+
+### M5.2.2 工作台体验精修、Git & SVN 版本控制与引擎品牌图标（✅ 2026-12-25 完成）
+
+* **项目列表持久化排序与长按拖动（迁移 `009`）**：
+  * 新增 [009_workspace_sort_order.sql](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/migrations/009_workspace_sort_order.sql)，为 `workspaces` 表增加 `sort_order` 字段；[core/workspace/manager.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/workspace/manager.go) 排序与 `updated_at` 彻底解耦（新建项目默认置顶，切换「启用项目记忆」或修改项目设置不再跳位），新增 `PATCH /api/v1/workspaces/reorder` 持久化排序接口。
+  * [SessionSidebar.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/SessionSidebar.tsx) 实现 Pointer 长按（220ms）拖动排序（拖动时临时收起子会话便于跨项目调整，松手恢复并持久化），同步优化项目名（`13.5px` 半粗）与会话标题（`12.5px`）视觉层级。
+* **右侧 4 分区 VS Code 折叠拖拽「项目」面板与精简 Tab**：
+  * 精简右侧顶栏 Tab 文案（`任务 / 终端 / 提示词 / 能力 / 项目`）；[DetailsPanel.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/DetailsPanel.tsx) 将「项目」Tab 重构为 4 个独立可折叠且相邻展开分区间可上下拖动调节高度的分区（`项目设置` 默认折叠、`文件目录`、`变更`、`提交历史`），持久化折叠状态与高度比例，并加深标题栏对比度与亮色模式 [FileTypeIcon.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/FileTypeIcon.tsx) 图标配色。
+* **纯 Go 版本控制（兼容 Git & SVN）与 SVG Git Graph**：
+  * 新增纯 Go [core/vcs/](file:///Users/wangqi/CodeProject/AIProject/Owl/core/vcs/vcs.go)（[git.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/vcs/git.go)、[svn.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/vcs/svn.go)、[vcs_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/vcs/vcs_test.go)）与 [services_vcs.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/services_vcs.go)，提供多根工作区仓库探测、工作区变更状态、Diff、分页提交历史、单次提交详情/Diff 以及受只读目录守卫保护的暂存/取消暂存/提交（`/api/v1/workspaces/:id/vcs/*`）。
+  * 新增 [WorkspaceVCSPanels.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/WorkspaceVCSPanels.tsx) 与 [WorkspaceVCSDiffModal.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/WorkspaceVCSDiffModal.tsx)，支持多仓库切换（[select.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/ui/select.tsx) 下拉字号自适应）、提交框（`⌘/Ctrl+Enter`）、Git 逐文件/整组暂存与多泳道 SVG 分支拓扑图（支持全部分支/当前分支切换）。
+* **统一预览框 + `Ctrl/Cmd+F` 搜索 & 沉浸式 Agent 品牌图标**：
+  * 新增 [CodeSearchBar.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/CodeSearchBar.tsx)，统一 [FilePreviewModal.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/FilePreviewModal.tsx) 与 Diff 弹窗外框留白风格并接入页内搜索（高亮、大小写开关与上下跳转）。
+  * 新增 [RuntimeBrandIcon.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/RuntimeBrandIcon.tsx)（沉浸式无边框矢量 Owl 图标 + `stablyai/orca` 开源官方 Claude / OpenAI / OpenCode SVG 及 Gemini / DeepSeek 等离线 PNG），全面应用于设置页、品牌自适应底色的引擎切换器及侧边栏全量会话列表。
+* **验收**：前端 `tsc -b && vite build` 0 错误、UI 红线 0 违规、中英 i18n **1227/1227** 键对称；三平台 `go vet` 0 告警；全部 **30 个含测 Go 包** `CGO_ENABLED=0 go test -count=1` 与 `-race` 零竞态通过，macOS 桌面二进制编译通过。
 
 ---
 

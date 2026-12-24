@@ -99,6 +99,7 @@ type Workspace struct {
 	Description       string            `json:"description"`
 	MemoryEnabled     bool              `json:"memory_enabled"`
 	MemoryStorageMode MemoryStorageMode `json:"memory_storage_mode"`
+	SortOrder         int               `json:"sort_order"`
 	Paths             []WorkspacePath   `json:"paths,omitempty"`
 	CreatedAt         int64             `json:"created_at"`
 	UpdatedAt         int64             `json:"updated_at"`

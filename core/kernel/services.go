@@ -283,6 +283,10 @@ func (s *WorkspaceService) List(ctx context.Context) ([]sdk.Workspace, error) {
 	return s.k.Workspaces.List(defaultCtx(ctx))
 }
 
+func (s *WorkspaceService) Reorder(ctx context.Context, orderedIDs []string) ([]sdk.Workspace, error) {
+	return s.k.Workspaces.Reorder(defaultCtx(ctx), orderedIDs)
+}
+
 func (s *WorkspaceService) Update(ctx context.Context, id, name, description string) (*sdk.Workspace, error) {
 	return s.k.Workspaces.Update(defaultCtx(ctx), id, name, description)
 }

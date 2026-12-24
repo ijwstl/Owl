@@ -1,16 +1,43 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { computeLineMatches, renderHighlightedLine } from './CodeSearchBar';
 
 interface DiffViewerProps {
   diff: string;
   maxHeightClass?: string;
+  searchQuery?: string;
+  caseSensitive?: boolean;
+  activeMatchIndex?: number;
+  onMatchCountChange?: (count: number) => void;
 }
 
 export const DiffViewer: React.FC<DiffViewerProps> = ({
   diff,
   maxHeightClass = 'max-h-72',
+  searchQuery = '',
+  caseSensitive = false,
+  activeMatchIndex = 0,
+  onMatchCountChange,
 }) => {
   const { t } = useTranslation();
+  const activeMarkRef = useRef<HTMLElement | null>(null);
+
+  const lines = useMemo(() => (diff ? diff.split('\n') : []), [diff]);
+  const { matchesByLine, totalMatches } = useMemo(
+    () => computeLineMatches(lines, searchQuery, caseSensitive),
+    [lines, searchQuery, caseSensitive]
+  );
+
+  useEffect(() => {
+    onMatchCountChange?.(totalMatches);
+  }, [totalMatches, onMatchCountChange]);
+
+  useEffect(() => {
+    if (searchQuery && totalMatches > 0 && activeMarkRef.current) {
+      activeMarkRef.current.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+  }, [searchQuery, totalMatches, activeMatchIndex]);
+
   if (!diff || !diff.trim()) {
     return (
       <div className="owl-code-surface rounded-md border border-zinc-800/90 bg-[#14161a] px-3 py-2 font-mono text-xs text-zinc-400">
@@ -19,13 +46,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     );
   }
 
-  const lines = diff.split('\n');
-
   return (
     <div
-      className={`owl-code-surface overflow-auto rounded-md border border-zinc-800/90 bg-[#14161a] text-zinc-200 font-mono text-[11.5px] leading-[1.45] select-text cursor-text ${maxHeightClass}`}
+      className={`owl-code-surface overflow-auto rounded-md border border-zinc-800/90 bg-[#14161a] text-zinc-200 font-mono text-[12px] leading-[1.55] select-text cursor-text ${maxHeightClass}`}
     >
-      <div className="min-w-max py-1">
+      <div className="min-w-max py-1.5">
         {lines.map((line, idx) => {
           let rowCls = 'text-zinc-300';
           let gutterCls = 'text-zinc-500';
@@ -46,11 +71,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           return (
             <div key={idx} className={`flex px-2 hover:brightness-110 ${rowCls}`}>
               <span
-                className={`w-8 shrink-0 select-none pr-2 text-right text-[10px] ${gutterCls}`}
+                className={`w-9 shrink-0 select-none pr-2.5 text-right text-[10.5px] ${gutterCls}`}
               >
                 {idx + 1}
               </span>
-              <span className="whitespace-pre">{line || ' '}</span>
+              <span className="whitespace-pre">
+                {renderHighlightedLine(line, matchesByLine.get(idx), activeMatchIndex, activeMarkRef)}
+              </span>
             </div>
           );
         })}

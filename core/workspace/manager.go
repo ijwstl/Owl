@@ -64,10 +64,19 @@ func (m *Manager) Create(ctx context.Context, name, description string, paths []
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Place newly created projects at the top of the sidebar list.
+	var minOrder sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MIN(sort_order) FROM workspaces`).Scan(&minOrder); err != nil {
+		return nil, fmt.Errorf("workspace: query min sort_order: %w", err)
+	}
+	if minOrder.Valid {
+		ws.SortOrder = int(minOrder.Int64) - 1
+	}
+
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO workspaces(id, name, description, memory_enabled, memory_storage_mode, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, ws.ID, ws.Name, ws.Description, boolToInt(ws.MemoryEnabled), string(ws.MemoryStorageMode), ws.CreatedAt, ws.UpdatedAt); err != nil {
+		INSERT INTO workspaces(id, name, description, memory_enabled, memory_storage_mode, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, ws.ID, ws.Name, ws.Description, boolToInt(ws.MemoryEnabled), string(ws.MemoryStorageMode), ws.SortOrder, ws.CreatedAt, ws.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("workspace: insert workspace: %w", err)
 	}
 
@@ -105,10 +114,10 @@ func (m *Manager) Get(ctx context.Context, id string) (*sdk.Workspace, error) {
 	var memEnabled int
 	var storageMode string
 	err := m.db.Reader().QueryRowContext(ctx, `
-		SELECT id, name, description, memory_enabled, memory_storage_mode, created_at, updated_at
+		SELECT id, name, description, memory_enabled, memory_storage_mode, sort_order, created_at, updated_at
 		FROM workspaces
 		WHERE id = ?
-	`, id).Scan(&ws.ID, &ws.Name, &ws.Description, &memEnabled, &storageMode, &ws.CreatedAt, &ws.UpdatedAt)
+	`, id).Scan(&ws.ID, &ws.Name, &ws.Description, &memEnabled, &storageMode, &ws.SortOrder, &ws.CreatedAt, &ws.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: workspace %s", sdk.ErrNotFound, id)
 	}
@@ -127,12 +136,12 @@ func (m *Manager) Get(ctx context.Context, id string) (*sdk.Workspace, error) {
 	return &ws, nil
 }
 
-// List returns all Workspaces ordered by most recently updated, each populated with its Paths.
+// List returns all Workspaces ordered by user-defined sort_order (ascending), each populated with its Paths.
 func (m *Manager) List(ctx context.Context) ([]sdk.Workspace, error) {
 	rows, err := m.db.Reader().QueryContext(ctx, `
-		SELECT id, name, description, memory_enabled, memory_storage_mode, created_at, updated_at
+		SELECT id, name, description, memory_enabled, memory_storage_mode, sort_order, created_at, updated_at
 		FROM workspaces
-		ORDER BY updated_at DESC, created_at DESC, id ASC
+		ORDER BY sort_order ASC, created_at DESC, id ASC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: list workspaces: %w", err)
@@ -146,7 +155,7 @@ func (m *Manager) List(ctx context.Context) ([]sdk.Workspace, error) {
 		var ws sdk.Workspace
 		var memEnabled int
 		var storageMode string
-		if err := rows.Scan(&ws.ID, &ws.Name, &ws.Description, &memEnabled, &storageMode, &ws.CreatedAt, &ws.UpdatedAt); err != nil {
+		if err := rows.Scan(&ws.ID, &ws.Name, &ws.Description, &memEnabled, &storageMode, &ws.SortOrder, &ws.CreatedAt, &ws.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("workspace: scan workspace: %w", err)
 		}
 		ws.MemoryEnabled = memEnabled != 0
@@ -189,6 +198,74 @@ func (m *Manager) List(ctx context.Context) ([]sdk.Workspace, error) {
 	}
 
 	return result, nil
+}
+
+// Reorder persists an explicit display order for workspaces without mutating updated_at.
+// Any existing workspaces omitted from orderedIDs are preserved at the end in their previous order.
+func (m *Manager) Reorder(ctx context.Context, orderedIDs []string) ([]sdk.Workspace, error) {
+	tx, err := m.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: begin reorder tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM workspaces
+		ORDER BY sort_order ASC, created_at DESC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: query workspaces for reorder: %w", err)
+	}
+	existingOrder := make([]string, 0)
+	existingSet := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("workspace: scan id for reorder: %w", scanErr)
+		}
+		existingOrder = append(existingOrder, id)
+		existingSet[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("workspace: iterate ids for reorder: %w", err)
+	}
+	_ = rows.Close()
+
+	finalOrder := make([]string, 0, len(existingOrder))
+	seen := make(map[string]struct{}, len(existingOrder))
+	for _, raw := range orderedIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := existingSet[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		finalOrder = append(finalOrder, id)
+	}
+	for _, id := range existingOrder {
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			finalOrder = append(finalOrder, id)
+		}
+	}
+
+	for idx, id := range finalOrder {
+		if _, err := tx.ExecContext(ctx, `UPDATE workspaces SET sort_order = ? WHERE id = ?`, idx, id); err != nil {
+			return nil, fmt.Errorf("workspace: set sort_order for %s: %w", id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("workspace: commit reorder tx: %w", err)
+	}
+	return m.List(ctx)
 }
 
 // Update updates a Workspace's display name and description.

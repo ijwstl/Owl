@@ -73,6 +73,12 @@ import type {
   UploadedAttachment,
   UsageRange,
   UsageSummary,
+  VCSCommitDetail,
+  VCSCommitResult,
+  VCSDiffResult,
+  VCSHistoryResult,
+  VCSRepoInfo,
+  VCSStatusResult,
   UserProfile,
   Workspace,
   WorkspaceFileEntry,
@@ -425,6 +431,14 @@ export const owlApi = {
     return unwrapList(res);
   },
 
+  async reorderWorkspaces(workspaceIds: string[]): Promise<Workspace[]> {
+    const res = await requestJson<Workspace[] | { items?: Workspace[] }>('/api/v1/workspaces/reorder', {
+      method: 'PATCH',
+      body: JSON.stringify({ workspace_ids: workspaceIds }),
+    });
+    return unwrapList(res);
+  },
+
   createWorkspace(input: {
     name: string;
     description?: string;
@@ -568,6 +582,120 @@ export const owlApi = {
       })}`
     );
     return unwrapList(res);
+  },
+
+  // Read-only Version Control (Git & SVN)
+  async listVCSRepos(workspaceId: string): Promise<VCSRepoInfo[]> {
+    const res = await requestJson<VCSRepoInfo[] | { items?: VCSRepoInfo[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/repos`
+    );
+    return unwrapList(res);
+  },
+
+  getVCSStatus(workspaceId: string, pathId?: string): Promise<VCSStatusResult> {
+    return requestJson<VCSStatusResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/status${qs({
+        path_id: pathId ?? '',
+      })}`
+    );
+  },
+
+  getVCSWorkingDiff(
+    workspaceId: string,
+    params: { pathId?: string; file: string; section?: string }
+  ): Promise<VCSDiffResult> {
+    return requestJson<VCSDiffResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/diff${qs({
+        path_id: params.pathId ?? '',
+        file: params.file,
+        section: params.section ?? '',
+      })}`
+    );
+  },
+
+  getVCSHistory(
+    workspaceId: string,
+    params: {
+      pathId?: string;
+      limit?: number;
+      skip?: number;
+      all?: boolean;
+      beforeRev?: string;
+    } = {}
+  ): Promise<VCSHistoryResult> {
+    return requestJson<VCSHistoryResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/history${qs({
+        path_id: params.pathId ?? '',
+        limit: params.limit,
+        skip: params.skip,
+        all: params.all === false ? '0' : '1',
+        before_rev: params.beforeRev ?? '',
+      })}`
+    );
+  },
+
+  getVCSCommitDetail(
+    workspaceId: string,
+    params: { pathId?: string; hash: string }
+  ): Promise<VCSCommitDetail> {
+    return requestJson<VCSCommitDetail>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/commit${qs({
+        path_id: params.pathId ?? '',
+        hash: params.hash,
+      })}`
+    );
+  },
+
+  getVCSCommitDiff(
+    workspaceId: string,
+    params: { pathId?: string; hash: string; file?: string }
+  ): Promise<VCSDiffResult> {
+    return requestJson<VCSDiffResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/commit-diff${qs({
+        path_id: params.pathId ?? '',
+        hash: params.hash,
+        file: params.file ?? '',
+      })}`
+    );
+  },
+
+  stageVCSFiles(
+    workspaceId: string,
+    input: { path_id?: string; files?: string[] }
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/stage`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  unstageVCSFiles(
+    workspaceId: string,
+    input: { path_id?: string; files?: string[] }
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/unstage`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  commitVCS(
+    workspaceId: string,
+    input: { path_id?: string; message: string }
+  ): Promise<VCSCommitResult> {
+    return requestJson<VCSCommitResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/commit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
   },
 
   uploadAttachment(input: {

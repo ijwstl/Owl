@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
-  Bot,
   CheckCircle2,
   Edit3,
   FolderTree,
@@ -12,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Terminal,
   Trash2,
   X,
   XCircle,
@@ -20,6 +18,7 @@ import {
 import { owlApi } from '../../api/client';
 import { useOwlStore } from '../../store/useOwlStore';
 import type { AgentRuntimeView, RuntimeProbeResult } from '../../types/owl';
+import { RuntimeBrandIcon } from '../../components/RuntimeBrandIcon';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -373,11 +372,11 @@ export const AgentRuntimesTab: React.FC = () => {
                   <div
                     className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
                       isNative
-                        ? 'border-amber-500/35 bg-amber-500/10 text-amber-500'
-                        : 'border-hairline bg-elevated text-ink-secondary'
+                        ? 'border-amber-500/35 bg-amber-500/10'
+                        : 'border-hairline bg-elevated'
                     }`}
                   >
-                    {isNative ? <Bot className="h-4 w-4" /> : <Terminal className="h-4 w-4" />}
+                    <RuntimeBrandIcon runtime={rt} className="h-5 w-5" />
                   </div>
 
                   <div className="min-w-0 flex-1 space-y-1">

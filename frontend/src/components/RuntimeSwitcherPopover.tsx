@@ -1,14 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Bot,
   Check,
   ChevronDown,
   Settings2,
-  Terminal,
 } from 'lucide-react';
 import { useOwlStore } from '../store/useOwlStore';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { getRuntimePillClass, RuntimeBrandIcon } from './RuntimeBrandIcon';
 
 interface RuntimeSwitcherPopoverProps {
   sessionId?: string | null;
@@ -53,7 +52,7 @@ export const RuntimeSwitcherPopover: React.FC<RuntimeSwitcherPopoverProps> = ({
     [agentRuntimes, enabledRuntimes, normalizedId]
   );
 
-  const isACP = current.kind === 'acp';
+  const pillClass = getRuntimePillClass(current, normalizedId);
 
   const handleSelect = async (nextId: string) => {
     setOpen(false);
@@ -72,17 +71,9 @@ export const RuntimeSwitcherPopover: React.FC<RuntimeSwitcherPopoverProps> = ({
         <button
           type="button"
           title={t('runtimes.switcherTooltip')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs hover:bg-hover transition-colors ${
-            isACP
-              ? 'text-amber-700 dark:text-amber-300 bg-amber-500/[0.08]'
-              : 'text-ink-secondary hover:text-ink'
-          }`}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors ${pillClass}`}
         >
-          {isACP ? (
-            <Terminal className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <Bot className="h-3.5 w-3.5 shrink-0" />
-          )}
+          <RuntimeBrandIcon runtime={current} className="h-3.5 w-3.5" />
           <span className="font-medium max-w-[120px] truncate">{current.name}</span>
           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
         </button>
@@ -107,12 +98,8 @@ export const RuntimeSwitcherPopover: React.FC<RuntimeSwitcherPopoverProps> = ({
                     : 'text-ink-secondary hover:bg-hover hover:text-ink'
                 }`}
               >
-                <span className="mt-0.5 shrink-0 text-ink-muted">
-                  {rtIsACP ? (
-                    <Terminal className="h-3.5 w-3.5 text-amber-500" />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5 text-ink-secondary" />
-                  )}
+                <span className="mt-0.5 shrink-0">
+                  <RuntimeBrandIcon runtime={rt} className="h-4 w-4" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">

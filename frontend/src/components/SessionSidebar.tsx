@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Plus,
   Folder,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Search,
   Pin,
   PinOff,
@@ -21,6 +22,7 @@ import { useOwlStore } from '../store/useOwlStore';
 import type { MemoryStorageMode, Session, SessionSearchHit } from '../types/owl';
 import { basename, formatCompactTime } from '../utils/format';
 import { stripMessageRefTags } from '../utils/messageRefs';
+import { RuntimeBrandIcon } from './RuntimeBrandIcon';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Switch } from './ui/switch';
@@ -50,10 +52,13 @@ interface SessionSidebarProps {
   width?: number;
 }
 
+const PROJECT_DRAG_LONG_PRESS_MS = 220;
+
 export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) => {
   const { t } = useTranslation();
   const workspaces = useOwlStore((s) => s.workspaces);
   const sessions = useOwlStore((s) => s.sessions);
+  const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
   const lanRooms = useOwlStore((s) => s.lanRooms);
   const openLANRoomModal = useOwlStore((s) => s.openLANRoomModal);
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
@@ -64,9 +69,9 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const toggleSessionPinned = useOwlStore((s) => s.toggleSessionPinned);
   const deleteSession = useOwlStore((s) => s.deleteSession);
   const refreshWorkspaces = useOwlStore((s) => s.refreshWorkspaces);
+  const reorderWorkspaces = useOwlStore((s) => s.reorderWorkspaces);
   const refreshSessions = useOwlStore((s) => s.refreshSessions);
-  const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
-  const setRightPanelOpen = useOwlStore((s) => s.setRightPanelOpen);
+  const revealWorkspaceSettings = useOwlStore((s) => s.revealWorkspaceSettings);
   const setPendingSearchJump = useOwlStore((s) => s.setPendingSearchJump);
   const pushToast = useOwlStore((s) => s.pushToast);
   const openModal = useOwlStore((s) => s.openModal);
@@ -75,6 +80,15 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const [searchHits, setSearchHits] = useState<SessionSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  // Long-press drag-to-reorder state for project workspaces
+  const [draggingWsId, setDraggingWsId] = useState<string | null>(null);
+  const [dragOrderIds, setDragOrderIds] = useState<string[] | null>(null);
+  const dragOrderRef = useRef<string[] | null>(null);
+  const wsLongPressTimerRef = useRef<number | null>(null);
+  const wsPressOriginRef = useRef<{ x: number; y: number; id: string } | null>(null);
+  const suppressWsClickRef = useRef(false);
+  const wsRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Rename Session Dialog state (from right-click context menu)
   const [renameTarget, setRenameTarget] = useState<Session | null>(null);
@@ -209,7 +223,142 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
     return map;
   }, [rootSessions]);
 
-  const filteredWorkspaces = workspaces;
+  const runtimeById = useMemo(() => {
+    const map = new Map<string, (typeof agentRuntimes)[number]>();
+    for (const rt of agentRuntimes) {
+      map.set(rt.id, rt);
+    }
+    return map;
+  }, [agentRuntimes]);
+
+  const cancelWsLongPress = () => {
+    if (wsLongPressTimerRef.current !== null) {
+      window.clearTimeout(wsLongPressTimerRef.current);
+      wsLongPressTimerRef.current = null;
+    }
+    wsPressOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => cancelWsLongPress();
+  }, []);
+
+  const orderedWorkspaces = useMemo(() => {
+    if (!dragOrderIds) return workspaces;
+    const byId = new Map(workspaces.map((w) => [w.id, w]));
+    const list = dragOrderIds
+      .map((id) => byId.get(id))
+      .filter((w): w is (typeof workspaces)[number] => Boolean(w));
+    for (const w of workspaces) {
+      if (!dragOrderIds.includes(w.id)) {
+        list.push(w);
+      }
+    }
+    return list;
+  }, [workspaces, dragOrderIds]);
+
+  useEffect(() => {
+    if (!draggingWsId) return;
+
+    document.body.style.cursor = 'grabbing';
+    document.body.style.userSelect = 'none';
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const currentOrder = dragOrderRef.current;
+      if (!currentOrder || currentOrder.length < 2) return;
+
+      let closestId: string | null = null;
+      let closestDist = Infinity;
+      for (const id of currentOrder) {
+        const el = wsRowRefs.current[id];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        const dist = Math.abs(e.clientY - midY);
+        if (dist < closestDist) {
+          closestDist = dist;
+          closestId = id;
+        }
+      }
+
+      if (closestId && closestId !== draggingWsId) {
+        const fromIdx = currentOrder.indexOf(draggingWsId);
+        const toIdx = currentOrder.indexOf(closestId);
+        if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+          const next = [...currentOrder];
+          const [moved] = next.splice(fromIdx, 1);
+          next.splice(toIdx, 0, moved);
+          dragOrderRef.current = next;
+          setDragOrderIds(next);
+        }
+      }
+    };
+
+    const finishDrag = () => {
+      const finalOrder = dragOrderRef.current;
+      const originalOrder = workspaces.map((w) => w.id);
+      const changed =
+        finalOrder &&
+        finalOrder.length === originalOrder.length &&
+        finalOrder.some((id, idx) => id !== originalOrder[idx]);
+
+      setDraggingWsId(null);
+      setDragOrderIds(null);
+      dragOrderRef.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+
+      if (changed && finalOrder) {
+        void reorderWorkspaces(finalOrder);
+      }
+
+      window.setTimeout(() => {
+        suppressWsClickRef.current = false;
+      }, 80);
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [draggingWsId, workspaces, reorderWorkspaces]);
+
+  const handleWsPointerDown = (wsId: string, e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || workspaces.length < 2) return;
+    // Ignore pointer downs originating inside action buttons
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    cancelWsLongPress();
+    wsPressOriginRef.current = { x: e.clientX, y: e.clientY, id: wsId };
+    wsLongPressTimerRef.current = window.setTimeout(() => {
+      wsLongPressTimerRef.current = null;
+      suppressWsClickRef.current = true;
+      const initialIds = workspaces.map((w) => w.id);
+      dragOrderRef.current = initialIds;
+      setDragOrderIds(initialIds);
+      setDraggingWsId(wsId);
+    }, PROJECT_DRAG_LONG_PRESS_MS);
+  };
+
+  const handleWsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingWsId || !wsPressOriginRef.current) return;
+    const dx = e.clientX - wsPressOriginRef.current.x;
+    const dy = e.clientY - wsPressOriginRef.current.y;
+    if (Math.hypot(dx, dy) > 6) {
+      cancelWsLongPress();
+    }
+  };
+
+  const handleWsPointerUp = () => {
+    cancelWsLongPress();
+  };
+
+  const filteredWorkspaces = orderedWorkspaces;
 
   const handleQuickNewConversation = () => {
     startDraftSession({ mode: 'chat' });
@@ -241,8 +390,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         startDraftSession({ mode: 'task', workspace_id: workspaceId });
       }
     }
-    setRightPanelTab('workspace');
-    setRightPanelOpen(true);
+    revealWorkspaceSettings();
   };
 
   const openNewProjectDialog = () => {
@@ -405,33 +553,41 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         </span>
       );
     }
+
     const waiting =
       sess.status === 'waiting_approval' || pendingApprovalSessionIds.has(sess.id);
-    if (waiting) {
-      return (
-        <span
-          className="h-2 w-2 rounded-full owl-dot-approval shrink-0"
-          title={t('sidebar.statusWaitingApproval')}
-        />
-      );
-    }
-    if (sess.status === 'running') {
-      return (
-        <span
-          className="h-2 w-2 rounded-full owl-dot-running shrink-0"
-          title={t('sidebar.statusRunning')}
-        />
-      );
-    }
-    if (sess.status === 'error') {
-      return (
-        <span
-          className="h-2 w-2 rounded-full owl-dot-error shrink-0"
-          title={t('sidebar.statusError')}
-        />
-      );
-    }
-    return null;
+    const runtimeId = (sess.runtime_id || 'owl-native').trim() || 'owl-native';
+    const rt = runtimeById.get(runtimeId) ?? null;
+
+    const statusDotClass = waiting
+      ? 'owl-dot-approval'
+      : sess.status === 'running'
+      ? 'owl-dot-running'
+      : sess.status === 'error'
+      ? 'owl-dot-error'
+      : '';
+    const statusHint = waiting
+      ? t('sidebar.statusWaitingApproval')
+      : sess.status === 'running'
+      ? t('sidebar.statusRunning')
+      : sess.status === 'error'
+      ? t('sidebar.statusError')
+      : '';
+    const rtLabel = rt?.name || (runtimeId === 'owl-native' ? 'Owl Native' : runtimeId);
+
+    return (
+      <span
+        className="relative inline-flex items-center justify-center shrink-0"
+        title={statusHint ? `${rtLabel} · ${statusHint}` : rtLabel}
+      >
+        <RuntimeBrandIcon runtime={rt} runtimeId={runtimeId} className="h-3.5 w-3.5" />
+        {statusDotClass && (
+          <span
+            className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-sidebar ${statusDotClass}`}
+          />
+        )}
+      </span>
+    );
   };
 
   const renderSessionRow = (sess: Session, indented = false) => {
@@ -442,7 +598,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         <ContextMenuTrigger asChild>
           <div
             onClick={() => void selectSession(sess.id)}
-            className={`group flex h-[30px] items-center gap-1.5 rounded-lg pr-2 text-[0.875rem] cursor-pointer transition-colors duration-150 ${
+            className={`group flex h-[29px] items-center gap-1.5 rounded-lg pr-2 text-[12.5px] cursor-pointer transition-colors duration-150 ${
               indented ? 'pl-5' : 'pl-2.5'
             } ${
               active
@@ -674,23 +830,52 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
             <div className="space-y-1">
               {filteredWorkspaces.map((ws) => {
                 const wsKey = `ws:${ws.id}`;
-                const collapsed = Boolean(collapsedGroups[wsKey]);
+                const collapsed = Boolean(collapsedGroups[wsKey]) || Boolean(draggingWsId);
                 const wsSessions = sessionsByWs[ws.id] ?? [];
+                const isDraggingThis = draggingWsId === ws.id;
 
                 return (
-                  <div key={ws.id} className="space-y-0.5">
+                  <div
+                    key={ws.id}
+                    ref={(el) => {
+                      wsRowRefs.current[ws.id] = el;
+                    }}
+                    className={`space-y-0.5 rounded-lg transition-all duration-150 ${
+                      isDraggingThis
+                        ? 'ring-1 ring-amber-500/60 bg-amber-500/10 shadow-sm'
+                        : draggingWsId
+                        ? 'opacity-80'
+                        : ''
+                    }`}
+                  >
                     <ContextMenu>
                       <ContextMenuTrigger asChild>
                         <div
-                          onClick={() => toggleGroup(wsKey)}
-                          className="group flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors duration-150"
+                          onPointerDown={(e) => handleWsPointerDown(ws.id, e)}
+                          onPointerMove={handleWsPointerMove}
+                          onPointerUp={handleWsPointerUp}
+                          onPointerCancel={handleWsPointerUp}
+                          onClick={() => {
+                            if (suppressWsClickRef.current) return;
+                            toggleGroup(wsKey);
+                          }}
+                          title={
+                            workspaces.length > 1 ? t('sidebar.projectLongPressDragHint') : undefined
+                          }
+                          className={`group flex h-8 items-center gap-2 rounded-lg px-2 text-[13.5px] transition-colors duration-150 ${
+                            isDraggingThis
+                              ? 'cursor-grabbing text-ink bg-active/70'
+                              : 'cursor-pointer text-ink hover:bg-hover'
+                          }`}
                         >
-                          {collapsed ? (
+                          {isDraggingThis ? (
+                            <GripVertical className="h-4 w-4 text-amber-500 shrink-0" />
+                          ) : collapsed ? (
                             <Folder className="h-4 w-4 text-ink-muted shrink-0" />
                           ) : (
                             <FolderOpen className="h-4 w-4 text-ink-muted shrink-0" />
                           )}
-                          <span className="truncate flex-1 font-medium leading-none">
+                          <span className="truncate flex-1 font-semibold leading-none">
                             {ws.name}
                           </span>
                           <div className="flex items-center gap-0.5 shrink-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity">

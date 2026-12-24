@@ -51,9 +51,22 @@ function formatCompactSize(bytes?: number): string {
 interface WorkspaceFileTreeProps {
   workspace: Workspace;
   sessionId?: string | null;
+  hideHeader?: boolean;
+  externalSearchOpen?: boolean;
+  collapseSignal?: number;
+  refreshSignal?: number;
+  onLoadingChange?: (loading: boolean) => void;
 }
 
-export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({ workspace, sessionId }) => {
+export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
+  workspace,
+  sessionId,
+  hideHeader = false,
+  externalSearchOpen,
+  collapseSignal = 0,
+  refreshSignal = 0,
+  onLoadingChange,
+}) => {
   const { t } = useTranslation();
   const openFilePreview = useOwlStore((s) => s.openFilePreview);
   const attachDroppedFiles = useOwlStore((s) => s.attachDroppedFiles);
@@ -68,10 +81,24 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({ workspace,
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [internalSearchOpen, setInternalSearchOpen] = useState(false);
+  const searchOpen = externalSearchOpen !== undefined ? externalSearchOpen : internalSearchOpen;
+  const setSearchOpen = (updater: (prev: boolean) => boolean) => {
+    setInternalSearchOpen(updater);
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<WorkspaceFileEntry[]>([]);
   const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    if (!searchOpen) {
+      setSearchQuery('');
+    }
+  }, [searchOpen]);
+
+  useEffect(() => {
+    onLoadingChange?.(rootLoading);
+  }, [rootLoading, onLoadingChange]);
 
   const pathsSignature = useMemo(
     () => (workspace.paths ?? []).map((p) => `${p.id}:${p.path}:${p.readonly}`).join('|'),
@@ -177,6 +204,19 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({ workspace,
   const handleCollapseAll = () => {
     setExpandedDirs({});
   };
+
+  useEffect(() => {
+    if (collapseSignal > 0) {
+      setExpandedDirs({});
+    }
+  }, [collapseSignal]);
+
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      void handleRefreshAll();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshSignal]);
 
   const handlePreviewFile = (filePath: string) => {
     setSelectedPath(filePath);
@@ -384,51 +424,53 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({ workspace,
   };
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col bg-sidebar/50">
-      {/* VS Code Explorer Header Bar */}
-      <div className="flex items-center justify-between gap-1.5 border-b border-hairline bg-panel/80 px-3 py-1.5 select-none shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
-            {t('details.fileTreeTitle')}
-          </span>
+    <div className="flex flex-1 min-h-0 flex-col bg-canvas/85 dark:bg-sidebar/50">
+      {/* VS Code Explorer Header Bar (hidden when hosted inside collapsible pane header) */}
+      {!hideHeader && (
+        <div className="flex items-center justify-between gap-1.5 border-b border-hairline bg-panel/80 px-3 py-1.5 select-none shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
+              {t('details.fileTreeTitle')}
+            </span>
+          </div>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((v) => {
+                  if (v) setSearchQuery('');
+                  return !v;
+                });
+              }}
+              title={t('details.fileTreeFilter')}
+              className={`rounded p-1 transition-colors ${
+                searchOpen
+                  ? 'bg-active text-ink'
+                  : 'text-ink-muted hover:bg-hover hover:text-ink'
+              }`}
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleCollapseAll}
+              title={t('details.fileTreeCollapseAll')}
+              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+            >
+              <ChevronsDownUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={rootLoading}
+              onClick={() => void handleRefreshAll()}
+              title={t('common.refresh')}
+              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${rootLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen((v) => {
-                if (v) setSearchQuery('');
-                return !v;
-              });
-            }}
-            title={t('details.fileTreeFilter')}
-            className={`rounded p-1 transition-colors ${
-              searchOpen
-                ? 'bg-active text-ink'
-                : 'text-ink-muted hover:bg-hover hover:text-ink'
-            }`}
-          >
-            <Search className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleCollapseAll}
-            title={t('details.fileTreeCollapseAll')}
-            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors"
-          >
-            <ChevronsDownUp className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={rootLoading}
-            onClick={() => void handleRefreshAll()}
-            title={t('common.refresh')}
-            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${rootLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Optional Quick Filter Bar */}
       {searchOpen && (

@@ -28,7 +28,7 @@
 * **4 Native Protocols & 20+ Presets**: OpenAI Compatible, Anthropic, Google Gemini, and Ollama with per-model custom context windows, thinking effort controls, and multimodal vision (paste screenshots or drag-and-drop images/files).
 * **Full Session Control**: Dual **Direct Chat** and **Multi-Root Project Workspace** modes (with seamless upgrade), session pinning, full-text title+body search (`Cmd/Ctrl+Shift+F`), in-chat search (`Cmd/Ctrl+F`), session Fork, transactional `/rewind`, and `/compact` context compression.
 * **Ephemeral Quick Ask**: Right-click any chat content or selection to open a resizable, dockable, strictly zero-persistence side Q&A panel (`Tools: nil`, zero SQLite writes) with read-only awareness of the current conversation.
-* **Built-in Workspace IDE Tools**: VS Code-style project file tree, inline preview for code/images/SVG/Range-streamed video, multi-tab embedded `@xterm/xterm` PTY terminal, macOS menu-bar status popover, and Owl **Amber-Obsidian** dark/light design with a live Theme Studio.
+* **Built-in Workspace IDE Tools**: Long-press drag-to-reorder project list, immersive Native/ACP session icons with brand-matched engine switcher pills, VS Code-style 4-pane collapsible & resizable Project sidebar (Settings / Files / Git & SVN Changes & Commit / Commit History with SVG Git Graph), unified framed code/diff/image/SVG/Range-streamed video previews with `Cmd/Ctrl+F` find-in-file, multi-tab embedded `@xterm/xterm` PTY terminal, macOS menu-bar status popover, and Owl **Amber-Obsidian** dark/light design with a live Theme Studio.
 
 ### 3. 4-Stage Tool Permission Gate & Unattended Scheduling
 * **Granular Interactive Approvals**: Supports `default`, `smart` (auto-allows routine workspace edits & safe read-only shell commands), and `allow_all` per session, with crash-safe SQLite-persisted HITL approvals, desktop toast popups, and synchronized IM card approvals.
@@ -183,7 +183,8 @@ Owl/
 │   ├── plugin/             # Plugin Manager, LIFO PluginScope & bidirectional stdio JSON-RPC 2.0
 │   ├── jobs/               # Long-running background jobs & callback wakeup
 │   ├── terminal/           # Cross-platform embedded multi-tab PTY terminal
-│   └── storage/            # Pure-Go SQLite WAL engine (001-008 migrations) & OS Keychain
+│   ├── vcs/                # Pure-Go Git & SVN version control (status, stage, commit, history & diff)
+│   └── storage/            # Pure-Go SQLite WAL engine (001-009 migrations) & OS Keychain
 ├── builtin/                # Built-in Feishu, Telegram, QQ, LAN Room, Desktop adapters & default market
 ├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui desktop SPA
 └── docs/                   # Architecture diagrams & plugin development guide
