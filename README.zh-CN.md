@@ -4,7 +4,7 @@
 
 # Owl
 
-**基于纯 Go 微内核构建的本地优先 AI Agent 桌面工作台 —— 集可插拔纯 ACP 引擎、局域网多 Owl 协作群聊、多通道 IM 网关、渐进式 Skill 生态、MCP、无人值守定时任务与隔离插件运行时于一体。**
+**基于纯 Go 微内核构建的本地优先 AI Agent 桌面工作台 —— 集局域网多设备统一控制、可插拔纯 ACP 引擎、局域网多 Owl 协作群聊、多通道 IM 网关、渐进式 Skill 生态、MCP、无人值守定时任务与隔离插件运行时于一体。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -26,8 +26,8 @@
 
 ### 2. 多协议 AI 引擎与事件溯源工作台
 * **四大原生协议 + 20+ 厂商预置**：原生支持 OpenAI Compatible、Anthropic、Google Gemini、Ollama；支持按模型配置任意整数上下文窗口、思考强度调节，以及截图粘贴/文件拖放多模态视觉理解。
-* **完整会话操控能力**：支持**纯对话**与**多目录绑定项目任务**双模式（可平滑升级）、会话置顶、呼吸状态灯、标题+正文全局检索（`Cmd/Ctrl+Shift+F`）、会话内搜索（`Cmd/Ctrl+F`）、会话分支 Fork、事务级 `/rewind` 撤回与 `/compact` 上下文压缩。
-* **「随时问」临时侧边浮窗**：在对话区右键选中内容或任意位置呼出临时追问浮窗，支持 8 向自由拖拽缩放与左右停靠，只读附带主对话上下文、纯文本零工具流式回答、严格零 SQLite 写入，关闭或切换主会话即刻销毁。
+* **完整会话操控能力**：支持**纯对话**与**多目录绑定项目任务**双模式（可平滑升级）、按会话与设备隔离的未发送输入框草稿、内置零配置免费联网搜索工具（AnySearch `web_search`）、会话置顶、呼吸状态灯、标题+正文全局检索（`Cmd/Ctrl+Shift+F`）、会话内搜索（`Cmd/Ctrl+F`）、会话分支 Fork、事务级 `/rewind` 撤回与 `/compact` 上下文压缩。
+* **「随时问」临时侧边浮窗**：在对话区右键选中内容或任意位置呼出临时追问浮窗，支持 8 向自由拖拽缩放与左右停靠，采用独立于主会话/ACP 引擎的专属模型角色（`随时问模型 > 轻量辅助模型 > 主推理模型`），只读附带主对话上下文、纯文本零工具流式回答、严格零 SQLite 写入，关闭或切换主会话即刻销毁。
 * **桌面端深度打磨**：左侧项目长按拖动排序、沉浸式 Native/ACP 会话引擎图标与品牌自适应切换器底色；右侧 VS Code 风格 4 分区可折叠拖拽「项目」面板（项目设置 / 文件目录 / Git & SVN 变更与提交 / 提交历史与 SVG Git Graph）、统一外框代码/Diff/图片/SVG/视频 `206 Range` 预览（支持 `Cmd/Ctrl+F` 页内搜索）、多标签内置 `@xterm/xterm` 真终端、macOS 菜单栏实时浮窗，以及专属 **Owl 琥珀-曜石（Amber-Obsidian）** 亮/暗双色视觉体系与主题工作室。
 
 ### 3. 四阶段工具权限门控与无人值守定时任务
@@ -82,7 +82,7 @@
 > 可编辑 Excalidraw 源文件：[docs/architecture/owl-backend-agent-architecture.excalidraw](docs/architecture/owl-backend-agent-architecture.excalidraw)
 
 后端微内核由五大协同层组成：
-1. **多入口汇聚（`core/kernel`、`core/channel`、`core/schedule`、`core/subagent`）**：桌面 HTTP/SSE、IM 机器人、定时任务与子智能体统一汇聚为 `session.SendMessageInput`（透传运行期 `ApprovalPolicyOverride` 与 `UnattendedDenyOnAsk`）。
+1. **多入口汇聚（`core/kernel`、`core/hosts`、`core/channel`、`core/schedule`、`core/subagent`）**：桌面 HTTP/SSE、局域网多主机反向代理与跨机 SSE 转发、IM 机器人、定时任务与子智能体统一汇聚为 `session.SendMessageInput`（透传运行期 `ApprovalPolicyOverride` 与 `UnattendedDenyOnAsk`）。
 2. **事件溯源 ReAct 核心循环（`core/session`、`core/agent`、`core/jobs`）**：单会话 FIFO 串行、跨会话并行且无空闲常驻协程，经 `BeforeLLMCall` / `AfterLLMCall` Hook 驱动四大模型协议流式输出并通过 `EventBus` 实时广播。
 3. **5 层动态提示词加载管线（`core/memory`、`core/skill`、`core/retrieval`）**：每轮热读取 `P0–P4` 并记录溯源与 Token 估算，兼顾渐进式 Skill 按需披露与记忆写入红线保护。
 4. **工具注册与 4 阶段权限门控（`core/tools`、`core/approval`）**：经过模式与作用域预检后，依次执行 `tool.EvaluateRisk()` → 全局 `shell_exec` 硬开关 → 可选企业策略扩展 → `风险等级 × 生效策略` 判定（区分交互会话与定时任务独立权限）。
@@ -111,6 +111,9 @@ make build-desktop && ./bin/owl
 
 # 方式二：以纯 Go 无头 / 本地浏览器模式启动（http://127.0.0.1:18420）
 make dev-web
+
+# 方式三：Linux 无头服务器开启局域网被控服务（启动后自动输出 owl-host:// 配对链接）
+./bin/owl-linux-amd64 --web 127.0.0.1:18420 --remote-enable --remote-port 18422
 ```
 
 ### 3. 跨平台编译
@@ -168,10 +171,11 @@ make test-race
 
 ```text
 Owl/
-├── cmd/owl/                # 桌面端（Wails v3）与无头/Web（--web）启动入口
+├── cmd/owl/                # 桌面端（Wails v3）与无头/Web（--web / --remote-enable）启动入口
 ├── pkg/sdk/                # 零内部依赖的对外稳定扩展契约与 DTO
 ├── core/
 │   ├── kernel/             # 微内核装配、Service 门面、Gin REST/SSE 路由与随时问接口
+│   ├── hosts/              # 局域网多设备受控服务、Keychain 令牌/配对、反代、SSE 聚合与远端目录浏览
 │   ├── runtime/            # 可插拔 AgentRuntime 注册表、OwlNativeRuntime 与纯 Go ACP 驱动
 │   ├── lanroom/            # Host-Spoke WebSocket RoomHub、Peer 客户端、邀请码发现与群聊协调器
 │   ├── session/            # Append-only 事件存储、多会话 Scheduler、Runtime Runner 与 /compact
@@ -179,7 +183,7 @@ Owl/
 │   ├── approval/           # 四阶段风险评估、持久化审批引擎与安全只读 Shell 识别
 │   ├── memory/             # 5 层动态 PromptComposer（P0-P4）、待审收件箱与 MEMORY.md 管理
 │   ├── retrieval/          # SQLite FTS5/BM25 + 纯 Go 向量 RRF 混合检索
-│   ├── tools/              # 作用域化工具注册表、工作区文件工具与 shell_exec
+│   ├── tools/              # 作用域化工具注册表、工作区文件工具、shell_exec 与内置 AnySearch web_search
 │   ├── skill/              # 作用域化 SKILL.md 运行时、ZIP/GitHub 导入与内置 make-skill
 │   ├── mcp/                # 纯 Go MCP 客户端（stdio / Streamable HTTP / SSE）与 JSON 导入
 │   ├── channel/            # 统一多通道网关、黑白名单/@门控、流式节流与命令路由
@@ -189,7 +193,7 @@ Owl/
 │   ├── jobs/               # 后台长耗时任务管理与异步回调唤醒
 │   ├── terminal/           # 跨平台内置多标签 PTY 终端
 │   ├── vcs/                # 纯 Go Git & SVN 版本控制集成（变更/暂存/提交/历史/Diff）
-│   └── storage/            # 纯 Go SQLite WAL 引擎（001-009 迁移）与 OS Keychain 封装
+│   └── storage/            # 纯 Go SQLite WAL 引擎（001-010 迁移）与 OS Keychain 封装
 ├── builtin/                # 内置飞书、Telegram、QQ、局域网群聊、桌面渠道适配器与默认市场
 ├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui 桌面前端
 └── docs/                   # 架构图与插件开发文档

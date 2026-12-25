@@ -1,7 +1,7 @@
-# Owl — 详细技术设计文档（v1.2 / 含 Phase 5 ACP 与局域网群聊设计）
+# Owl — 详细技术设计文档（v1.3 / 含 Phase 5 ACP、局域网群聊与 Phase 6 多设备控制设计）
 
-> **关联需求文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.5）  
-> **设计范围**：覆盖 Owl 整体核心底座契约（确保 Phase 2–5 平滑扩展），细化 Phase 1 核心实现，并在第 11–12 章补充 **Phase 5（纯 ACP 可插拔 `AgentRuntime` 与局域网多 Owl 联机群聊 / 注册中心演进）** 的完整协议、接口与存储设计。
+> **关联需求文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.6）  
+> **设计范围**：覆盖 Owl 整体核心底座契约，细化 Phase 1–3 核心实现，在第 11–12 章定义 **Phase 5（纯 ACP 可插拔 `AgentRuntime` 与局域网多 Owl 联机群聊 / 注册中心演进）**，并在第 13 章定义 **Phase 6（局域网多设备统一控制 Option B）** 的完整协议、安全红线与存储设计。
 
 ---
 
@@ -609,6 +609,7 @@ type Pipeline struct {
 | `memory_propose` | 向待审收件箱提议新增/更新记忆（**禁止直接覆写 `AGENTS.md`/`MEMORY.md`**） | 是 | **L1 自动放行**（进 Staging Inbox 需用户采纳） | — |
 | `spawn_subagent` | 派发上下文隔离的子智能体（`research`/`worker`，同步或异步回调） | 仅只读角色 | **L1 自动放行**（子智能体高危工具自动冒泡审批） | — |
 | `job_status` / `job_kill` | 查询后台长任务日志进度或终止后台任务 | 是 | 查询 **L1** / 终止 **L2** | 任务 ID、运行命令、运行时长 |
+| `web_search` | 内置零配置免费实时网页搜索（AnySearch 匿名/可选 API Key，支持代理与 `research` 子智能体） | 是 | **L1 自动放行** | — |
 | `fs_read` | 按行范围读取文件（带大文件截断保护，支持读后台任务 `log_path`） | 否 | **L1 自动放行** | — |
 | `fs_list` | 列出目录树结构（自动忽略 `.git`/`node_modules`） | 否 | **L1 自动放行** | — |
 | `fs_search` | 在 Workspace 内按 Glob/正则检索文件名与内容 | 否 | **L1 自动放行** | — |

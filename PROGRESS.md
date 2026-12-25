@@ -1,7 +1,7 @@
 # Owl 开发进度跟踪文档（PROGRESS.md）
 
 > **项目**：Owl（开源企业级桌面 Agent 底座，Apache 2.0）  
-> **参考文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.5） | [DESIGN.md](file:///Users/wangqi/CodeProject/AIProject/Owl/DESIGN.md)（v1.2） | [docs/PHASE5_IMPLEMENTATION_GUIDE.md](file:///Users/wangqi/CodeProject/AIProject/Owl/docs/PHASE5_IMPLEMENTATION_GUIDE.md)
+> **参考文档**：[PRD.md](file:///Users/wangqi/CodeProject/AIProject/Owl/PRD.md)（v0.6） | [DESIGN.md](file:///Users/wangqi/CodeProject/AIProject/Owl/DESIGN.md)（v1.3） | [docs/PHASE5_IMPLEMENTATION_GUIDE.md](file:///Users/wangqi/CodeProject/AIProject/Owl/docs/PHASE5_IMPLEMENTATION_GUIDE.md)
 
 ---
 
@@ -451,7 +451,7 @@
 
 ---
 
-## Phase 6：局域网多设备统一控制（Option B 一屏聚合）（✅ 2026-12-25 全部完成）
+## Phase 6：局域网多设备统一控制（Option B 一屏聚合）（✅ 2026-12-25 全部完成，`268efcf`）
 
 | 里程碑 | 状态 | 核心产物摘要 |
 | :--- | :---: | :--- |

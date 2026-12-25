@@ -1,8 +1,8 @@
-# Owl — 开源企业级桌面 Agent 需求与基础设计文档（v0.5）
+# Owl — 开源企业级桌面 Agent 需求与基础设计文档（v0.6）
 
 > **项目名称**：Owl  
 > **开源协议**：Apache License 2.0  
-> **目标平台**：macOS / Linux 优先（接口层保持跨平台兼容，后续补齐 Windows）
+> **目标平台**：macOS / Windows / Linux（原生桌面端 + 纯 Go 无头/Web 模式）
 
 ---
 
@@ -48,7 +48,8 @@
 * **凭证获取解耦**：模型提供商接口抽象独立的**凭证获取方法**（`ResolveCredentials`）。个人用户默认从系统原生密钥链读取 API Key；企业二开时可自由覆写为通过 SSO Token 透传、内部票据换取或企业密钥网关动态下发员工凭证（无需员工手动填写 Key）。
 * **网络与路由**：支持自定义 Base URL、HTTP/SOCKS5 代理、自定义请求头；支持模型能力标签（`Tool Calling`、`Vision`、`Reasoning`、最大上下文）及按角色绑定：
   * **主推理模型**：负责 Agent 核心规划与工具调用。
-  * **轻量模型**：负责会话标题生成、记忆摘要、意图路由。
+  * **轻量辅助模型**：负责会话标题生成、记忆提炼摘要、`research` 只读子智能体与上下文压缩。
+  * **随时问模型（QuickAsk）**：专用于右侧/左侧临时「随时问」浮窗（与主会话及 ACP 引擎解耦，未配置时依次回退至轻量辅助模型与主推理模型）。
   * **Embedding 模型**：负责语义向量生成，用于升级混合检索。
 
 ### 3.2 本地存储、分级记忆与渐进式混合检索（Pure Go）
@@ -336,6 +337,7 @@ type PluginScope interface {
 | `approvals` | `id`, `session_id`, `run_id`, `tool_call_json`, `risk_level`, `status` (`pending`/`approved`/`rejected`/`cancelled`), `operator_id`, `created_at`, `resolved_at` | 持久化挂起审批单，重启可恢复，更新带状态条件防并发重复审批 |
 | `memory_chunks` + `memory_chunks_fts` | `id`, `scope`, `workspace_id`, `content`, `embedding_blob`, `embedding_model` | 知识库与记忆切片；`FTS5` 虚拟表支持默认 BM25，`embedding_blob` 存在时自动启用纯 Go 向量 + RRF 融合 |
 | `audit_logs` | `id`, `actor`, `source` (`agent`/`plugin:<id>`), `action`, `payload_summary`, `decision`, `created_at` | 本地统一审计日志（Agent 与所有寄生微应用强制写入） |
+| `remote_hosts` | `id`, `name`, `base_url`, `platform`, `hostname`, `app_version`, `enabled`, `sort_order`, `last_seen_at` | 已配对局域网远端 Owl 设备元数据（Phase 6，对应 Bearer 令牌仅存系统密钥链） |
 
 ### 5.1 Append-only 事件流、会话分叉与标准导出
 

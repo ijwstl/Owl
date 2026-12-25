@@ -4,7 +4,7 @@
 
 # Owl
 
-**A local-first, pure-Go AI Agent desktop workbench with pluggable ACP agent runtimes, LAN multi-Owl group collaboration, multi-channel IM gateway, progressive skills, MCP, unattended scheduling, and an isolated plugin runtime.**
+**A local-first, pure-Go AI Agent desktop workbench with LAN multi-device fleet control, pluggable ACP agent runtimes, LAN multi-Owl group collaboration, multi-channel IM gateway, progressive skills, MCP, unattended scheduling, and an isolated plugin runtime.**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -26,8 +26,8 @@
 
 ### 2. Multi-Protocol AI & Event-Sourced ReAct Workbench
 * **4 Native Protocols & 20+ Presets**: OpenAI Compatible, Anthropic, Google Gemini, and Ollama with per-model custom context windows, thinking effort controls, and multimodal vision (paste screenshots or drag-and-drop images/files).
-* **Full Session Control**: Dual **Direct Chat** and **Multi-Root Project Workspace** modes (with seamless upgrade), session pinning, full-text title+body search (`Cmd/Ctrl+Shift+F`), in-chat search (`Cmd/Ctrl+F`), session Fork, transactional `/rewind`, and `/compact` context compression.
-* **Ephemeral Quick Ask**: Right-click any chat content or selection to open a resizable, dockable, strictly zero-persistence side Q&A panel (`Tools: nil`, zero SQLite writes) with read-only awareness of the current conversation.
+* **Full Session Control**: Dual **Direct Chat** and **Multi-Root Project Workspace** modes (with seamless upgrade), per-session & per-host isolated unsent composer drafts, built-in zero-config free `web_search` tool (AnySearch), session pinning, full-text title+body search (`Cmd/Ctrl+Shift+F`), in-chat search (`Cmd/Ctrl+F`), session Fork, transactional `/rewind`, and `/compact` context compression.
+* **Ephemeral Quick Ask**: Right-click any chat content or selection to open a resizable, dockable, strictly zero-persistence side Q&A panel (`Tools: nil`, zero SQLite writes) backed by its own dedicated model role (`QuickAsk > Light > Primary`, decoupled from ACP runtimes) with read-only awareness of the current conversation.
 * **Built-in Workspace IDE Tools**: Long-press drag-to-reorder project list, immersive Native/ACP session icons with brand-matched engine switcher pills, VS Code-style 4-pane collapsible & resizable Project sidebar (Settings / Files / Git & SVN Changes & Commit / Commit History with SVG Git Graph), unified framed code/diff/image/SVG/Range-streamed video previews with `Cmd/Ctrl+F` find-in-file, multi-tab embedded `@xterm/xterm` PTY terminal, macOS menu-bar status popover, and Owl **Amber-Obsidian** dark/light design with a live Theme Studio.
 
 ### 3. 4-Stage Tool Permission Gate & Unattended Scheduling
@@ -80,7 +80,7 @@
 > Editable Excalidraw source: [docs/architecture/owl-backend-agent-architecture.excalidraw](docs/architecture/owl-backend-agent-architecture.excalidraw)
 
 The backend kernel is organized around five cooperating layers:
-1. **Multi-Surface Ingress (`core/kernel`, `core/channel`, `core/schedule`, `core/subagent`)**: Desktop HTTP/SSE, IM bots, cron tasks, and subagents all normalize into `session.SendMessageInput` (including run-scoped `ApprovalPolicyOverride` and `UnattendedDenyOnAsk`).
+1. **Multi-Surface Ingress (`core/kernel`, `core/hosts`, `core/channel`, `core/schedule`, `core/subagent`)**: Desktop HTTP/SSE, LAN multi-host reverse proxy & SSE relay, IM bots, cron tasks, and subagents all normalize into `session.SendMessageInput` (including run-scoped `ApprovalPolicyOverride` and `UnattendedDenyOnAsk`).
 2. **Event-Sourced ReAct Core (`core/session`, `core/agent`, `core/jobs`)**: Per-session FIFO serialization with cross-session concurrency and zero idle goroutines, streaming over four LLM protocols via `EventBus`.
 3. **5-Layer Prompt Composer (`core/memory`, `core/skill`, `core/retrieval`)**: Live per-turn `P0–P4` composition with token budget caps, progressive skill disclosure, and Staging Inbox write protection.
 4. **Tool Registry & 4-Stage Permission Gate (`core/tools`, `core/approval`)**: Scope/mode filtering followed by `tool.EvaluateRisk()` → global `shell_exec` hard guardrail → optional custom `sdk.ApprovalPolicy` → `Risk × Policy` decision (`Allow` / `Ask` / `Deny`).
@@ -109,6 +109,9 @@ make build-desktop && ./bin/owl
 
 # Option B: Launch pure-Go headless / local web mode on http://127.0.0.1:18420
 make dev-web
+
+# Option C: Launch a headless Linux node with LAN remote control enabled (prints owl-host:// pairing URI)
+./bin/owl-linux-amd64 --web 127.0.0.1:18420 --remote-enable --remote-port 18422
 ```
 
 ### 3. Cross-Platform Builds
@@ -141,8 +144,6 @@ APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make package-
 
 # Windows: builds dist/Owl-<version>-windows-amd64-setup.exe (NSIS, bilingual EN/zh-CN, WebView2 check) + portable .zip
 # Cross-compiling Setup.exe on macOS only requires: brew install makensis
-
-
 make package-windows VERSION=0.1.0
 ```
 
@@ -168,10 +169,11 @@ make test-race
 
 ```text
 Owl/
-├── cmd/owl/                # Desktop (Wails v3) & headless/web (--web) entrypoints
+├── cmd/owl/                # Desktop (Wails v3) & headless/web (--web / --remote-enable) entrypoints
 ├── pkg/sdk/                # Zero-internal-dependency public extension interfaces & DTOs
 ├── core/
 │   ├── kernel/             # Microkernel wiring, services, Gin REST/SSE API & Quick Ask
+│   ├── hosts/              # LAN multi-device server, Keychain pairing, reverse proxy, SSE relay & dir browser
 │   ├── runtime/            # Pluggable AgentRuntime registry, OwlNativeRuntime & pure-Go ACP driver
 │   ├── lanroom/            # Host-Spoke WebSocket RoomHub, Peer client, invite discovery & orchestrator
 │   ├── session/            # Append-only SQLite event store, Scheduler, Runtime runner, /compact
@@ -179,7 +181,7 @@ Owl/
 │   ├── approval/           # 4-stage risk evaluation, persistent HITL tickets & smart shell filter
 │   ├── memory/             # 5-layer PromptComposer (P0-P4), Staging Inbox & MEMORY.md manager
 │   ├── retrieval/          # SQLite FTS5/BM25 + pure-Go Vector RRF hybrid search
-│   ├── tools/              # Scoped Tool Registry, workspace fs_* tools & shell_exec
+│   ├── tools/              # Scoped Tool Registry, workspace fs_* tools, shell_exec & AnySearch web_search
 │   ├── skill/              # Scoped SKILL.md runtime, ZIP/GitHub importer & built-in make-skill
 │   ├── mcp/                # Pure-Go MCP client (stdio / Streamable HTTP / SSE) & JSON importer
 │   ├── channel/            # Unified IM gateway, policy/dedup/streaming & command router
@@ -189,7 +191,7 @@ Owl/
 │   ├── jobs/               # Long-running background jobs & callback wakeup
 │   ├── terminal/           # Cross-platform embedded multi-tab PTY terminal
 │   ├── vcs/                # Pure-Go Git & SVN version control (status, stage, commit, history & diff)
-│   └── storage/            # Pure-Go SQLite WAL engine (001-009 migrations) & OS Keychain
+│   └── storage/            # Pure-Go SQLite WAL engine (001-010 migrations) & OS Keychain
 ├── builtin/                # Built-in Feishu, Telegram, QQ, LAN Room, Desktop adapters & default market
 ├── frontend/               # React + TypeScript + Tailwind CSS + shadcn/ui desktop SPA
 └── docs/                   # Architecture diagrams & plugin development guide

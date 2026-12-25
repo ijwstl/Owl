@@ -12,7 +12,7 @@ test:
 
 ## Run race detector across concurrency-critical packages
 test-race:
-	$(GO) test -count=1 -race ./core/approval/... ./core/jobs/... ./core/session/... ./core/subagent/... ./core/channel/... ./core/kernel/...
+	$(GO) test -count=1 -race ./core/hosts/... ./core/approval/... ./core/jobs/... ./core/session/... ./core/subagent/... ./core/channel/... ./core/kernel/...
 
 ## Static analysis across all pure-Go packages
 vet:
