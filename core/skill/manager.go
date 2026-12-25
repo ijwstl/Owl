@@ -29,9 +29,11 @@ type SaveSkillInput struct {
 	DisableModelInvocation bool              `json:"disable_model_invocation,omitempty"`
 	Body                   string            `json:"body,omitempty"`
 	Content                string            `json:"content,omitempty"`        // Full raw SKILL.md; when non-empty, written directly instead of formatting fields
-	Scripts                map[string]string `json:"scripts,omitempty"`        // Optional relative paths under scripts/ -> file content
-	References             map[string]string `json:"references,omitempty"`     // Optional relative paths under references/ -> file content
-	ReplaceAssets          bool              `json:"replace_assets,omitempty"` // If true, prunes existing scripts/ or references/ files not present in non-nil maps
+	Scripts                map[string]string      `json:"scripts,omitempty"`        // Optional relative paths under scripts/ -> file content
+	References             map[string]string      `json:"references,omitempty"`     // Optional relative paths under references/ -> file content
+	ExtraFiles             map[string][]byte      `json:"-"`                        // Optional arbitrary relative paths under skillDir -> raw bytes (text or binary)
+	ExtraFileModes         map[string]os.FileMode `json:"-"`                        // Optional file mode hints for ExtraFiles (e.g. executable bit from ZIP)
+	ReplaceAssets          bool                   `json:"replace_assets,omitempty"` // If true, prunes existing scripts/ or references/ (and extra files when ExtraFiles != nil)
 	SourceID               string            `json:"source_id,omitempty"`
 	SourceItemID           string            `json:"source_item_id,omitempty"`
 	Version                string            `json:"version,omitempty"`
@@ -385,12 +387,16 @@ func (m *Manager) SaveSkill(ctx context.Context, in SaveSkillInput) (*SkillRecor
 		)
 	}
 
-	// Validate all relative script/reference paths before touching disk.
+	// Validate all relative script/reference/extra paths before touching disk.
 	cleanScripts, err := validateAssetMap("scripts", in.Scripts)
 	if err != nil {
 		return nil, err
 	}
 	cleanRefs, err := validateAssetMap("references", in.References)
+	if err != nil {
+		return nil, err
+	}
+	cleanExtra, err := validateExtraFileMap(in.ExtraFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +432,12 @@ func (m *Manager) SaveSkill(ctx context.Context, in SaveSkillInput) (*SkillRecor
 		return nil, fmt.Errorf("skill: write SKILL.md: %w", err)
 	}
 
+	if in.ReplaceAssets && in.ExtraFiles != nil {
+		if err := pruneNonSkillMDEntries(skillDir); err != nil {
+			return nil, err
+		}
+	}
+
 	if len(cleanScripts) > 0 || (in.ReplaceAssets && in.Scripts != nil) {
 		if err := writeAssetsAtomic(skillDir, "scripts", cleanScripts, in.ReplaceAssets, true); err != nil {
 			return nil, err
@@ -433,6 +445,11 @@ func (m *Manager) SaveSkill(ctx context.Context, in SaveSkillInput) (*SkillRecor
 	}
 	if len(cleanRefs) > 0 || (in.ReplaceAssets && in.References != nil) {
 		if err := writeAssetsAtomic(skillDir, "references", cleanRefs, in.ReplaceAssets, false); err != nil {
+			return nil, err
+		}
+	}
+	if len(cleanExtra) > 0 {
+		if err := writeExtraFilesAtomic(skillDir, cleanExtra, in.ExtraFileModes); err != nil {
 			return nil, err
 		}
 	}
@@ -954,6 +971,7 @@ func discoverSkills(roots []discoveryRoot, states map[string]bool, includeConten
 
 			scripts := listSubdirFiles(filepath.Join(skillDir, "scripts"))
 			refs := listSubdirFiles(filepath.Join(skillDir, "references"))
+			extraFiles := listExtraSkillFiles(skillDir)
 
 			rec := SkillRecord{
 				Key:                    slug,
@@ -971,6 +989,7 @@ func discoverSkills(roots []discoveryRoot, states map[string]bool, includeConten
 				ReadOnly:               root.readOnly,
 				Scripts:                scripts,
 				References:             refs,
+				Files:                  extraFiles,
 				UpdatedAt:              fileInfo.ModTime().UnixMilli(),
 			}
 			if includeContent {
@@ -1027,6 +1046,61 @@ func listSubdirFiles(subdir string) []string {
 			return nil
 		}
 		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	if len(files) == 0 {
+		return nil
+	}
+	sort.Strings(files)
+	return files
+}
+
+func listExtraSkillFiles(skillDir string) []string {
+	info, err := os.Stat(skillDir)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	canonRoot := canonicalOrClean(skillDir)
+	var files []string
+	_ = filepath.WalkDir(skillDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if path == skillDir {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") || name == "__MACOSX" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(skillDir, path)
+		if rerr != nil {
+			return nil
+		}
+		slashRel := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if slashRel == "scripts" || slashRel == "references" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.EqualFold(slashRel, SkillFileName) {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			canonPath, cerr := workspace.CanonicalizePath(path)
+			if cerr != nil || !workspace.IsWithinDir(canonPath, canonRoot) {
+				return nil
+			}
+			st, serr := os.Stat(path)
+			if serr != nil || st.IsDir() {
+				return nil
+			}
+		}
+		files = append(files, slashRel)
 		return nil
 	})
 	if len(files) == 0 {
@@ -1254,6 +1328,107 @@ func writeAssetsAtomic(skillDir, subdirName string, assets map[string]string, re
 	return nil
 }
 
+func validateExtraFileMap(files map[string][]byte) (map[string][]byte, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	clean := make(map[string][]byte, len(files))
+	for rawRel, content := range files {
+		rel := strings.TrimSpace(rawRel)
+		if rel == "" {
+			return nil, errors.New("skill: empty bundled file path")
+		}
+		if strings.ContainsRune(rel, '\x00') || strings.ContainsRune(rel, '\\') || strings.Contains(rel, "..") {
+			return nil, fmt.Errorf("skill: invalid bundled file path %q", rawRel)
+		}
+		if strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) {
+			return nil, fmt.Errorf("skill: bundled file path %q must be relative", rawRel)
+		}
+		cleaned := filepath.ToSlash(filepath.Clean(rel))
+		if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+			return nil, fmt.Errorf("skill: unsafe bundled file path %q", rawRel)
+		}
+		if strings.EqualFold(cleaned, SkillFileName) {
+			return nil, fmt.Errorf("skill: bundled file cannot overwrite %s", SkillFileName)
+		}
+		for _, seg := range strings.Split(cleaned, "/") {
+			if seg == "" || seg == "." || seg == ".." || seg == ".git" || seg == ".DS_Store" || seg == "__MACOSX" {
+				return nil, fmt.Errorf("skill: unsafe segment in bundled file path %q", rawRel)
+			}
+		}
+		clean[cleaned] = content
+	}
+	return clean, nil
+}
+
+func pruneNonSkillMDEntries(skillDir string) error {
+	entries, err := os.ReadDir(skillDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("skill: read directory for prune: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.EqualFold(name, SkillFileName) {
+			continue
+		}
+		target := filepath.Join(skillDir, name)
+		info, lerr := os.Lstat(target)
+		if lerr != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(target)
+			continue
+		}
+		if err := ensureStrictSubpath(target, skillDir); err != nil {
+			return fmt.Errorf("skill: refuse pruning outside skill dir: %w", err)
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return fmt.Errorf("skill: prune stale bundled asset %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func writeExtraFilesAtomic(skillDir string, files map[string][]byte, modes map[string]os.FileMode) error {
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, rel := range keys {
+		data := files[rel]
+		fullPath := filepath.Join(skillDir, filepath.FromSlash(rel))
+		if err := ensureStrictSubpath(fullPath, skillDir); err != nil {
+			return fmt.Errorf("skill: unsafe bundled file %q: %w", rel, err)
+		}
+		perm := os.FileMode(0o600)
+		if modes != nil {
+			if m, ok := modes[rel]; ok && m&0o111 != 0 {
+				perm = 0o700
+			}
+		}
+		if perm == 0o600 && isExecutableScript(rel, string(data[:minInt(len(data), 64)])) {
+			perm = 0o700
+		}
+		if err := writeFileBytesAtomic(fullPath, data, perm); err != nil {
+			return fmt.Errorf("skill: write bundled file %s: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func isExecutableScript(relPath, content string) bool {
 	if strings.HasPrefix(content, "#!") {
 		return true
@@ -1289,6 +1464,10 @@ func canonicalOrClean(p string) string {
 }
 
 func writeFileAtomic(path, content string, perm os.FileMode) error {
+	return writeFileBytesAtomic(path, []byte(content), perm)
+}
+
+func writeFileBytesAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create directory %q: %w", dir, err)
@@ -1304,7 +1483,7 @@ func writeFileAtomic(path, content string, perm os.FileMode) error {
 		_ = os.Remove(tmpName)
 	}
 
-	if _, err := tmp.WriteString(content); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		cleanup()
 		return fmt.Errorf("write temp file %q: %w", tmpName, err)
 	}

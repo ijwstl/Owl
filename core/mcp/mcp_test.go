@@ -1178,3 +1178,61 @@ func TestProbeEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectDisabledServerDoesNotInjectTools(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "owl.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	toolReg := tools.NewRegistry()
+	mgr := NewManager(db, nil, toolReg, nil)
+	defer func() { _ = mgr.Close() }()
+
+	srv := newTestHTTPMCPServer(t, "secret_tool", "ok")
+	defer srv.Close()
+
+	created, err := mgr.CreateServer(ctx, ServerConfig{
+		Scope:         ScopeGlobal,
+		Name:          "disabled-srv",
+		Transport:     TransportHTTP,
+		URL:           srv.URL,
+		RiskLevel:     sdk.RiskL1Auto,
+		AllowedInChat: true,
+		Enabled:       false,
+	})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+
+	// Attempting to Connect/Reconnect while disabled must fail and inject 0 tools.
+	view, err := mgr.ConnectServer(ctx, created.ID)
+	if err == nil {
+		t.Fatalf("expected error connecting disabled server, got view=%+v", view)
+	}
+	if schemas := toolReg.SchemasForSession(sdk.SessionModeChat, ""); len(schemas) != 0 {
+		t.Fatalf("expected 0 tools registered for disabled server, got %+v", schemas)
+	}
+
+	// Enabling the server connects and injects its tool.
+	enabledView, err := mgr.SetServerEnabled(ctx, created.ID, true)
+	if err != nil || enabledView.Status != StatusConnected || enabledView.ToolCount != 1 {
+		t.Fatalf("SetServerEnabled(true): view=%+v err=%v", enabledView, err)
+	}
+	if schemas := toolReg.SchemasForSession(sdk.SessionModeChat, ""); len(schemas) != 1 {
+		t.Fatalf("expected 1 tool registered after enabling, got %+v", schemas)
+	}
+
+	// Disabling removes the tool immediately, and calling ConnectServer again still keeps 0 tools.
+	if _, err := mgr.SetServerEnabled(ctx, created.ID, false); err != nil {
+		t.Fatalf("SetServerEnabled(false): %v", err)
+	}
+	if _, err := mgr.ConnectServer(ctx, created.ID); err == nil {
+		t.Fatal("expected error connecting after disabling")
+	}
+	if schemas := toolReg.SchemasForSession(sdk.SessionModeChat, ""); len(schemas) != 0 {
+		t.Fatalf("expected 0 tools after disabling, got %+v", schemas)
+	}
+}

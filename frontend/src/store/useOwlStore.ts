@@ -24,6 +24,7 @@ export interface ComposerDraftSnapshot {
   pendingDraftFiles: ComposerDraftFile[];
 }
 import type {
+  ActivePluginFileEditor,
   ActivePluginSlot,
   ActivePluginTheme,
   AgentRuntimeView,
@@ -274,6 +275,7 @@ export interface OwlState {
   plugins: PluginRecord[];
   activePluginSlots: ActivePluginSlot[];
   pluginThemes: ActivePluginTheme[];
+  activeFileEditors: ActivePluginFileEditor[];
   providerModelsById: Record<string, RemoteModelMeta[]>;
   fetchingProviderModels: Record<string, boolean>;
   scheduleRevision: number;
@@ -510,6 +512,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   plugins: [],
   activePluginSlots: [],
   pluginThemes: [],
+  activeFileEditors: [],
   providerModelsById: {},
   fetchingProviderModels: {},
   scheduleRevision: 0,
@@ -555,6 +558,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         plugins,
         activePluginSlots,
         pluginThemes,
+        activeFileEditors,
         agentRuntimes,
         userProfile,
         lanRooms,
@@ -571,6 +575,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         owlApi.listPlugins().catch(() => [] as PluginRecord[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
+        owlApi.listPluginFileEditors().catch(() => [] as ActivePluginFileEditor[]),
         owlApi.listRuntimes(LOCAL_HOST_ID).catch(() => [] as AgentRuntimeView[]),
         owlApi.getUserProfile().catch(() => null as UserProfile | null),
         owlApi.listLANRooms(LOCAL_HOST_ID).catch(() => [] as LANRoomRecord[]),
@@ -644,6 +649,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         plugins,
         activePluginSlots,
         pluginThemes,
+        activeFileEditors,
         agentRuntimes,
         userProfile,
         lanRooms,
@@ -844,11 +850,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   refreshPlugins: async () => {
     try {
-      const [plugins, activePluginSlots, pluginSlots, pluginThemes] = await Promise.all([
+      const [plugins, activePluginSlots, pluginSlots, pluginThemes, activeFileEditors] = await Promise.all([
         owlApi.listPlugins(),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
+        owlApi.listPluginFileEditors().catch(() => [] as ActivePluginFileEditor[]),
       ]);
       slotRegistry.syncRemotePluginSlots(activePluginSlots);
       set((s) => {
@@ -860,6 +867,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           activePluginSlots,
           pluginSlots,
           pluginThemes,
+          activeFileEditors,
           activePluginAppId: stillMounted ? s.activePluginAppId : null,
         };
       });
@@ -1547,7 +1555,15 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
+      case 'config.updated': {
+        void get().refreshConfig();
+        return;
+      }
+
       case 'window.files_dropped': {
+        if (get().activeHostId !== LOCAL_HOST_ID) {
+          return;
+        }
         const p = parseJsonSafe<{ items?: DroppedFileItem[] }>(evt.payload);
         if (p?.items && Array.isArray(p.items) && p.items.length > 0) {
           set((s) => ({

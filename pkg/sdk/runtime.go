@@ -57,6 +57,7 @@ type RuntimeCommand struct {
 type RuntimeCapabilities struct {
 	SupportsMultiRoot      bool             `json:"supports_multi_root"`
 	SupportsLoadSession    bool             `json:"supports_load_session"`
+	SupportsForkSession    bool             `json:"supports_fork_session"`
 	SupportsMCPServers     bool             `json:"supports_mcp_servers"`
 	SupportsApprovalBridge bool             `json:"supports_approval_bridge"`
 	SupportsImage          bool             `json:"supports_image"`
@@ -189,6 +190,12 @@ type AgentRuntime interface {
 // live-negotiated capabilities (such as available models and commands) without spawning a probe.
 type CachedCapabilitiesProvider interface {
 	CachedCapabilities() (RuntimeCapabilities, bool)
+}
+
+// ForkableRuntime is optionally implemented by external AgentRuntime drivers (such as ACP agents
+// advertising sessionCapabilities.fork) that support native server-side session/fork branching.
+type ForkableRuntime interface {
+	ForkSession(ctx context.Context, sourceOwlSessionID, sourceExternalSessionID string, targetSpec RuntimeSessionSpec) (forkedExternalSessionID string, err error)
 }
 
 // AgentRuntimeConfig represents a persisted or built-in runtime definition stored in agent_runtimes.

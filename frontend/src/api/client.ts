@@ -1,4 +1,5 @@
 import type {
+  ActivePluginFileEditor,
   ActivePluginSlot,
   ActivePluginTheme,
   AgentRuntimeConfig,
@@ -79,6 +80,7 @@ import type {
   UploadedAttachment,
   UsageRange,
   UsageSummary,
+  VCSActionResult,
   VCSCommitDetail,
   VCSCommitResult,
   VCSDiffResult,
@@ -107,6 +109,8 @@ declare global {
     wails?: WailsGlobal;
     _wails?: Record<string, unknown>;
     __OWL_API_BASE__?: string;
+    __OWL_STREAM_BASE__?: string;
+    __OWL_STREAM_TOKEN__?: string;
   }
 }
 
@@ -195,6 +199,45 @@ const API_BASE =
   (typeof window !== 'undefined' && window.__OWL_API_BASE__) ||
   (import.meta.env.VITE_OWL_API_BASE as string | undefined) ||
   '';
+
+function getStreamBase(): string {
+  if (typeof window !== 'undefined' && window.__OWL_STREAM_BASE__) {
+    return window.__OWL_STREAM_BASE__;
+  }
+  return API_BASE;
+}
+
+function getStreamToken(): string {
+  if (typeof window !== 'undefined' && window.__OWL_STREAM_TOKEN__) {
+    return window.__OWL_STREAM_TOKEN__;
+  }
+  return '';
+}
+
+function appendStreamTokenQuery(url: string): string {
+  const token = getStreamToken();
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}stream_token=${encodeURIComponent(token)}`;
+}
+
+export function localStreamUrl(path: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  return appendStreamTokenQuery(`${getStreamBase()}${path}`);
+}
+
+export function hostStreamUrl(path: string, hostIdOverride?: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  const base = getStreamBase();
+  const targetHost = (hostIdOverride ?? activeApiHostId)?.trim() || LOCAL_HOST_ID;
+  if (targetHost === LOCAL_HOST_ID) {
+    return `${base}${path}`;
+  }
+  if (path.startsWith('/api/v1')) {
+    return `${base}/api/v1/hosts/${encodeURIComponent(targetHost)}${path}`;
+  }
+  return `${base}${path}`;
+}
 
 export function localApiUrl(path: string): string {
   if (path.startsWith('http://') || path.startsWith('https://')) return path;
@@ -808,6 +851,62 @@ export const owlApi = {
   ): Promise<VCSCommitResult> {
     return requestJson<VCSCommitResult>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/commit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  pullVCS(workspaceId: string, input: { path_id?: string } = {}): Promise<VCSActionResult> {
+    return requestJson<VCSActionResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/pull`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  fetchVCS(workspaceId: string, input: { path_id?: string } = {}): Promise<VCSActionResult> {
+    return requestJson<VCSActionResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/fetch`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  pushVCS(workspaceId: string, input: { path_id?: string } = {}): Promise<VCSActionResult> {
+    return requestJson<VCSActionResult>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/push`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  discardVCSFiles(
+    workspaceId: string,
+    input: { path_id?: string; files: string[]; section?: string }
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/discard`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteVCSFiles(
+    workspaceId: string,
+    input: { path_id?: string; files: string[]; section?: string }
+  ): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/vcs/delete`,
       {
         method: 'POST',
         body: JSON.stringify(input),
@@ -1848,6 +1947,15 @@ export const owlApi = {
     return unwrapList(res);
   },
 
+  async listPluginFileEditors(): Promise<ActivePluginFileEditor[]> {
+    const res = await requestJson<ActivePluginFileEditor[] | { items?: ActivePluginFileEditor[] }>(
+      '/api/v1/plugins/file-editors',
+      {},
+      { localOnly: true }
+    );
+    return unwrapList(res);
+  },
+
   installPluginFromDir(path: string): Promise<PluginRecord> {
     return requestJson<PluginRecord>('/api/v1/plugins/install-dir', {
       method: 'POST',
@@ -2263,6 +2371,7 @@ const SSE_NAMED_EVENTS = [
   'lan_room.draft_pending',
   'host.status_changed',
   'host.event',
+  'config.updated',
   'window.files_dropped',
   'app.navigate',
 ] as const;
@@ -2277,6 +2386,8 @@ export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void 
   let source: EventSource | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryDelayMs = 800;
+  let sseOpen = false;
+  let unsubWailsFallback: (() => void) | undefined;
 
   const dispatchRaw = (raw: string, fallbackType?: string) => {
     if (!raw) return;
@@ -2293,16 +2404,36 @@ export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void 
     }
   };
 
+  // Defense-in-depth fallback inside Wails desktop: if SSE is unavailable or reconnecting,
+  // deliver real-time BusEvents emitted via Wails native event bridge ("owl:event") without duplicates.
+  if (isWailsRuntime() && typeof window.wails?.Events?.On === 'function') {
+    unsubWailsFallback = window.wails.Events.On('owl:event', (raw: unknown) => {
+      if (closed || sseOpen) return;
+      const unwrapped =
+        raw && typeof raw === 'object' && 'data' in raw
+          ? (raw as { data?: unknown }).data
+          : raw;
+      const evtObj = Array.isArray(unwrapped) ? unwrapped[0] : unwrapped;
+      if (evtObj && typeof evtObj === 'object' && 'type' in evtObj) {
+        const parsed = evtObj as BusEvent;
+        if (parsed.type) {
+          callbacks.onEvent(parsed);
+        }
+      }
+    });
+  }
+
   const connect = () => {
     if (closed) return;
     try {
-      source = new EventSource(localApiUrl('/api/v1/events'));
+      source = new EventSource(localStreamUrl('/api/v1/events'));
     } catch {
       scheduleReconnect();
       return;
     }
 
     source.onopen = () => {
+      sseOpen = true;
       retryDelayMs = 800;
       callbacks.onStatusChange?.(true);
     };
@@ -2318,7 +2449,8 @@ export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void 
     }
 
     source.onerror = () => {
-      callbacks.onStatusChange?.(false);
+      sseOpen = false;
+      callbacks.onStatusChange?.(Boolean(unsubWailsFallback));
       if (source) {
         source.close();
         source = null;
@@ -2340,11 +2472,13 @@ export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void 
 
   return () => {
     closed = true;
+    sseOpen = false;
     if (retryTimer) clearTimeout(retryTimer);
     if (source) {
       source.close();
       source = null;
     }
+    unsubWailsFallback?.();
     callbacks.onStatusChange?.(false);
   };
 }
@@ -2374,12 +2508,17 @@ export async function streamQuickAsk(
   req: QuickAskStreamRequest,
   callbacks: QuickAskStreamCallbacks
 ): Promise<void> {
-  const resp = await fetch(apiUrl('/api/v1/quick-ask/stream'), {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  };
+  const streamToken = getStreamToken();
+  if (streamToken) {
+    headers['X-Owl-Stream-Token'] = streamToken;
+  }
+  const resp = await fetch(hostStreamUrl('/api/v1/quick-ask/stream'), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-    },
+    headers,
     body: JSON.stringify(req),
     signal: callbacks.signal,
   });

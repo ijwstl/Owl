@@ -17,6 +17,7 @@ import (
 const (
 	defaultCommandTimeout = 10 * time.Second
 	svnLogCommandTimeout  = 15 * time.Second
+	networkCommandTimeout = 30 * time.Second
 	maxCommandOutputBytes = 4 * 1024 * 1024
 	maxDiffBytes          = 256 * 1024
 	defaultHistoryLimit   = 50
@@ -268,6 +269,201 @@ func Commit(ctx context.Context, repo RepoInfo, message string) (*CommitResult, 
 	}
 }
 
+// Pull updates the working copy from remote (`git pull --no-edit` or `svn update`).
+func Pull(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if repo.Readonly {
+		return nil, errors.New("vcs: repository path is read-only")
+	}
+	if repo.ToolMissing {
+		return nil, fmt.Errorf("vcs: %s CLI not available", repo.Kind)
+	}
+	switch repo.Kind {
+	case KindGit:
+		return gitPull(ctx, repo)
+	case KindSVN:
+		return svnUpdate(ctx, repo)
+	default:
+		return nil, fmt.Errorf("vcs: unsupported kind %q", repo.Kind)
+	}
+}
+
+// Fetch fetches all remote refs (`git fetch --all --prune`) so other branches' latest commits appear.
+func Fetch(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if repo.ToolMissing {
+		return nil, fmt.Errorf("vcs: %s CLI not available", repo.Kind)
+	}
+	switch repo.Kind {
+	case KindGit:
+		return gitFetch(ctx, repo)
+	case KindSVN:
+		return nil, errors.New("vcs: fetch is only supported for Git repositories; use Pull/Update for SVN")
+	default:
+		return nil, fmt.Errorf("vcs: unsupported kind %q", repo.Kind)
+	}
+}
+
+// Push pushes local Git commits to the configured upstream remote.
+func Push(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if repo.Readonly {
+		return nil, errors.New("vcs: repository path is read-only")
+	}
+	if repo.ToolMissing {
+		return nil, fmt.Errorf("vcs: %s CLI not available", repo.Kind)
+	}
+	switch repo.Kind {
+	case KindGit:
+		return gitPush(ctx, repo)
+	case KindSVN:
+		return nil, errors.New("vcs: push is only supported for Git repositories")
+	default:
+		return nil, fmt.Errorf("vcs: unsupported kind %q", repo.Kind)
+	}
+}
+
+// Discard reverts tracked working-tree changes (`git restore`/`git checkout` or `svn revert`),
+// or deletes untracked/unversioned files safely within the repository root when section == "untracked".
+func Discard(ctx context.Context, repo RepoInfo, paths []string, section string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if repo.Readonly {
+		return errors.New("vcs: repository path is read-only")
+	}
+	if repo.ToolMissing {
+		return fmt.Errorf("vcs: %s CLI not available", repo.Kind)
+	}
+	if len(paths) == 0 {
+		return errors.New("vcs: no files specified to discard")
+	}
+	cleanPaths := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p, err := sanitizeRepoRelPath(raw)
+		if err != nil {
+			return err
+		}
+		cleanPaths = append(cleanPaths, p)
+	}
+
+	section = strings.ToLower(strings.TrimSpace(section))
+	if section == "untracked" {
+		workDir := repo.RootPath
+		if repo.Kind == KindGit && repo.RepoRoot != "" {
+			workDir = repo.RepoRoot
+		} else if workDir == "" {
+			workDir = repo.RepoRoot
+		}
+		return removeUntrackedPathsSafely(workDir, cleanPaths)
+	}
+
+	switch repo.Kind {
+	case KindGit:
+		return gitDiscard(ctx, repo, cleanPaths, section)
+	case KindSVN:
+		return svnRevert(ctx, repo, cleanPaths)
+	default:
+		return fmt.Errorf("vcs: unsupported kind %q", repo.Kind)
+	}
+}
+
+// DeleteFiles deletes tracked or untracked files via Git (`git rm -f`), SVN (`svn delete --force`),
+// or safe local deletion for untracked files.
+func DeleteFiles(ctx context.Context, repo RepoInfo, paths []string, section string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if repo.Readonly {
+		return errors.New("vcs: repository path is read-only")
+	}
+	if repo.ToolMissing {
+		return fmt.Errorf("vcs: %s CLI not available", repo.Kind)
+	}
+	if len(paths) == 0 {
+		return errors.New("vcs: no files specified to delete")
+	}
+	cleanPaths := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p, err := sanitizeRepoRelPath(raw)
+		if err != nil {
+			return err
+		}
+		cleanPaths = append(cleanPaths, p)
+	}
+	if strings.EqualFold(strings.TrimSpace(section), "untracked") {
+		workDir := repo.RootPath
+		if repo.Kind == KindGit && repo.RepoRoot != "" {
+			workDir = repo.RepoRoot
+		} else if workDir == "" {
+			workDir = repo.RepoRoot
+		}
+		return removeUntrackedPathsSafely(workDir, cleanPaths)
+	}
+	switch repo.Kind {
+	case KindGit:
+		return gitDeleteFiles(ctx, repo, cleanPaths)
+	case KindSVN:
+		return svnDeleteFiles(ctx, repo, cleanPaths)
+	default:
+		return fmt.Errorf("vcs: unsupported kind %q", repo.Kind)
+	}
+}
+
+func removeUntrackedPathsSafely(baseDir string, relPaths []string) error {
+	cleanBase, err := filepath.Abs(filepath.Clean(baseDir))
+	if err != nil {
+		return fmt.Errorf("vcs: resolve repo root: %w", err)
+	}
+	if evalBase, eerr := filepath.EvalSymlinks(cleanBase); eerr == nil {
+		cleanBase = filepath.Clean(evalBase)
+	}
+	sep := string(filepath.Separator)
+
+	for _, rel := range relPaths {
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == ".git" || seg == ".svn" {
+				return fmt.Errorf("vcs: refusing to delete VCS metadata path %q", rel)
+			}
+		}
+		target := filepath.Clean(filepath.Join(cleanBase, filepath.FromSlash(rel)))
+		if target == cleanBase || !strings.HasPrefix(target, cleanBase+sep) {
+			return fmt.Errorf("vcs: path %q escapes repository root", rel)
+		}
+		// Ensure parent directory does not traverse through a symlink outside baseDir.
+		parentDir := filepath.Dir(target)
+		if evalParent, perr := filepath.EvalSymlinks(parentDir); perr == nil {
+			evalParent = filepath.Clean(evalParent)
+			if evalParent != cleanBase && !strings.HasPrefix(evalParent, cleanBase+sep) {
+				return fmt.Errorf("vcs: parent symlink for %q escapes repository root", rel)
+			}
+		}
+		info, lerr := os.Lstat(target)
+		if errors.Is(lerr, os.ErrNotExist) {
+			continue
+		}
+		if lerr != nil {
+			return fmt.Errorf("vcs: stat %q: %w", rel, lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(target); err != nil {
+				return fmt.Errorf("vcs: remove symlink %q: %w", rel, err)
+			}
+			continue
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return fmt.Errorf("vcs: delete %q: %w", rel, err)
+		}
+	}
+	return nil
+}
+
 func findNearestVCSMarker(startDir string) (Kind, string) {
 	dir := filepath.Clean(startDir)
 	for i := 0; i < 64; i++ {
@@ -352,6 +548,7 @@ func runVCSCommand(ctx context.Context, dir string, timeout time.Duration, maxBy
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, bin, args...)
+	configureVCSProcAttr(cmd)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"LC_ALL=C",

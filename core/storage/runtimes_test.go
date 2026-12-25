@@ -23,11 +23,18 @@ func TestBuiltinRuntimesSeedAndCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListRuntimes: %v", err)
 	}
-	if len(list) != 5 {
-		t.Fatalf("expected 5 built-in runtimes, got %d", len(list))
+	if len(list) != 6 {
+		t.Fatalf("expected 6 built-in runtimes, got %d", len(list))
 	}
 	if list[0].ID != sdk.DefaultRuntimeID || list[0].Kind != sdk.RuntimeKindNative {
 		t.Fatalf("expected owl-native first, got %+v", list[0])
+	}
+	opencode, err := db.GetRuntime(ctx, "acp-opencode")
+	if err != nil {
+		t.Fatalf("GetRuntime acp-opencode: %v", err)
+	}
+	if opencode.Command != "opencode" || len(opencode.Args) != 1 || opencode.Args[0] != "acp" || !opencode.Builtin {
+		t.Fatalf("unexpected default acp-opencode preset: %+v", opencode)
 	}
 
 	// Modify a built-in preset and re-run EnsureBuiltinRuntimes to verify user edits are preserved.

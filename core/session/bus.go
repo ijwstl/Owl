@@ -80,6 +80,10 @@ const (
 
 	// BusEventHostEvent relays a real-time SSE event from a paired remote Owl host to the local UI.
 	BusEventHostEvent = "host.event"
+
+	// BusEventConfigUpdated is published when effective configuration changes asynchronously
+	// (e.g. auto-enabling multimodal vision after a successful image request).
+	BusEventConfigUpdated = "config.updated"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

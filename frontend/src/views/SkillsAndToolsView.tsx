@@ -1012,6 +1012,13 @@ export const SkillsAndToolsView: React.FC = () => {
   };
 
   const handleReconnectMcp = async (srv: MCPServerView) => {
+    if (!srv.enabled) {
+      pushToast({
+        level: 'warn',
+        title: t('skillsTools.mcpEnableFirstHint'),
+      });
+      return;
+    }
     setBusyMcpId(srv.id);
     try {
       const updated = await owlApi.connectMCPServer(srv.id);
@@ -1425,7 +1432,8 @@ export const SkillsAndToolsView: React.FC = () => {
             <Button
               variant="secondary"
               size="sm"
-              disabled={busy}
+              disabled={busy || !srv.enabled}
+              title={!srv.enabled ? t('skillsTools.mcpEnableFirstHint') : t('skillsTools.mcpConnect')}
               onClick={() => void handleReconnectMcp(srv)}
             >
               {busy ? (

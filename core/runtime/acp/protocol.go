@@ -20,6 +20,7 @@ const (
 	MethodSessionNew               = "session/new"
 	MethodSessionLoad              = "session/load"
 	MethodSessionResume            = "session/resume"
+	MethodSessionFork              = "session/fork"
 	MethodSessionSetModel          = "session/set_model"
 	MethodSessionSetConfigOption   = "session/set_config_option"
 	MethodSessionPrompt            = "session/prompt"
@@ -142,6 +143,13 @@ type sessionLoadParams struct {
 	MCPServers            []any    `json:"mcpServers"`
 }
 
+type sessionForkParams struct {
+	SessionID             string   `json:"sessionId"`
+	CWD                   string   `json:"cwd"`
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	MCPServers            []any    `json:"mcpServers"`
+}
+
 type sessionModelInfo struct {
 	ModelID string `json:"modelId"`
 	ID      string `json:"id"`
@@ -207,12 +215,57 @@ type sessionPromptParams struct {
 }
 
 type usageStats struct {
-	InputTokens      int `json:"inputTokens,omitempty"`
-	OutputTokens     int `json:"outputTokens,omitempty"`
-	PromptTokens     int `json:"promptTokens,omitempty"`
-	CompletionTokens int `json:"completionTokens,omitempty"`
-	CachedReadTokens int `json:"cachedReadTokens,omitempty"`
-	CachedTokens     int `json:"cachedTokens,omitempty"`
+	InputTokens            int `json:"inputTokens,omitempty"`
+	InputTokensSnake       int `json:"input_tokens,omitempty"`
+	OutputTokens           int `json:"outputTokens,omitempty"`
+	OutputTokensSnake      int `json:"output_tokens,omitempty"`
+	PromptTokens           int `json:"promptTokens,omitempty"`
+	PromptTokensSnake      int `json:"prompt_tokens,omitempty"`
+	CompletionTokens       int `json:"completionTokens,omitempty"`
+	CompletionTokensSnake  int `json:"completion_tokens,omitempty"`
+	CachedReadTokens       int `json:"cachedReadTokens,omitempty"`
+	CachedReadTokensSnake  int `json:"cached_read_tokens,omitempty"`
+	CacheReadInputTokens   int `json:"cache_read_input_tokens,omitempty"`
+	CachedWriteTokens      int `json:"cachedWriteTokens,omitempty"`
+	CachedWriteTokensSnake int `json:"cached_write_tokens,omitempty"`
+	CacheCreationInputToks int `json:"cache_creation_input_tokens,omitempty"`
+	CachedTokens           int `json:"cachedTokens,omitempty"`
+	CachedTokensSnake      int `json:"cached_tokens,omitempty"`
+	TotalTokens            int `json:"totalTokens,omitempty"`
+	TotalTokensSnake       int `json:"total_tokens,omitempty"`
+	Used                   int `json:"used,omitempty"`
+	Size                   int `json:"size,omitempty"`
+	ContextWindow          int `json:"contextWindow,omitempty"`
+	ContextWindowSnake     int `json:"context_window,omitempty"`
+}
+
+func firstPosInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+// normalizeUsageFields extracts prompt, cached-read, output, context-used, and context-max tokens
+// while normalizing Anthropic-style exclusive input_tokens (where cached read/write are reported
+// separately from input_tokens) vs OpenAI-style inclusive input_tokens.
+func normalizeUsageFields(rawIn, rawOut, rawCachedRead, rawCachedWrite, rawCtxUsed, rawCtxMax int) (promptToks, cachedRead, outToks, ctxUsed, ctxMax int) {
+	outToks = rawOut
+	cachedRead = rawCachedRead
+	ctxUsed = rawCtxUsed
+	ctxMax = rawCtxMax
+	promptToks = rawIn
+
+	// Anthropic / Claude reports input_tokens EXCLUDING cache_read_input_tokens and cache_creation_input_tokens,
+	// whereas OpenAI / Codex reports input_tokens INCLUDING cached_read_tokens (and cachedWrite == 0).
+	if rawCachedWrite > 0 || (rawCachedRead > 0 && rawCachedRead > rawIn) {
+		promptToks = rawIn + rawCachedRead + rawCachedWrite
+	} else if promptToks == 0 && rawCachedRead > 0 {
+		promptToks = rawCachedRead
+	}
+	return promptToks, cachedRead, outToks, ctxUsed, ctxMax
 }
 
 type sessionPromptResult struct {
@@ -265,14 +318,24 @@ type sessionUpdateEnvelope struct {
 	RawOutput         json.RawMessage        `json:"rawOutput,omitempty"`
 	Locations         []toolLocation         `json:"locations,omitempty"`
 	Entries           []sdk.RuntimePlanEntry `json:"entries,omitempty"`
-	Usage             *usageStats            `json:"usage,omitempty"`
-	InputTokens       int                    `json:"inputTokens,omitempty"`
-	OutputTokens      int                    `json:"outputTokens,omitempty"`
-	CachedReadTokens  int                    `json:"cachedReadTokens,omitempty"`
-	CachedTokens      int                    `json:"cachedTokens,omitempty"`
-	Used              int                    `json:"used,omitempty"`
-	Size              int                    `json:"size,omitempty"`
-	AvailableCommands []acpAvailableCommand  `json:"availableCommands,omitempty"`
+	Usage                  *usageStats           `json:"usage,omitempty"`
+	InputTokens            int                   `json:"inputTokens,omitempty"`
+	InputTokensSnake       int                   `json:"input_tokens,omitempty"`
+	OutputTokens           int                   `json:"outputTokens,omitempty"`
+	OutputTokensSnake      int                   `json:"output_tokens,omitempty"`
+	CachedReadTokens       int                   `json:"cachedReadTokens,omitempty"`
+	CachedReadTokensSnake  int                   `json:"cached_read_tokens,omitempty"`
+	CacheReadInputTokens   int                   `json:"cache_read_input_tokens,omitempty"`
+	CachedWriteTokens      int                   `json:"cachedWriteTokens,omitempty"`
+	CachedWriteTokensSnake int                   `json:"cached_write_tokens,omitempty"`
+	CacheCreationInputToks int                   `json:"cache_creation_input_tokens,omitempty"`
+	CachedTokens           int                   `json:"cachedTokens,omitempty"`
+	CachedTokensSnake      int                   `json:"cached_tokens,omitempty"`
+	Used                   int                   `json:"used,omitempty"`
+	Size                   int                   `json:"size,omitempty"`
+	ContextWindow          int                   `json:"contextWindow,omitempty"`
+	ContextWindowSnake     int                   `json:"context_window,omitempty"`
+	AvailableCommands      []acpAvailableCommand `json:"availableCommands,omitempty"`
 	ConfigOptions     []sessionConfigOption  `json:"configOptions,omitempty"`
 	Meta              json.RawMessage        `json:"_meta,omitempty"`
 }
@@ -336,6 +399,9 @@ func parseAgentCapabilitiesDetailed(res initializeResult) (sdk.RuntimeCapabiliti
 	if truthyField(raw["loadSession"]) {
 		caps.SupportsLoadSession = true
 	}
+	if truthyField(raw["forkSession"]) {
+		caps.SupportsForkSession = true
+	}
 	if truthyField(raw["additionalDirectories"]) {
 		caps.SupportsMultiRoot = true
 	}
@@ -356,8 +422,11 @@ func parseAgentCapabilitiesDetailed(res initializeResult) (sdk.RuntimeCapabiliti
 		}
 	}
 	if sessCaps, ok := raw["sessionCapabilities"].(map[string]any); ok {
-		if sessCaps["resume"] != nil {
+		if sessCaps["resume"] != nil && !isExplicitFalse(sessCaps["resume"]) {
 			caps.SupportsLoadSession = true
+		}
+		if sessCaps["fork"] != nil && !isExplicitFalse(sessCaps["fork"]) {
+			caps.SupportsForkSession = true
 		}
 		if truthyField(sessCaps["additionalDirectories"]) || sessCaps["additionalDirectories"] != nil && !isExplicitFalse(sessCaps["additionalDirectories"]) {
 			caps.SupportsMultiRoot = true

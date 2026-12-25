@@ -131,3 +131,48 @@ func (s *WorkspaceService) CommitVCS(ctx context.Context, workspaceID, pathID, m
 	}
 	return vcs.Commit(defaultCtx(ctx), *repo, message)
 }
+
+// PullVCS pulls/updates remote changes (`git pull` or `svn update`).
+func (s *WorkspaceService) PullVCS(ctx context.Context, workspaceID, pathID string) (*vcs.ActionResult, error) {
+	repo, err := s.resolveWorkspaceVCSRepo(ctx, workspaceID, pathID)
+	if err != nil {
+		return nil, err
+	}
+	return vcs.Pull(defaultCtx(ctx), *repo)
+}
+
+// FetchVCS fetches remote Git branches and refs (`git fetch --all --prune`).
+func (s *WorkspaceService) FetchVCS(ctx context.Context, workspaceID, pathID string) (*vcs.ActionResult, error) {
+	repo, err := s.resolveWorkspaceVCSRepo(ctx, workspaceID, pathID)
+	if err != nil {
+		return nil, err
+	}
+	return vcs.Fetch(defaultCtx(ctx), *repo)
+}
+
+// PushVCS pushes local Git commits to upstream remote (`git push`).
+func (s *WorkspaceService) PushVCS(ctx context.Context, workspaceID, pathID string) (*vcs.ActionResult, error) {
+	repo, err := s.resolveWorkspaceVCSRepo(ctx, workspaceID, pathID)
+	if err != nil {
+		return nil, err
+	}
+	return vcs.Push(defaultCtx(ctx), *repo)
+}
+
+// DiscardVCSFiles reverts tracked working-tree changes or deletes untracked files safely.
+func (s *WorkspaceService) DiscardVCSFiles(ctx context.Context, workspaceID, pathID string, files []string, section string) error {
+	repo, err := s.resolveWorkspaceVCSRepo(ctx, workspaceID, pathID)
+	if err != nil {
+		return err
+	}
+	return vcs.Discard(defaultCtx(ctx), *repo, files, section)
+}
+
+// DeleteVCSFiles deletes tracked or untracked files via `git rm -f` / `svn delete --force` / local remove.
+func (s *WorkspaceService) DeleteVCSFiles(ctx context.Context, workspaceID, pathID string, files []string, section string) error {
+	repo, err := s.resolveWorkspaceVCSRepo(ctx, workspaceID, pathID)
+	if err != nil {
+		return err
+	}
+	return vcs.DeleteFiles(defaultCtx(ctx), *repo, files, section)
+}

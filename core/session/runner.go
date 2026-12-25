@@ -64,10 +64,11 @@ type sessionRunner struct {
 	running        bool
 	queue          []*workItem
 	cancelRun      context.CancelFunc
-	activeRunID    string
-	activeRuntime  sdk.AgentRuntime
-	idleCh         chan struct{}
-	lastLLMSeenSeq int64
+	activeRunID           string
+	activeRuntime         sdk.AgentRuntime
+	idleCh                chan struct{}
+	lastLLMSeenSeq        int64
+	externalHistorySeeded bool
 }
 
 func (r *sessionRunner) enqueue(item *workItem) {
@@ -199,6 +200,20 @@ func (r *sessionRunner) isTriggerAlreadySeenByLLM(triggerSeq int64) bool {
 func (r *sessionRunner) resetLLMSeenSeq() {
 	r.mu.Lock()
 	r.lastLLMSeenSeq = 0
+	r.externalHistorySeeded = false
+	r.mu.Unlock()
+}
+
+func (r *sessionRunner) isExternalHistorySeeded() bool {
+	r.mu.Lock()
+	v := r.externalHistorySeeded
+	r.mu.Unlock()
+	return v
+}
+
+func (r *sessionRunner) setExternalHistorySeeded(v bool) {
+	r.mu.Lock()
+	r.externalHistorySeeded = v
 	r.mu.Unlock()
 }
 
@@ -454,6 +469,7 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		effectivePolicy = policyOverride.approvalPolicy
 	}
 
+	prevExternalSessionID := strings.TrimSpace(sess.ExternalSessionID)
 	spec := s.buildRuntimeSessionSpec(runCtx, sess, ws, effectivePolicy, policyOverride.unattendedDenyOnAsk)
 
 	extSessID, err := rt.EnsureSession(runCtx, spec)
@@ -461,10 +477,12 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		return r.finishWithError(runCtx, runID, sourceChannel, err)
 	}
 	extSessID = strings.TrimSpace(extSessID)
+	startedFreshExternalSession := (prevExternalSessionID == "" && !r.isExternalHistorySeeded()) ||
+		(extSessID != "" && prevExternalSessionID != "" && extSessID != prevExternalSessionID)
 	if extSessID != "" && extSessID != sess.ExternalSessionID {
-		_ = s.store.SetExternalSessionID(runCtx, sess.ID, extSessID)
-		sess.ExternalSessionID = extSessID
-		spec.ExternalSessionID = extSessID
+		if s.persistExternalSessionIDIfUnique(runCtx, sess, extSessID) {
+			spec.ExternalSessionID = extSessID
+		}
 	}
 
 	// Determine the latest prompt text to deliver to the external runtime.
@@ -488,6 +506,14 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 			promptText = extraSys + "\n\n" + promptText
 		} else if sessCtx := s.sessionPromptContext(runCtx, sess); sessCtx != "" {
 			promptText = sessCtx + "\n\n" + promptText
+		}
+		// When starting a fresh external ACP session (e.g. after Fork, Rewind, failed session/load
+		// fallback to session/new, or switching from Owl Native to ACP mid-conversation), seed prior
+		// active-branch conversation history into the first turn so the external engine inherits context.
+		if startedFreshExternalSession {
+			if handoff := buildExternalSessionHandoffContext(events, trailingCallback); handoff != "" {
+				promptText = handoff + "\n\n" + promptText
+			}
 		}
 	}
 	r.markLLMSeenSeq(maxSeenSeq)
@@ -738,8 +764,8 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	}
 
 	if turnRes != nil {
-		if strings.TrimSpace(turnRes.ExternalSessionID) != "" && turnRes.ExternalSessionID != sess.ExternalSessionID {
-			_ = s.store.SetExternalSessionID(runCtx, sess.ID, turnRes.ExternalSessionID)
+		if retExtID := strings.TrimSpace(turnRes.ExternalSessionID); retExtID != "" && retExtID != sess.ExternalSessionID {
+			s.persistExternalSessionIDIfUnique(runCtx, sess, retExtID)
 		}
 		if finalContent == "" && turnRes.Content != "" {
 			finalContent = turnRes.Content
@@ -804,6 +830,7 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 			PromptTokens:       finalPromptToks,
 			CachedPromptTokens: finalCachedToks,
 			OutputTokens:       finalOutputToks,
+			ContextUsedTokens:  finalCtxUsedToks,
 			ContextMaxTokens:   finalCtxMaxToks,
 			DurationMs:         durationMs,
 			FirstTokenMs:       firstTokenMs,
@@ -818,6 +845,7 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	if err := s.store.UpdateStatus(runCtx, r.sessionID, sdk.SessionStatusIdle); err != nil {
 		return r.finishWithError(runCtx, runID, sourceChannel, err)
 	}
+	r.setExternalHistorySeeded(true)
 
 	return &RunOutcome{
 		SessionID: r.sessionID,
@@ -936,6 +964,26 @@ func formatPlanNotice(entries []sdk.RuntimePlanEntry) string {
 		b.WriteString(strings.TrimSpace(entry.Content))
 	}
 	return b.String()
+}
+
+// BuildRuntimeSessionSpec constructs a RuntimeSessionSpec for sess using its bound workspace,
+// approval policy, and currently active MCP servers.
+func (s *Scheduler) BuildRuntimeSessionSpec(ctx context.Context, sess *sdk.Session) (sdk.RuntimeSessionSpec, error) {
+	if sess == nil {
+		return sdk.RuntimeSessionSpec{}, errors.New("session: nil session")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ws, err := s.loadWorkspaceForSession(ctx, sess)
+	if err != nil {
+		return sdk.RuntimeSessionSpec{}, err
+	}
+	policy := sess.ApprovalPolicy
+	if policy == "" {
+		policy = sdk.SessionApprovalDefault
+	}
+	return s.buildRuntimeSessionSpec(ctx, sess, ws, policy, false), nil
 }
 
 func (s *Scheduler) buildRuntimeSessionSpec(
@@ -1081,8 +1129,53 @@ func (h *nativeSessionHost) ComposeSystemPrompt(ctx context.Context, sess *sdk.S
 	return strings.Join(parts, "\n\n"), nil
 }
 
-func (h *nativeSessionHost) AttachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {
-	h.s.attachVisionImages(messages, ws)
+func (h *nativeSessionHost) AttachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) int {
+	return h.s.attachVisionImages(messages, ws)
+}
+
+func (h *nativeSessionHost) EnableModelVision(ctx context.Context, providerID, modelID string) bool {
+	if h.s == nil || h.s.cfgMgr == nil {
+		return false
+	}
+	changed, err := h.s.cfgMgr.EnableModelVision(ctx, providerID, modelID)
+	if err != nil || !changed {
+		return false
+	}
+	if h.s.bus != nil {
+		h.s.bus.Publish(BusEvent{
+			Type: BusEventConfigUpdated,
+			Payload: map[string]any{
+				"reason":      "auto_vision_enabled",
+				"provider_id": providerID,
+				"model_id":    modelID,
+			},
+		})
+	}
+	return true
+}
+
+func (s *Scheduler) persistExternalSessionIDIfUnique(ctx context.Context, sess *sdk.Session, extSessID string) bool {
+	if s == nil || s.store == nil || sess == nil {
+		return false
+	}
+	extSessID = strings.TrimSpace(extSessID)
+	if extSessID == "" {
+		return false
+	}
+	collides, err := s.store.HasOtherSessionWithExternalID(ctx, sess.ID, sess.RuntimeID, extSessID)
+	if err == nil && collides {
+		s.logger(ctx).Warn("external ACP runtime returned colliding external_session_id; keeping session isolated",
+			slog.String("session_id", sess.ID),
+			slog.String("runtime_id", sess.RuntimeID),
+			slog.String("external_session_id", extSessID),
+		)
+		return false
+	}
+	if err := s.store.SetExternalSessionID(ctx, sess.ID, extSessID); err != nil {
+		return false
+	}
+	sess.ExternalSessionID = extSessID
+	return true
 }
 
 func (h *nativeSessionHost) ResolveModel(ctx context.Context, cfg *config.EffectiveConfig, sess *sdk.Session) (sdk.ModelProvider, string, error) {
@@ -1263,21 +1356,24 @@ func (s *Scheduler) extractVisionImagesFromText(text string, ws *sdk.Workspace) 
 	return imgs
 }
 
-func (s *Scheduler) attachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) {
+func (s *Scheduler) attachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) int {
 	if len(messages) == 0 {
-		return
+		return 0
 	}
 	if len(s.allowedVisionRoots(ws)) == 0 {
-		return
+		return 0
 	}
+	attached := 0
 	for i := range messages {
 		if messages[i].Role != "user" || len(messages[i].Images) > 0 {
 			continue
 		}
 		if imgs := s.extractVisionImagesFromText(messages[i].Content, ws); len(imgs) > 0 {
 			messages[i].Images = imgs
+			attached += len(imgs)
 		}
 	}
+	return attached
 }
 
 func extractAttachedImagePaths(raw string) []string {
@@ -1323,4 +1419,118 @@ func visionMIMEFromExt(ext string) string {
 	default:
 		return ""
 	}
+}
+
+// buildExternalSessionHandoffContext projects prior active-branch turns (strictly before the
+// triggering user turn) into a bounded transcript block so fresh external ACP sessions created
+// after Fork, Rewind, or Native->ACP switching seamlessly inherit full conversation context.
+func buildExternalSessionHandoffContext(events []sdk.SessionEvent, trailingCallback *JobCallbackPayload) string {
+	if len(events) == 0 {
+		return ""
+	}
+	cutoff := len(events)
+	if trailingCallback == nil {
+		lastUserIdx := -1
+		for i := len(events) - 1; i >= 0; i-- {
+			if events[i].EventType == sdk.EventUserMessage {
+				lastUserIdx = i
+				break
+			}
+		}
+		if lastUserIdx <= 0 {
+			return ""
+		}
+		cutoff = lastUserIdx
+	}
+
+	prior := events[:cutoff]
+	// Respect the latest context_compacted boundary if present.
+	startIdx := 0
+	for i := len(prior) - 1; i >= 0; i-- {
+		if _, ok := parseContextCompactedEvent(prior[i]); ok {
+			startIdx = i
+			break
+		}
+	}
+	prior = prior[startIdx:]
+
+	const (
+		maxTurnRunes      = 4000
+		maxToolRunes      = 500
+		maxTotalRunes     = 24000
+		maxHandoffEntries = 40
+	)
+	truncateRunes := func(s string, limit int) string {
+		s = strings.TrimSpace(s)
+		r := []rune(s)
+		if len(r) <= limit {
+			return s
+		}
+		return string(r[:limit-1]) + "…"
+	}
+
+	entries := make([]string, 0, len(prior))
+	for _, ev := range prior {
+		if cp, ok := parseContextCompactedEvent(ev); ok {
+			if summary := strings.TrimSpace(cp.Summary); summary != "" {
+				entries = append(entries, "[Earlier Conversation Summary]:\n"+truncateRunes(summary, maxTurnRunes))
+			}
+			continue
+		}
+		switch ev.EventType {
+		case sdk.EventUserMessage:
+			var p UserMessagePayload
+			if err := json.Unmarshal(ev.Payload, &p); err == nil {
+				if text := strings.TrimSpace(p.Content); text != "" {
+					entries = append(entries, "[User]:\n"+truncateRunes(text, maxTurnRunes))
+				}
+			}
+		case sdk.EventAssistantMessage:
+			var p AssistantMessagePayload
+			if err := json.Unmarshal(ev.Payload, &p); err == nil {
+				if text := strings.TrimSpace(p.Content); text != "" {
+					entries = append(entries, "[Assistant]:\n"+truncateRunes(text, maxTurnRunes))
+				}
+			}
+		case sdk.EventToolResult:
+			var p ToolResultPayload
+			if err := json.Unmarshal(ev.Payload, &p); err == nil {
+				if text := strings.TrimSpace(p.Content); text != "" {
+					name := strings.TrimSpace(p.ToolName)
+					if name == "" {
+						name = "tool"
+					}
+					entries = append(entries, fmt.Sprintf("[Tool Result (%s)]: %s", name, truncateRunes(text, maxToolRunes)))
+				}
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	if len(entries) > maxHandoffEntries {
+		entries = entries[len(entries)-maxHandoffEntries:]
+	}
+
+	// Keep the newest entries within the total rune ceiling while preserving chronological order.
+	selected := make([]string, 0, len(entries))
+	total := 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		n := len([]rune(entries[i]))
+		if total > 0 && total+n > maxTotalRunes {
+			break
+		}
+		selected = append(selected, entries[i])
+		total += n
+	}
+	for i, j := 0, len(selected)-1; i < j; i, j = i+1, j-1 {
+		selected[i], selected[j] = selected[j], selected[i]
+	}
+
+	var b strings.Builder
+	b.WriteString("<prior_conversation_history>\n")
+	b.WriteString("This session was forked or resumed from an earlier conversation. Use the exact prior conversation context below to continue seamlessly before responding to the user's new message:\n\n")
+	b.WriteString(strings.Join(selected, "\n\n"))
+	b.WriteString("\n</prior_conversation_history>")
+	return b.String()
 }

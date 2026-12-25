@@ -223,3 +223,122 @@ func TestDetectRepoNonVCSDirectory(t *testing.T) {
 		t.Fatalf("expected nil for plain directory, got %+v", repo)
 	}
 }
+
+func TestExtractSVNSingleFileDiffIsolatesTargetFile(t *testing.T) {
+	multiDiff := strings.Join([]string{
+		"Index: src/alpha.go",
+		"===================================================================",
+		"--- src/alpha.go\t(revision 10)",
+		"+++ src/alpha.go\t(revision 11)",
+		"@@ -1,2 +1,3 @@",
+		" package src",
+		"+// alpha change",
+		"Index: src/beta.go",
+		"===================================================================",
+		"--- src/beta.go\t(revision 10)",
+		"+++ src/beta.go\t(revision 11)",
+		"@@ -1,2 +1,3 @@",
+		" package src",
+		"+// beta change",
+	}, "\n")
+
+	got, ok := extractSVNSingleFileDiff([]byte(multiDiff), "myrepo/trunk/src/beta.go", "src/beta.go")
+	if !ok {
+		t.Fatal("expected single file section extracted")
+	}
+	text := string(got)
+	if !strings.Contains(text, "+// beta change") {
+		t.Fatalf("expected beta change in isolated diff, got:\n%s", text)
+	}
+	if strings.Contains(text, "alpha.go") || strings.Contains(text, "alpha change") {
+		t.Fatalf("isolated diff leaked unrelated file:\n%s", text)
+	}
+}
+
+func TestGitDateOrderAcrossBranchesAndDiscardDelete(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	repoDir := filepath.Join(t.TempDir(), "branch-order-git")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	runGitAt := func(date string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Owl",
+			"GIT_AUTHOR_EMAIL=owl@local",
+			"GIT_COMMITTER_NAME=Owl",
+			"GIT_COMMITTER_EMAIL=owl@local",
+			"GIT_AUTHOR_DATE="+date,
+			"GIT_COMMITTER_DATE="+date,
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	runGitAt("2025-01-01T00:00:00Z", "init", "-b", "main")
+	_ = os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte("v1\n"), 0o644)
+	runGitAt("2025-01-01T00:00:00Z", "add", "a.txt")
+	runGitAt("2025-01-01T00:00:00Z", "commit", "-m", "root")
+
+	// Create 3 commits on main (older)
+	for i, d := range []string{"2025-01-02T00:00:00Z", "2025-01-03T00:00:00Z", "2025-01-04T00:00:00Z"} {
+		_ = os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte(strings.Repeat("m", i+2)+"\n"), 0o644)
+		runGitAt(d, "add", "a.txt")
+		runGitAt(d, "commit", "-m", "main-"+string(rune('1'+i)))
+	}
+
+	// Create a newer commit on another branch, then switch back to main!
+	runGitAt("2025-01-05T00:00:00Z", "checkout", "-b", "other-branch")
+	_ = os.WriteFile(filepath.Join(repoDir, "other.txt"), []byte("fresh\n"), 0o644)
+	runGitAt("2025-01-05T00:00:00Z", "add", "other.txt")
+	runGitAt("2025-01-05T00:00:00Z", "commit", "-m", "other-branch-latest")
+	runGitAt("2025-01-05T00:00:00Z", "checkout", "main")
+
+	repo, err := DetectRepo(ctx, "p1", repoDir)
+	if err != nil || repo == nil {
+		t.Fatalf("DetectRepo: %v", err)
+	}
+
+	// Even with Limit=2 while checked out on main, --date-order surfaces other-branch's newest commit first!
+	hist, err := History(ctx, *repo, HistoryOptions{Limit: 2, AllBranches: true})
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if len(hist.Commits) == 0 || hist.Commits[0].Subject != "other-branch-latest" {
+		t.Fatalf("expected other-branch-latest on top with --date-order, got %+v", hist.Commits)
+	}
+
+	// Modify tracked file & add untracked file, then verify Discard reverts tracked and deletes untracked.
+	_ = os.WriteFile(filepath.Join(repoDir, "a.txt"), []byte("dirty\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "temp_untracked.txt"), []byte("junk\n"), 0o644)
+
+	if err := Discard(ctx, *repo, []string{"a.txt"}, "unstaged"); err != nil {
+		t.Fatalf("Discard tracked failed: %v", err)
+	}
+	gotA, _ := os.ReadFile(filepath.Join(repoDir, "a.txt"))
+	if strings.TrimSpace(string(gotA)) == "dirty" {
+		t.Fatalf("expected a.txt reverted, still got %q", string(gotA))
+	}
+
+	if err := Discard(ctx, *repo, []string{"temp_untracked.txt"}, "untracked"); err != nil {
+		t.Fatalf("Discard untracked failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "temp_untracked.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected temp_untracked.txt deleted, stat err=%v", err)
+	}
+
+	// Verify DeleteFiles removes tracked file cleanly.
+	if err := DeleteFiles(ctx, *repo, []string{"a.txt"}, "unstaged"); err != nil {
+		t.Fatalf("DeleteFiles failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected a.txt removed by DeleteFiles, stat err=%v", err)
+	}
+}

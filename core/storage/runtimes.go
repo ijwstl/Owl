@@ -68,6 +68,17 @@ func BuiltinRuntimePresets() []sdk.AgentRuntimeConfig {
 			Enabled: true,
 			Builtin: true,
 		},
+		{
+			ID:      "acp-opencode",
+			Name:    "OpenCode",
+			Kind:    sdk.RuntimeKindACP,
+			Preset:  "opencode",
+			Command: "opencode",
+			Args:    []string{"acp"},
+			Env:     map[string]string{},
+			Enabled: true,
+			Builtin: true,
+		},
 	}
 }
 

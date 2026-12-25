@@ -731,7 +731,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
           <ContextMenuTrigger asChild>
             <div
               onClick={() => void selectHostSession(hostId, sess.id)}
-              className={`group flex h-[29px] items-center gap-1.5 rounded-lg pr-2 text-[12.5px] cursor-pointer transition-colors duration-150 ${
+              className={`group flex h-[31px] items-center gap-1.5 rounded-lg pr-2 text-[12.5px] cursor-pointer transition-colors duration-150 ${
                 indented ? 'pl-5' : 'pl-2.5'
               } ${
                 active
@@ -740,7 +740,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
               }`}
             >
               {renderStatusDot(sess, runtimeById, pendingApprovalSessionIds, lanRoomBySessionId)}
-              <span className="truncate flex-1 leading-none" title={sess.title}>
+              <span className="truncate flex-1 leading-[1.35] py-0.5" title={sess.title}>
                 {sess.title || t('sidebar.newConversation')}
               </span>
               {pinned && (
@@ -912,7 +912,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                           ) : (
                             <FolderOpen className="h-4 w-4 text-ink-muted shrink-0" />
                           )}
-                          <span className="truncate flex-1 font-semibold leading-none">
+                          <span className="truncate flex-1 font-semibold leading-[1.35] py-0.5">
                             {ws.name}
                           </span>
                           <div className="flex items-center gap-0.5 shrink-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity">

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Edit3,
   FolderTree,
+  GitFork,
   History,
   Loader2,
   Plug,
@@ -441,6 +442,12 @@ export const AgentRuntimesTab: React.FC = () => {
                           <span className="inline-flex items-center gap-1 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-[11px] text-ink-secondary">
                             <History className="h-3 w-3" />
                             <span>{t('runtimes.capSessionResume')}</span>
+                          </span>
+                        )}
+                        {caps.supports_fork_session && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">
+                            <GitFork className="h-3 w-3" />
+                            <span>{t('runtimes.capSessionFork')}</span>
                           </span>
                         )}
                       </div>

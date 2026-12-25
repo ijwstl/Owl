@@ -370,7 +370,7 @@ export const ModelsSettingsTab: React.FC = () => {
   useEffect(() => {
     void loadProviders();
     void loadRetrievalStats();
-  }, [loadProviders, loadRetrievalStats]);
+  }, [loadProviders, loadRetrievalStats, config?.models?.providers]);
 
   useEffect(() => {
     if (config?.models?.roles) {

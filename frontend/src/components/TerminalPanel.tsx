@@ -71,9 +71,24 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
   const historyRef = useRef<string[]>([]);
   const historyIdxRef = useRef<number>(-1);
   const completingRef = useRef<boolean>(false);
+  const promptVisibleRef = useRef<boolean>(false);
 
   statusRef.current = terminal.status;
   isPtyRef.current = terminal.is_pty;
+
+  const drawNonPtyPrompt = (term: XTerm | null, line?: string) => {
+    if (!term || isPtyRef.current || statusRef.current !== 'running') return;
+    const text = line !== undefined ? line : lineBufRef.current;
+    lineBufRef.current = text;
+    term.write(`\r\x1b[2K\x1b[32m$\x1b[0m ${text}`);
+    promptVisibleRef.current = true;
+  };
+
+  const clearNonPtyPrompt = (term: XTerm | null) => {
+    if (!term || isPtyRef.current || !promptVisibleRef.current) return;
+    term.write('\r\x1b[2K');
+    promptVisibleRef.current = false;
+  };
 
   const enqueueWrite = (data: string) => {
     if (!data || statusRef.current !== 'running') return;
@@ -128,8 +143,7 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
     });
 
     const renderNonPtyPromptLine = (nextLine: string) => {
-      lineBufRef.current = nextLine;
-      term.write(`\r\x1b[2K\x1b[32m$\x1b[0m ${nextLine}`);
+      drawNonPtyPrompt(term, nextLine);
     };
 
     const handleNonPtyTabComplete = async () => {
@@ -172,12 +186,15 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
       if (data === '\x03') {
         lineBufRef.current = '';
         historyIdxRef.current = -1;
+        promptVisibleRef.current = false;
         term.write('^C\r\n');
+        drawNonPtyPrompt(term, '');
         void owlApi.interruptTerminal(terminal.id).catch(() => {});
         return;
       }
       if (data === '\x0c') {
         term.clear();
+        promptVisibleRef.current = false;
         onClearLocal();
         renderNonPtyPromptLine(lineBufRef.current);
         return;
@@ -197,7 +214,7 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
           }
         }
         // Clear locally echoed draft line so backend echo displays cleanly once
-        term.write('\r\x1b[2K');
+        clearNonPtyPrompt(term);
         enqueueWrite(cmd + '\n');
         return;
       }
@@ -244,7 +261,7 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
         const lines = normalized.split('\n');
         const first = lineBufRef.current + lines[0];
         lineBufRef.current = '';
-        term.write('\r\x1b[2K');
+        clearNonPtyPrompt(term);
         enqueueWrite(first + '\n');
         for (let i = 1; i < lines.length - 1; i++) {
           enqueueWrite(lines[i] + '\n');
@@ -289,6 +306,9 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
     ro.observe(container);
     window.requestAnimationFrame(() => {
       fitAndSyncSize();
+      if (!isPtyRef.current && statusRef.current === 'running' && !promptVisibleRef.current && !lastOutputRef.current) {
+        drawNonPtyPrompt(term, lineBufRef.current);
+      }
       term.focus();
     });
 
@@ -300,6 +320,7 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
       termRef.current = null;
       fitRef.current = null;
       lastOutputRef.current = '';
+      promptVisibleRef.current = false;
     };
   }, [terminal.id, terminal.is_pty]);
 
@@ -309,25 +330,50 @@ const XTermViewport: React.FC<XTermViewportProps> = ({ terminal, output, onClear
     if (!term) return;
 
     const prev = lastOutputRef.current;
-    if (output === prev) return;
+    if (output === prev) {
+      // Ensure prompt appears/disappears promptly when terminal running status changes in non-PTY mode
+      if (!isPtyRef.current) {
+        if (terminal.status === 'running' && !promptVisibleRef.current && (!output || output.endsWith('\n'))) {
+          drawNonPtyPrompt(term);
+        } else if (terminal.status !== 'running' && promptVisibleRef.current) {
+          clearNonPtyPrompt(term);
+        }
+      }
+      return;
+    }
 
     if (!output) {
       term.clear();
       lastOutputRef.current = '';
+      promptVisibleRef.current = false;
+      if (!isPtyRef.current && terminal.status === 'running') {
+        drawNonPtyPrompt(term);
+      }
       return;
     }
 
     if (prev && output.startsWith(prev)) {
       const delta = output.slice(prev.length);
       if (delta) {
+        clearNonPtyPrompt(term);
         term.write(delta);
+        if (!isPtyRef.current && terminal.status === 'running' && (delta.endsWith('\n') || delta.endsWith('\r'))) {
+          drawNonPtyPrompt(term);
+        }
       }
     } else {
       term.reset();
+      promptVisibleRef.current = false;
       term.write(output);
+      if (!isPtyRef.current && terminal.status === 'running') {
+        if (!output.endsWith('\n') && !output.endsWith('\r')) {
+          term.write('\r\n');
+        }
+        drawNonPtyPrompt(term);
+      }
     }
     lastOutputRef.current = output;
-  }, [output]);
+  }, [output, terminal.status]);
 
   return (
     <div

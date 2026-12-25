@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -656,11 +657,101 @@ func (s *SessionService) UpgradeToTask(ctx context.Context, sessionID, workspace
 }
 
 func (s *SessionService) Fork(ctx context.Context, sourceSessionID, upToEventID, title string) (*sdk.Session, error) {
-	return s.k.Sessions.ForkSession(defaultCtx(ctx), sourceSessionID, upToEventID, title)
+	ctx = defaultCtx(ctx)
+	source, err := s.k.Sessions.GetSession(ctx, sourceSessionID)
+	if err != nil {
+		return nil, err
+	}
+	isTailFork, tailErr := s.k.Sessions.IsTailConversationalEvent(ctx, sourceSessionID, upToEventID)
+	if tailErr != nil {
+		isTailFork = false
+	}
+
+	forked, err := s.k.Sessions.ForkSession(ctx, sourceSessionID, upToEventID, title)
+	if err != nil {
+		return nil, err
+	}
+
+	// Best-effort native ACP `session/fork` when forking at the conversational tail of an external
+	// ACP session. Any unsupported runtime, midpoint fork, error, or colliding sessionId falls back
+	// transparently to Owl's `<prior_conversation_history>` handoff with external_session_id == "".
+	sourceExtID := strings.TrimSpace(source.ExternalSessionID)
+	if isTailFork &&
+		forked.RuntimeID != "" &&
+		forked.RuntimeID != sdk.DefaultRuntimeID &&
+		sourceExtID != "" &&
+		s.k.Runtimes != nil &&
+		s.k.Scheduler != nil {
+		s.tryNativeExternalFork(ctx, source, forked)
+	}
+	return forked, nil
+}
+
+func (s *SessionService) tryNativeExternalFork(ctx context.Context, source, forked *sdk.Session) {
+	rt, err := s.k.Runtimes.Get(ctx, forked.RuntimeID)
+	if err != nil || rt == nil || rt.Kind() == sdk.RuntimeKindNative {
+		return
+	}
+	forkable, ok := rt.(sdk.ForkableRuntime)
+	if !ok {
+		return
+	}
+	if cp, hasCache := rt.(sdk.CachedCapabilitiesProvider); hasCache {
+		if caps, cached := cp.CachedCapabilities(); cached && !caps.SupportsForkSession {
+			return
+		}
+	}
+
+	spec, err := s.k.Scheduler.BuildRuntimeSessionSpec(ctx, forked)
+	if err != nil {
+		return
+	}
+	forkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	newExtID, err := forkable.ForkSession(forkCtx, source.ID, strings.TrimSpace(source.ExternalSessionID), spec)
+	if err != nil {
+		if s.k.Logging != nil {
+			s.k.Logging.ForContext(ctx, "kernel").Debug("native ACP session/fork unavailable; using handoff fallback",
+				slog.String("runtime_id", forked.RuntimeID),
+				slog.String("source_session_id", source.ID),
+				slog.String("forked_session_id", forked.ID),
+				slog.String("error", err.Error()),
+			)
+		}
+		return
+	}
+	newExtID = strings.TrimSpace(newExtID)
+	if newExtID == "" || newExtID == strings.TrimSpace(source.ExternalSessionID) {
+		return
+	}
+
+	collides, err := s.k.Sessions.HasOtherSessionWithExternalID(ctx, forked.ID, forked.RuntimeID, newExtID)
+	if err != nil || collides {
+		if s.k.Logging != nil {
+			s.k.Logging.ForContext(ctx, "kernel").Warn("native ACP session/fork returned colliding external_session_id; falling back to isolated handoff",
+				slog.String("runtime_id", forked.RuntimeID),
+				slog.String("forked_session_id", forked.ID),
+				slog.String("external_session_id", newExtID),
+			)
+		}
+		_ = rt.Close(ctx, forked.ID)
+		return
+	}
+
+	if err := s.k.Sessions.SetExternalSessionID(ctx, forked.ID, newExtID); err != nil {
+		return
+	}
+	forked.ExternalSessionID = newExtID
 }
 
 func (s *SessionService) Rewind(ctx context.Context, sessionID, userEventID string) (*session.RewindResult, error) {
-	return s.k.Scheduler.RewindSession(defaultCtx(ctx), sessionID, userEventID)
+	ctx = defaultCtx(ctx)
+	res, err := s.k.Scheduler.RewindSession(ctx, sessionID, userEventID)
+	if err == nil && s.k.Runtimes != nil {
+		s.k.Runtimes.CloseSession(ctx, sessionID)
+	}
+	return res, err
 }
 
 func (s *SessionService) Delete(ctx context.Context, id string) error {
@@ -669,18 +760,66 @@ func (s *SessionService) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+
+	// Collect this session plus any descendant subagent sessions so their runtimes
+	// and <DataDir>/attachments/<sessionID> directories are cleaned up together.
+	sessionIDs := s.collectSessionTreeIDs(ctx, id)
+
 	if sess.Status == sdk.SessionStatusRunning {
 		_ = s.k.Scheduler.CancelSession(ctx, id)
 	}
 	if s.k.Runtimes != nil {
-		s.k.Runtimes.CloseSession(ctx, id)
+		for _, sid := range sessionIDs {
+			s.k.Runtimes.CloseSession(ctx, sid)
+		}
 	}
 	if sess.SessionKind == "lan_group" && s.k.LANRooms != nil {
 		if room, getErr := s.k.LANRooms.GetRoomBySessionID(ctx, id); getErr == nil && room != nil && room.Status == "active" {
 			_, _ = s.k.LANRooms.LeaveRoom(ctx, room.RoomID)
 		}
 	}
-	return s.k.Sessions.DeleteSession(ctx, id)
+	if err := s.k.Sessions.DeleteSession(ctx, id); err != nil {
+		return err
+	}
+
+	if dataDir := strings.TrimSpace(s.k.DataDir); dataDir != "" {
+		for _, sid := range sessionIDs {
+			safeSID := sanitizeAttachmentFilename(sid, "")
+			if safeSID != "" && safeSID != "shared" && safeSID != "dropped" && !strings.ContainsAny(safeSID, `/\`) {
+				_ = os.RemoveAll(filepath.Join(dataDir, "attachments", safeSID))
+			}
+		}
+	}
+	return nil
+}
+
+func (s *SessionService) collectSessionTreeIDs(ctx context.Context, rootID string) []string {
+	ids := []string{rootID}
+	if s.k == nil || s.k.DB == nil {
+		return ids
+	}
+	seen := map[string]struct{}{rootID: {}}
+	queue := []string{rootID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		rows, err := s.k.DB.Reader().QueryContext(ctx, `SELECT id FROM sessions WHERE parent_session_id = ?`, cur)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var childID string
+			if scanErr := rows.Scan(&childID); scanErr == nil && childID != "" {
+				if _, ok := seen[childID]; !ok {
+					seen[childID] = struct{}{}
+					ids = append(ids, childID)
+					queue = append(queue, childID)
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	return ids
 }
 
 func (s *SessionService) ListEvents(ctx context.Context, sessionID string) ([]sdk.SessionEvent, error) {
@@ -1817,6 +1956,13 @@ func (s *PluginService) ActiveThemes() []plugin.ActiveTheme {
 		return []plugin.ActiveTheme{}
 	}
 	return s.k.Plugins.ActiveThemes()
+}
+
+func (s *PluginService) ActiveFileEditors() []plugin.ActiveFileEditor {
+	if s.k.Plugins == nil {
+		return []plugin.ActiveFileEditor{}
+	}
+	return s.k.Plugins.ActiveFileEditors()
 }
 
 func (s *PluginService) InstallFromDirectory(ctx context.Context, srcDir string) (*plugin.PluginRecord, error) {

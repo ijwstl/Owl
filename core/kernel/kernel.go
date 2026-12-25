@@ -743,6 +743,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		AuditSink:   auditSink,
 		LogMgr:      logMgr,
 		HostContext: &kernelPluginHostCtx{k: k},
+		FileBridge:  &WorkspaceService{k: k},
 	})
 	pluginMgr.SetEventHandlers(
 		func(rec plugin.PluginRecord) {
@@ -768,6 +769,11 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	if loadErr := pluginMgr.LoadAll(kernelCtx); loadErr != nil {
 		logMgr.ForContext(ctx, "kernel").Warn("plugin manager startup load warning",
 			slog.String("error", loadErr.Error()),
+		)
+	}
+	if _, bErr := pluginMgr.RegisterBuiltinPlugin(kernelCtx, builtinExcalidrawManifest()); bErr != nil {
+		logMgr.ForContext(ctx, "kernel").Warn("failed to mount built-in Excalidraw plugin",
+			slog.String("error", bErr.Error()),
 		)
 	}
 
@@ -1128,6 +1134,34 @@ func peekBrandAppName(raw []byte) string {
 		return strings.TrimSpace(bc.AppName)
 	}
 	return "Owl"
+}
+
+func builtinExcalidrawManifest() plugin.Manifest {
+	return plugin.Manifest{
+		ID:          "builtin.excalidraw",
+		Name:        "Excalidraw",
+		Version:     "1.0.0",
+		Description: "Built-in interactive whiteboard and diagram editor for .excalidraw, .excalidraw.json, .excalidraw.svg, and .excalidraw.png files.",
+		Author:      "Owl Built-in",
+		Runtime:     plugin.RuntimeBuiltin,
+		Permissions: []string{
+			plugin.PermFileEditorsRegister,
+			plugin.PermWorkspaceFileRead,
+			plugin.PermWorkspaceFileWrite,
+			plugin.PermUIToast,
+		},
+		FileEditors: []plugin.FileEditorDecl{
+			{
+				ID:         "builtin.excalidraw.editor",
+				Title:      "Excalidraw",
+				Extensions: []string{".excalidraw", ".excalidraw.json", ".excalidraw.svg", ".excalidraw.png"},
+				NativeKey:  "excalidraw",
+				CanEdit:    true,
+				Priority:   100,
+				Icon:       "pen-tool",
+			},
+		},
+	}
 }
 
 type kernelPluginHostCtx struct {

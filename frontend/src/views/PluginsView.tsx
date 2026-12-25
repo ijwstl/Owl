@@ -15,6 +15,7 @@ import {
   FolderPlus,
   Layers,
   Palette,
+  PenTool,
   Puzzle,
   Radio,
   RefreshCw,
@@ -515,6 +516,15 @@ export const PluginsView: React.FC = () => {
                                 >
                                   <Palette className="h-2.5 w-2.5" />
                                   theme:{themeName}
+                                </span>
+                              ))}
+                              {(p.registered_file_editors ?? []).map((edLabel) => (
+                                <span
+                                  key={edLabel}
+                                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300"
+                                >
+                                  <PenTool className="h-2.5 w-2.5" />
+                                  editor:{edLabel}
                                 </span>
                               ))}
                               {p.registered_market && (

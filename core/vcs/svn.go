@@ -19,7 +19,10 @@ type svnInfoXML struct {
 		Revision    string `xml:"revision,attr"`
 		URL         string `xml:"url"`
 		RelativeURL string `xml:"relative-url"`
-		WCInfo      struct {
+		Repository  struct {
+			Root string `xml:"root"`
+		} `xml:"repository"`
+		WCInfo struct {
 			WCRootAbsPath string `xml:"wcroot-abspath"`
 		} `xml:"wc-info"`
 	} `xml:"entry"`
@@ -53,16 +56,24 @@ type svnLogXML struct {
 	} `xml:"logentry"`
 }
 
+func querySVNInfo(ctx context.Context, workDir string) (*svnInfoXML, string, error) {
+	out, stderr, _, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, 64*1024, "svn", "info", "--xml", "--non-interactive")
+	if err != nil {
+		return nil, stderr, err
+	}
+	var parsed svnInfoXML
+	if err := xml.Unmarshal(out, &parsed); err != nil || len(parsed.Entries) == 0 {
+		return nil, stderr, fmt.Errorf("svn info parse failed")
+	}
+	return &parsed, stderr, nil
+}
+
 func populateSVNSummary(ctx context.Context, repo *RepoInfo) {
-	out, stderr, _, err := runVCSCommand(ctx, repo.RootPath, defaultCommandTimeout, 64*1024, "svn", "info", "--xml", "--non-interactive")
+	parsed, stderr, err := querySVNInfo(ctx, repo.RootPath)
 	if err != nil {
 		if stderr != "" {
 			repo.Error = stderr
 		}
-		return
-	}
-	var parsed svnInfoXML
-	if err := xml.Unmarshal(out, &parsed); err != nil || len(parsed.Entries) == 0 {
 		return
 	}
 	entry := parsed.Entries[0]
@@ -194,8 +205,9 @@ func svnWorkingDiff(ctx context.Context, repo RepoInfo, relPath, section string)
 		return buildUntrackedFileDiff(workDir, relPath)
 	}
 
+	localTarget := filepath.FromSlash(relPath)
 	out, stderr, trunc, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, maxDiffBytes+4096,
-		"svn", "diff", "--non-interactive", "--", relPath,
+		"svn", "diff", "--non-interactive", "--", localTarget,
 	)
 	if err != nil {
 		msg := stderr
@@ -203,6 +215,11 @@ func svnWorkingDiff(ctx context.Context, repo RepoInfo, relPath, section string)
 			msg = err.Error()
 		}
 		return nil, fmt.Errorf("svn diff: %s", msg)
+	}
+	// Guard against SVN returning multi-file output if relPath is ambiguous.
+	if isolated, ok := extractSVNSingleFileDiff(out, relPath, ""); ok {
+		out = isolated
+		trunc = false
 	}
 	diffText, isBinary, truncated := truncateDiffText(out, trunc)
 	return &DiffResult{
@@ -350,54 +367,145 @@ func svnCommitDiff(ctx context.Context, repo RepoInfo, rev, relPath string) (*Di
 		workDir = repo.RepoRoot
 	}
 
-	args := []string{"diff", "--non-interactive", "-c", rev}
-	if relPath != "" {
-		// In SVN log -v, paths are repo-root relative (e.g. trunk/foo.go); try matching local path first,
-		// otherwise pass whole revision diff filtered or let svn diff handle local relative path.
-		args = append(args, "--", relPath)
-	}
-
-	out, stderr, trunc, err := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxDiffBytes+4096, "svn", args...)
-	if err != nil && relPath != "" {
-		// Fallback: SVN log -v reports repository-relative paths (like trunk/src/a.go) while working copy is at trunk/.
-		// Retry stripping leading branch prefix segments if needed, or diff whole revision.
-		if trimmed := stripLeadingPathSegment(relPath); trimmed != "" {
-			out2, _, trunc2, err2 := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxDiffBytes+4096,
-				"svn", "diff", "--non-interactive", "-c", rev, "--", trimmed,
-			)
-			if err2 == nil && len(out2) > 0 {
-				diffText, isBinary, truncated := truncateDiffText(out2, trunc2)
-				return &DiffResult{Path: relPath, Diff: diffText, IsBinary: isBinary, Truncated: truncated}, nil
-			}
-		}
-		// Final fallback: diff the whole revision so user still sees the change.
-		outAll, stderrAll, truncAll, errAll := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxDiffBytes+4096,
+	// Whole-revision diff requested explicitly.
+	if relPath == "" {
+		out, stderr, trunc, err := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxDiffBytes+4096,
 			"svn", "diff", "--non-interactive", "-c", rev,
 		)
-		if errAll == nil {
-			diffText, isBinary, truncated := truncateDiffText(outAll, truncAll)
+		if err != nil {
+			msg := stderr
+			if msg == "" {
+				msg = err.Error()
+			}
+			return nil, fmt.Errorf("svn diff -c %s: %s", rev, msg)
+		}
+		diffText, isBinary, truncated := truncateDiffText(out, trunc)
+		return &DiffResult{Path: "", Diff: diffText, IsBinary: isBinary, Truncated: truncated}, nil
+	}
+
+	// Resolve exact working-copy relative prefix and repository root URL from `svn info --xml`.
+	var repoRootURL, wcRelPrefix string
+	if info, _, ierr := querySVNInfo(ctx, workDir); ierr == nil && len(info.Entries) > 0 {
+		repoRootURL = strings.TrimRight(strings.TrimSpace(info.Entries[0].Repository.Root), "/")
+		wcRelPrefix = strings.Trim(strings.TrimPrefix(strings.TrimSpace(info.Entries[0].RelativeURL), "^/"), "/")
+	}
+
+	localCandidate := ""
+	normRel := strings.TrimPrefix(strings.ReplaceAll(relPath, "\\", "/"), "/")
+	if wcRelPrefix != "" && strings.HasPrefix(normRel, wcRelPrefix+"/") {
+		localCandidate = strings.TrimPrefix(normRel, wcRelPrefix+"/")
+	}
+
+	// 1. Try exact working-copy local path first (fast, avoids extra network round-trips when path exists).
+	localTargets := make([]string, 0, 3)
+	if localCandidate != "" {
+		localTargets = append(localTargets, localCandidate)
+	}
+	if normRel != localCandidate {
+		localTargets = append(localTargets, normRel)
+	}
+	if stripped := stripLeadingPathSegment(normRel); stripped != "" && stripped != localCandidate && stripped != normRel {
+		localTargets = append(localTargets, stripped)
+	}
+	for _, cand := range localTargets {
+		out, _, trunc, err := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxDiffBytes+4096,
+			"svn", "diff", "--non-interactive", "-c", rev, "--", filepath.FromSlash(cand),
+		)
+		if err == nil && len(out) > 0 {
+			if isolated, ok := extractSVNSingleFileDiff(out, normRel, localCandidate); ok {
+				out = isolated
+				trunc = false
+			}
+			diffText, isBinary, truncated := truncateDiffText(out, trunc)
 			return &DiffResult{Path: relPath, Diff: diffText, IsBinary: isBinary, Truncated: truncated}, nil
 		}
-		if stderrAll != "" {
-			stderr = stderrAll
-		}
-		return nil, fmt.Errorf("svn diff -c %s: %s", rev, stderr)
 	}
-	if err != nil {
-		msg := stderr
+
+	// 2. Try direct repository URL target (works accurately for deleted/renamed files and nested checkouts).
+	if repoRootURL != "" {
+		targetURL := repoRootURL + "/" + normRel + "@" + rev
+		outURL, _, truncURL, errURL := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxDiffBytes+4096,
+			"svn", "diff", "--non-interactive", "-c", rev, targetURL,
+		)
+		if errURL == nil && len(outURL) > 0 {
+			if isolated, ok := extractSVNSingleFileDiff(outURL, normRel, localCandidate); ok {
+				outURL = isolated
+				truncURL = false
+			}
+			diffText, isBinary, truncated := truncateDiffText(outURL, truncURL)
+			return &DiffResult{Path: relPath, Diff: diffText, IsBinary: isBinary, Truncated: truncated}, nil
+		}
+	}
+
+	// 3. Final fallback: fetch full revision diff and isolate ONLY the requested file section
+	//    by splitting on `Index: ` headers — never dumping unrelated files' diffs.
+	outAll, stderrAll, _, errAll := runVCSCommand(ctx, workDir, svnLogCommandTimeout, maxCommandOutputBytes,
+		"svn", "diff", "--non-interactive", "-c", rev,
+	)
+	if errAll != nil {
+		msg := stderrAll
 		if msg == "" {
-			msg = err.Error()
+			msg = errAll.Error()
 		}
 		return nil, fmt.Errorf("svn diff -c %s: %s", rev, msg)
 	}
+	if isolated, ok := extractSVNSingleFileDiff(outAll, normRel, localCandidate); ok {
+		diffText, isBinary, truncated := truncateDiffText(isolated, false)
+		return &DiffResult{Path: relPath, Diff: diffText, IsBinary: isBinary, Truncated: truncated}, nil
+	}
+	return &DiffResult{Path: relPath, Diff: ""}, nil
+}
 
-	diffText, isBinary, truncated := truncateDiffText(out, trunc)
-	return &DiffResult{
-		Path:      relPath,
-		Diff:      diffText,
-		IsBinary:  isBinary,
-		Truncated: truncated,
-	}, nil
+// extractSVNSingleFileDiff parses SVN unified diff output split on `Index: <path>` boundaries
+// and returns ONLY the section corresponding to targetRel (or localRel).
+func extractSVNSingleFileDiff(fullDiff []byte, targetRel, localRel string) ([]byte, bool) {
+	if len(fullDiff) == 0 {
+		return nil, false
+	}
+	normTarget := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(targetRel), "\\", "/"), "/")
+	normLocal := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(localRel), "\\", "/"), "/")
+	if normTarget == "" && normLocal == "" {
+		return nil, false
+	}
+
+	raw := strings.ReplaceAll(string(fullDiff), "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+
+	type diffSection struct {
+		path  string
+		start int
+		end   int
+	}
+	var sections []diffSection
+	for i, line := range lines {
+		if strings.HasPrefix(line, "Index: ") {
+			if len(sections) > 0 {
+				sections[len(sections)-1].end = i
+			}
+			secPath := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(strings.TrimPrefix(line, "Index: ")), "\\", "/"), "/")
+			sections = append(sections, diffSection{path: secPath, start: i, end: len(lines)})
+		}
+	}
+	if len(sections) == 0 {
+		return nil, false
+	}
+
+	// Pass 1: exact match against normLocal or normTarget.
+	for _, sec := range sections {
+		if (normLocal != "" && sec.path == normLocal) || (normTarget != "" && sec.path == normTarget) {
+			return []byte(strings.Join(lines[sec.start:sec.end], "\n")), true
+		}
+	}
+	// Pass 2: segment-aligned suffix match (e.g. target="proj/trunk/src/a.go" vs Index="src/a.go" or vice versa).
+	for _, sec := range sections {
+		if normTarget != "" && (strings.HasSuffix(normTarget, "/"+sec.path) || strings.HasSuffix(sec.path, "/"+normTarget)) {
+			return []byte(strings.Join(lines[sec.start:sec.end], "\n")), true
+		}
+		if normLocal != "" && (strings.HasSuffix(normLocal, "/"+sec.path) || strings.HasSuffix(sec.path, "/"+normLocal)) {
+			return []byte(strings.Join(lines[sec.start:sec.end], "\n")), true
+		}
+	}
+	return nil, false
 }
 
 func stripLeadingPathSegment(p string) string {
@@ -485,4 +593,75 @@ func svnCommit(ctx context.Context, repo RepoInfo, message string) (*CommitResul
 		Hash:    rev,
 		Summary: text,
 	}, nil
+}
+
+func svnUpdate(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	workDir := repo.RootPath
+	if workDir == "" {
+		workDir = repo.RepoRoot
+	}
+	out, stderr, _, err := runVCSCommand(ctx, workDir, networkCommandTimeout, 64*1024,
+		"svn", "update", "--non-interactive",
+	)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("svn update: %s", msg)
+	}
+	summary := strings.TrimSpace(string(out))
+	if summary == "" {
+		summary = strings.TrimSpace(stderr)
+	}
+	return &ActionResult{Summary: summary}, nil
+}
+
+func svnRevert(ctx context.Context, repo RepoInfo, paths []string) error {
+	workDir := repo.RootPath
+	if workDir == "" {
+		workDir = repo.RepoRoot
+	}
+	if len(paths) == 0 {
+		return errors.New("svn revert: no files specified")
+	}
+	args := []string{"revert", "--non-interactive", "-R", "--"}
+	for _, p := range paths {
+		args = append(args, filepath.FromSlash(p))
+	}
+	_, stderr, _, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, 64*1024, "svn", args...)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("svn revert: %s", msg)
+	}
+	return nil
+}
+
+func svnDeleteFiles(ctx context.Context, repo RepoInfo, paths []string) error {
+	workDir := repo.RootPath
+	if workDir == "" {
+		workDir = repo.RepoRoot
+	}
+	if len(paths) == 0 {
+		return errors.New("svn delete: no files specified")
+	}
+	args := []string{"delete", "--force", "--non-interactive", "--"}
+	for _, p := range paths {
+		args = append(args, filepath.FromSlash(p))
+	}
+	_, stderr, _, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, 64*1024, "svn", args...)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("svn delete: %s", msg)
+	}
+	return nil
 }

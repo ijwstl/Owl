@@ -93,10 +93,11 @@ type AssistantMessagePayload struct {
 	PromptTokens       int            `json:"prompt_tokens,omitempty"`
 	CachedPromptTokens int            `json:"cached_prompt_tokens,omitempty"`
 	OutputTokens       int            `json:"output_tokens,omitempty"`
-	DurationMs         int64          `json:"duration_ms,omitempty"`
-	FirstTokenMs       int64          `json:"first_token_ms,omitempty"`
-	TokensPerSec       float64        `json:"tokens_per_sec,omitempty"`
-	ContextMaxTokens   int            `json:"context_max_tokens,omitempty"`
+	DurationMs         int64           `json:"duration_ms,omitempty"`
+	FirstTokenMs       int64           `json:"first_token_ms,omitempty"`
+	TokensPerSec       float64         `json:"tokens_per_sec,omitempty"`
+	ContextUsedTokens  int             `json:"context_used_tokens,omitempty"`
+	ContextMaxTokens   int             `json:"context_max_tokens,omitempty"`
 	RuntimeID          string          `json:"runtime_id,omitempty"`
 	Observed           bool            `json:"observed,omitempty"`
 	LANMeta            *LANMessageMeta `json:"lan_meta,omitempty"`
@@ -530,7 +531,7 @@ func (s *Store) RewindToBeforeEvent(ctx context.Context, sessionID, userEventID 
 	now := time.Now().UnixMilli()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sessions
-		SET head_event_id = ?, status = ?, updated_at = ?
+		SET head_event_id = ?, external_session_id = '', status = ?, updated_at = ?
 		WHERE id = ?
 	`, nullableString(prevEventID.String), string(sdk.SessionStatusIdle), now, sessionID); err != nil {
 		return nil, fmt.Errorf("session: update head_event_id on rewind: %w", err)
@@ -1288,6 +1289,67 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: session %s", sdk.ErrNotFound, id)
 	}
 	return nil
+}
+
+// HasOtherSessionWithExternalID reports whether another session bound to runtimeID already
+// owns externalSessionID. This prevents deterministic/constant-ID ACP adapters from writing
+// colliding external_session_id values onto forked or newly created sessions.
+func (s *Store) HasOtherSessionWithExternalID(ctx context.Context, excludeSessionID, runtimeID, externalSessionID string) (bool, error) {
+	if s.db == nil {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	extID := strings.TrimSpace(externalSessionID)
+	if extID == "" {
+		return false, nil
+	}
+	rtID := normalizeRuntimeID(runtimeID)
+	excludeID := strings.TrimSpace(excludeSessionID)
+
+	var exists int
+	err := s.db.Reader().QueryRowContext(ctx, `
+		SELECT 1
+		FROM sessions
+		WHERE runtime_id = ? AND external_session_id = ? AND id != ?
+		LIMIT 1
+	`, rtID, extID, excludeID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("session: check external_session_id collision: %w", err)
+	}
+	return true, nil
+}
+
+// IsTailConversationalEvent reports whether upToEventID represents the conversational tail of
+// sessionID's active branch (either empty or with no subsequent user/assistant messages).
+// Native external ACP session/fork is only safe when forking at the conversational tail so mid-chat
+// forks never leak later messages from the external agent's full transcript.
+func (s *Store) IsTailConversationalEvent(ctx context.Context, sessionID, upToEventID string) (bool, error) {
+	upToEventID = strings.TrimSpace(upToEventID)
+	if upToEventID == "" {
+		return true, nil
+	}
+	events, err := s.ListActiveBranchEvents(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, ev := range events {
+		if !found {
+			if ev.ID == upToEventID {
+				found = true
+			}
+			continue
+		}
+		if ev.EventType == sdk.EventUserMessage || ev.EventType == sdk.EventAssistantMessage {
+			return false, nil
+		}
+	}
+	return found, nil
 }
 
 // UpgradeToTask upgrades a session in-place to Task mode bound to workspaceID.

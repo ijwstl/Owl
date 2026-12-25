@@ -349,6 +349,79 @@ func registerWorkspaceRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, res)
 		})
 
+		ws.POST("/:id/vcs/pull", func(c *gin.Context) {
+			var body struct {
+				PathID string `json:"path_id"`
+			}
+			_ = bindJSON(c, &body, true)
+			res, err := svc.Workspaces.PullVCS(c.Request.Context(), c.Param("id"), body.PathID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.POST("/:id/vcs/fetch", func(c *gin.Context) {
+			var body struct {
+				PathID string `json:"path_id"`
+			}
+			_ = bindJSON(c, &body, true)
+			res, err := svc.Workspaces.FetchVCS(c.Request.Context(), c.Param("id"), body.PathID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.POST("/:id/vcs/push", func(c *gin.Context) {
+			var body struct {
+				PathID string `json:"path_id"`
+			}
+			_ = bindJSON(c, &body, true)
+			res, err := svc.Workspaces.PushVCS(c.Request.Context(), c.Param("id"), body.PathID)
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		})
+
+		ws.POST("/:id/vcs/discard", func(c *gin.Context) {
+			var body struct {
+				PathID  string   `json:"path_id"`
+				Files   []string `json:"files"`
+				Section string   `json:"section"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if err := svc.Workspaces.DiscardVCSFiles(c.Request.Context(), c.Param("id"), body.PathID, body.Files, body.Section); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
+		ws.POST("/:id/vcs/delete", func(c *gin.Context) {
+			var body struct {
+				PathID  string   `json:"path_id"`
+				Files   []string `json:"files"`
+				Section string   `json:"section"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if err := svc.Workspaces.DeleteVCSFiles(c.Request.Context(), c.Param("id"), body.PathID, body.Files, body.Section); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+
 		updateWS := func(c *gin.Context) {
 			var body struct {
 				Name        string `json:"name"`

@@ -46,6 +46,7 @@ func Probe(ctx context.Context, cfg sdk.AgentRuntimeConfig, clientVersion string
 		res.Capabilities = sdk.RuntimeCapabilities{
 			SupportsMultiRoot:      true,
 			SupportsLoadSession:    true,
+			SupportsForkSession:    true,
 			SupportsMCPServers:     true,
 			SupportsApprovalBridge: true,
 			AgentName:              "Owl Native",

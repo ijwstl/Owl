@@ -49,6 +49,7 @@ type SkillRecord struct {
 	ReadOnly               bool     `json:"read_only,omitempty"`  // true for external auto-discovered .agents/.claude or readonly workspace dirs
 	Scripts                []string `json:"scripts,omitempty"`    // relative paths under scripts/
 	References             []string `json:"references,omitempty"` // relative paths under references/
+	Files                  []string `json:"files,omitempty"`      // relative paths of other bundled files inside the skill directory
 	Content                string   `json:"content,omitempty"`    // full raw SKILL.md (populated on GetSkill)
 	Body                   string   `json:"body,omitempty"`       // markdown body without frontmatter
 	UpdatedAt              int64    `json:"updated_at"`

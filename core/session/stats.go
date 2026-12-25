@@ -66,6 +66,7 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 
 	var lastProviderID, lastModel string
 	var reportedMaxCtx int
+	var lastContextUsedTokens int
 	var lastAssistantSeq int64 = -1
 	var lastCompactSeq int64 = -1
 	for _, ev := range events {
@@ -95,6 +96,7 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 		stats.LastTokensPerSec = p.TokensPerSec
 		stats.LastFirstTokenMs = p.FirstTokenMs
 		stats.LastDurationMs = p.DurationMs
+		lastContextUsedTokens = p.ContextUsedTokens
 		if p.ProviderID != "" {
 			lastProviderID = p.ProviderID
 		}
@@ -113,7 +115,15 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 		if reportedMaxCtx > 0 {
 			stats.ContextMaxTokens = reportedMaxCtx
 		} else {
-			stats.ContextMaxTokens = defaultMaxCtx
+			modelHint := lastModel
+			if sess != nil && strings.TrimSpace(sess.ModelOverride) != "" {
+				modelHint = strings.TrimSpace(sess.ModelOverride)
+			}
+			rtID := ""
+			if sess != nil {
+				rtID = sess.RuntimeID
+			}
+			stats.ContextMaxTokens = inferExternalContextMaxTokens(rtID, modelHint, defaultMaxCtx)
 		}
 	} else {
 		if lastProviderID != "" || lastModel != "" {
@@ -135,9 +145,11 @@ func (s *Scheduler) GetSessionStats(ctx context.Context, sessionID string) (*Ses
 		}
 	}
 
-	// Use latest reported prompt + output tokens if available AND no newer context compaction occurred;
-	// otherwise estimate from projected messages (skipping Owl Native system prompt for external ACP runtimes).
-	if stats.LastPromptTokens > 0 && lastCompactSeq <= lastAssistantSeq {
+	// Prefer authoritative context_used_tokens reported directly by the runtime (e.g. ACP usage_update.used),
+	// then latest reported prompt + output tokens if no newer compaction occurred; otherwise estimate from projected messages.
+	if lastContextUsedTokens > 0 && lastCompactSeq <= lastAssistantSeq {
+		stats.ContextUsedTokens = lastContextUsedTokens
+	} else if stats.LastPromptTokens > 0 && lastCompactSeq <= lastAssistantSeq {
 		stats.ContextUsedTokens = stats.LastPromptTokens + stats.LastOutputTokens
 	} else {
 		est := 0
@@ -171,6 +183,42 @@ func resolveMaxContextTokens(cfg *config.EffectiveConfig, providerID, modelID st
 		if maxCtx := cfg.ResolveModelMaxContext(providerID, modelID); maxCtx > 0 {
 			return maxCtx
 		}
+	}
+	return fallbackDefaultContextTokens
+}
+
+// inferExternalContextMaxTokens estimates a realistic default context window size for external ACP
+// runtimes when the ACP engine has not yet reported an explicit usage_update.size value.
+func inferExternalContextMaxTokens(runtimeID, modelHint string, fallback int) int {
+	m := strings.ToLower(strings.TrimSpace(modelHint))
+	rt := strings.ToLower(strings.TrimSpace(runtimeID))
+
+	switch {
+	case strings.Contains(m, "1m") || strings.Contains(m, "gemini"):
+		return 1000000
+	case strings.Contains(m, "claude") || strings.Contains(m, "sonnet") || strings.Contains(m, "opus") || strings.Contains(m, "haiku"):
+		return 200000
+	case strings.Contains(m, "gpt-5") || strings.Contains(m, "codex"):
+		return 272000
+	case strings.Contains(m, "gpt-4.1"):
+		return 1000000
+	case strings.Contains(m, "o3") || strings.Contains(m, "o4"):
+		return 200000
+	case strings.Contains(m, "deepseek"):
+		return 128000
+	}
+
+	switch {
+	case strings.Contains(rt, "gemini"):
+		return 1000000
+	case strings.Contains(rt, "claude"):
+		return 200000
+	case strings.Contains(rt, "codex"):
+		return 272000
+	}
+
+	if fallback > 0 {
+		return fallback
 	}
 	return fallbackDefaultContextTokens
 }

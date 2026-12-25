@@ -30,23 +30,29 @@ const (
 	PermSessionSend   = "session:send"
 	PermToolsRegister    = "tools:register"
 	PermHooksRegister    = "hooks:register"
-	PermThemeRegister    = "ui:themes"
-	PermMarketProvide    = "market:provide"
-	PermChannelsRegister = "channels:register"
+	PermThemeRegister       = "ui:themes"
+	PermFileEditorsRegister = "ui:file_editors"
+	PermWorkspaceFileRead   = "workspace:file_read"
+	PermWorkspaceFileWrite  = "workspace:file_write"
+	PermMarketProvide       = "market:provide"
+	PermChannelsRegister    = "channels:register"
 )
 
 var validPermissions = map[string]bool{
-	PermStorageKV:        true,
-	PermUIToast:          true,
-	PermUIModal:          true,
-	PermUISlots:          true,
-	PermSessionRead:      true,
-	PermSessionSend:      true,
-	PermToolsRegister:    true,
-	PermHooksRegister:    true,
-	PermThemeRegister:    true,
-	PermMarketProvide:    true,
-	PermChannelsRegister: true,
+	PermStorageKV:           true,
+	PermUIToast:             true,
+	PermUIModal:             true,
+	PermUISlots:             true,
+	PermSessionRead:         true,
+	PermSessionSend:         true,
+	PermToolsRegister:       true,
+	PermHooksRegister:       true,
+	PermThemeRegister:       true,
+	PermFileEditorsRegister: true,
+	PermWorkspaceFileRead:   true,
+	PermWorkspaceFileWrite:  true,
+	PermMarketProvide:       true,
+	PermChannelsRegister:    true,
 }
 
 var validSlotIDs = map[string]bool{
@@ -169,24 +175,53 @@ type ChannelDecl struct {
 	ConfigSchema   map[string]any `json:"config_schema,omitempty"`   // optional JSON Schema for dynamic UI rendering
 }
 
+// FileEditorDecl declares a custom file viewer/editor contributed by a plugin for specific file extensions
+// (including compound extensions such as ".excalidraw.json", ".excalidraw.svg", and ".excalidraw.png").
+type FileEditorDecl struct {
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Extensions []string `json:"extensions"`
+	Entry      string   `json:"entry,omitempty"`      // relative html entry for sandboxed iframe plugins
+	URL        string   `json:"url,omitempty"`        // resolved "/plugins/{id}/{entry}"
+	NativeKey  string   `json:"native_key,omitempty"` // built-in native renderer key (RuntimeBuiltin only)
+	CanEdit    bool     `json:"can_edit,omitempty"`
+	Priority   int      `json:"priority,omitempty"`
+	Icon       string   `json:"icon,omitempty"`
+}
+
+// ActiveFileEditor is a resolved file editor registration exposed to the frontend FilePreviewModal.
+type ActiveFileEditor struct {
+	ID         string   `json:"id"`
+	PluginID   string   `json:"plugin_id"`
+	PluginName string   `json:"plugin_name"`
+	Title      string   `json:"title"`
+	Extensions []string `json:"extensions"`
+	URL        string   `json:"url,omitempty"`
+	NativeKey  string   `json:"native_key,omitempty"`
+	CanEdit    bool     `json:"can_edit"`
+	Priority   int      `json:"priority,omitempty"`
+	Icon       string   `json:"icon,omitempty"`
+}
+
 // Manifest is the canonical plugin.json schema.
 type Manifest struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name"`
-	Version      string         `json:"version"`
-	Description  string         `json:"description,omitempty"`
-	Author       string         `json:"author,omitempty"`
-	Homepage     string         `json:"homepage,omitempty"`
-	Runtime      string         `json:"runtime"` // "frontend" | "subprocess" | "builtin"
-	Entry        *EntrySpec     `json:"entry,omitempty"`
-	Permissions  []string       `json:"permissions,omitempty"`
-	Tools        []ToolDecl     `json:"tools,omitempty"`
-	Hooks        []HookDecl     `json:"hooks,omitempty"`
-	UI           *UIDecl        `json:"ui,omitempty"`
-	Themes       []ThemeDecl    `json:"themes,omitempty"`
-	Market       *MarketDecl    `json:"market,omitempty"`
-	Channel      *ChannelDecl   `json:"channel,omitempty"`
-	ConfigSchema map[string]any `json:"config_schema,omitempty"`
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Version      string           `json:"version"`
+	Description  string           `json:"description,omitempty"`
+	Author       string           `json:"author,omitempty"`
+	Homepage     string           `json:"homepage,omitempty"`
+	Runtime      string           `json:"runtime"` // "frontend" | "subprocess" | "builtin"
+	Entry        *EntrySpec       `json:"entry,omitempty"`
+	Permissions  []string         `json:"permissions,omitempty"`
+	Tools        []ToolDecl       `json:"tools,omitempty"`
+	Hooks        []HookDecl       `json:"hooks,omitempty"`
+	UI           *UIDecl          `json:"ui,omitempty"`
+	Themes       []ThemeDecl      `json:"themes,omitempty"`
+	FileEditors  []FileEditorDecl `json:"file_editors,omitempty"`
+	Market       *MarketDecl      `json:"market,omitempty"`
+	Channel      *ChannelDecl     `json:"channel,omitempty"`
+	ConfigSchema map[string]any   `json:"config_schema,omitempty"`
 }
 
 // ActiveSlot is a normalized UI slot registration pushed to the React frontend SlotRegistry.
@@ -219,10 +254,11 @@ type PluginRecord struct {
 	LastError       string         `json:"last_error,omitempty"`
 	PID             int            `json:"pid,omitempty"`
 	RestartCount    int            `json:"restart_count,omitempty"`
-	RegisteredTools   []string     `json:"registered_tools"`
-	RegisteredHooks   []string     `json:"registered_hooks"`
-	RegisteredThemes  []string     `json:"registered_themes"`
-	RegisteredMarket  string       `json:"registered_market,omitempty"`
+	RegisteredTools       []string     `json:"registered_tools"`
+	RegisteredHooks       []string     `json:"registered_hooks"`
+	RegisteredThemes      []string     `json:"registered_themes"`
+	RegisteredFileEditors []string     `json:"registered_file_editors"`
+	RegisteredMarket      string       `json:"registered_market,omitempty"`
 	RegisteredChannel string       `json:"registered_channel,omitempty"`
 	ActiveSlots       []ActiveSlot `json:"active_slots"`
 	InstalledAt     int64          `json:"installed_at"`
@@ -248,6 +284,45 @@ func IsValidPluginID(id string) bool {
 		}
 	}
 	return true
+}
+
+// NormalizeFileExtension validates and normalizes a file extension (supporting compound suffixes
+// like ".excalidraw.json") to lowercase with a single leading dot.
+func NormalizeFileExtension(raw string) (string, bool) {
+	ext := strings.ToLower(strings.TrimSpace(raw))
+	if ext == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	if len(ext) < 2 || len(ext) > 48 || strings.Contains(ext, "..") || strings.ContainsAny(ext, "/\\ \t\r\n\x00") {
+		return "", false
+	}
+	for _, r := range ext[1:] {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_') {
+			return "", false
+		}
+	}
+	return ext, true
+}
+
+// MatchesFileExtensions reports whether filePath's basename ends with any normalized extension.
+func MatchesFileExtensions(filePath string, extensions []string) bool {
+	base := strings.ToLower(strings.TrimSpace(filepath.Base(strings.ReplaceAll(filePath, "\\", "/"))))
+	if base == "" || base == "." || base == "/" {
+		return false
+	}
+	for _, raw := range extensions {
+		ext, ok := NormalizeFileExtension(raw)
+		if !ok {
+			continue
+		}
+		if strings.HasSuffix(base, ext) && len(base) > len(ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasPermission returns true when perm is explicitly declared in the plugin manifest.
@@ -397,6 +472,59 @@ func (m *Manifest) Validate() error {
 				return fmt.Errorf("plugin %q: unsafe theme css_entry %q", m.ID, cssEntry)
 			}
 			th.CSSEntry = cssEntry
+		}
+	}
+
+	if len(m.FileEditors) > 0 && !m.HasPermission(PermFileEditorsRegister) {
+		return fmt.Errorf("plugin %q: declares file_editors without %q permission", m.ID, PermFileEditorsRegister)
+	}
+	for i := range m.FileEditors {
+		fe := &m.FileEditors[i]
+		fe.ID = strings.TrimSpace(fe.ID)
+		if fe.ID == "" {
+			fe.ID = fmt.Sprintf("%s.editor.%d", m.ID, i)
+		}
+		if !IsValidPluginID(fe.ID) {
+			return fmt.Errorf("plugin %q: invalid file_editor id %q", m.ID, fe.ID)
+		}
+		fe.Title = strings.TrimSpace(fe.Title)
+		if fe.Title == "" {
+			fe.Title = m.Name
+		}
+		seenExt := make(map[string]struct{}, len(fe.Extensions))
+		cleanExts := make([]string, 0, len(fe.Extensions))
+		for _, rawExt := range fe.Extensions {
+			ext, ok := NormalizeFileExtension(rawExt)
+			if !ok {
+				return fmt.Errorf("plugin %q: file_editor %q has invalid extension %q", m.ID, fe.ID, rawExt)
+			}
+			if _, dup := seenExt[ext]; !dup {
+				seenExt[ext] = struct{}{}
+				cleanExts = append(cleanExts, ext)
+			}
+		}
+		if len(cleanExts) == 0 {
+			return fmt.Errorf("plugin %q: file_editor %q must declare at least one file extension", m.ID, fe.ID)
+		}
+		fe.Extensions = cleanExts
+
+		fe.NativeKey = strings.TrimSpace(fe.NativeKey)
+		if fe.NativeKey != "" {
+			if m.Runtime != RuntimeBuiltin {
+				return fmt.Errorf("plugin %q: file_editor %q native_key is restricted to builtin plugins", m.ID, fe.ID)
+			}
+			fe.Entry = ""
+			fe.URL = ""
+		} else {
+			entry := strings.TrimSpace(fe.Entry)
+			if entry == "" {
+				entry = "index.html"
+			}
+			if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") || strings.Contains(entry, "\\") {
+				return fmt.Errorf("plugin %q: unsafe file_editor entry path %q", m.ID, entry)
+			}
+			fe.Entry = entry
+			fe.URL = fmt.Sprintf("/plugins/%s/%s", m.ID, strings.TrimPrefix(entry, "./"))
 		}
 	}
 

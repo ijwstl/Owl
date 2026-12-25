@@ -526,6 +526,11 @@ func (m *Manager) ConnectServer(ctx context.Context, serverID string) (*ServerVi
 	if err != nil {
 		return nil, err
 	}
+	if !cfg.Enabled {
+		_ = m.DisconnectServer(cfg.ID)
+		view := m.buildView(*cfg)
+		return &view, fmt.Errorf("mcp: server %q is disabled; enable it before connecting", cfg.Name)
+	}
 
 	// Detach and clean up any prior live connection for this server before connecting fresh.
 	oldClient, oldDisposers, gen, err := m.beginConnect(cfg.ID)

@@ -416,6 +416,12 @@ html[data-os='darwin'] .owl-chat-column {
   animation: owl-view-enter var(--owl-dur-base) var(--owl-ease-out) backwards;
 }
 
+/* On Windows WebView2, avoid CSS transform animations on view containers wrapping inputs
+   so Chromium/TSF IME candidate window coordinates stay anchored to the text caret. */
+html[data-os='windows'] .owl-view-enter {
+  animation-name: owl-collapse-enter;
+}
+
 .owl-panel-enter-right {
   animation: owl-panel-enter-right var(--owl-dur-base) var(--owl-ease-out) backwards;
 }

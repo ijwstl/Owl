@@ -217,9 +217,12 @@ func gitHistory(ctx context.Context, repo RepoInfo, opts HistoryOptions) (*Histo
 	}
 
 	// Fetch limit+1 commits to reliably compute HasMore.
+	// Use --date-order (still topologically valid for graph lanes: children always appear before parents)
+	// so the newest commits across ALL branches surface immediately at the top rather than being buried
+	// behind older commits on the current branch lineage.
 	args := []string{
 		"log",
-		"--topo-order",
+		"--date-order",
 		fmt.Sprintf("--max-count=%d", opts.Limit+1),
 		fmt.Sprintf("--skip=%d", opts.Skip),
 		"--format=%x1e%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b",
@@ -575,4 +578,148 @@ func gitCommit(ctx context.Context, repo RepoInfo, message string) (*CommitResul
 		Hash:    hash,
 		Summary: summary,
 	}, nil
+}
+
+func gitPull(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	workDir := repo.RepoRoot
+	if workDir == "" {
+		workDir = repo.RootPath
+	}
+	out, stderr, _, err := runVCSCommand(ctx, workDir, networkCommandTimeout, 64*1024,
+		"git", "pull", "--no-edit",
+	)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("git pull: %s", msg)
+	}
+	summary := strings.TrimSpace(string(out))
+	if summary == "" {
+		summary = strings.TrimSpace(stderr)
+	}
+	return &ActionResult{Summary: summary}, nil
+}
+
+func gitFetch(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	workDir := repo.RepoRoot
+	if workDir == "" {
+		workDir = repo.RootPath
+	}
+	out, stderr, _, err := runVCSCommand(ctx, workDir, networkCommandTimeout, 64*1024,
+		"git", "fetch", "--all", "--prune",
+	)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("git fetch: %s", msg)
+	}
+	summary := strings.TrimSpace(string(out))
+	if summary == "" {
+		summary = strings.TrimSpace(stderr)
+	}
+	return &ActionResult{Summary: summary}, nil
+}
+
+func gitPush(ctx context.Context, repo RepoInfo) (*ActionResult, error) {
+	workDir := repo.RepoRoot
+	if workDir == "" {
+		workDir = repo.RootPath
+	}
+	out, stderr, _, err := runVCSCommand(ctx, workDir, networkCommandTimeout, 64*1024,
+		"git", "push",
+	)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("git push: %s", msg)
+	}
+	summary := strings.TrimSpace(string(out))
+	if summary == "" {
+		summary = strings.TrimSpace(stderr)
+	}
+	return &ActionResult{Summary: summary}, nil
+}
+
+func gitDiscard(ctx context.Context, repo RepoInfo, paths []string, section string) error {
+	workDir := repo.RepoRoot
+	if workDir == "" {
+		workDir = repo.RootPath
+	}
+
+	// If discarding staged changes, unstage first; for newly staged files absent from HEAD, remove them cleanly.
+	if section == "staged" {
+		if err := gitUnstage(ctx, repo, paths); err != nil {
+			return err
+		}
+		for _, p := range paths {
+			// Check if file exists in HEAD; if not, it was a brand-new staged file so delete it from disk.
+			_, _, _, catErr := runVCSCommand(ctx, workDir, defaultCommandTimeout, 1024,
+				"git", "cat-file", "-e", "HEAD:"+p,
+			)
+			if catErr != nil {
+				if err := removeUntrackedPathsSafely(workDir, []string{p}); err != nil {
+					return err
+				}
+				continue
+			}
+			_, stderr, _, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, 64*1024,
+				"git", "checkout", "HEAD", "--", p,
+			)
+			if err != nil {
+				msg := stderr
+				if msg == "" {
+					msg = err.Error()
+				}
+				return fmt.Errorf("git checkout %s: %s", p, msg)
+			}
+		}
+		return nil
+	}
+
+	args := append([]string{"checkout", "--"}, paths...)
+	_, stderr, _, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, 64*1024, "git", args...)
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("git checkout: %s", msg)
+	}
+	return nil
+}
+
+func gitDeleteFiles(ctx context.Context, repo RepoInfo, paths []string) error {
+	workDir := repo.RepoRoot
+	if workDir == "" {
+		workDir = repo.RootPath
+	}
+	args := append([]string{"rm", "-f", "-r", "--"}, paths...)
+	_, stderr, _, err := runVCSCommand(ctx, workDir, defaultCommandTimeout, 64*1024, "git", args...)
+	if err != nil {
+		// Fall back to removing untracked files if any path wasn't tracked in the index.
+		if strings.Contains(strings.ToLower(stderr), "did not match any files") {
+			return removeUntrackedPathsSafely(workDir, paths)
+		}
+		msg := stderr
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("git rm: %s", msg)
+	}
+	return nil
 }

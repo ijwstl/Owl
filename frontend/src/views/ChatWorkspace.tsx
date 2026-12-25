@@ -38,7 +38,7 @@ import {
   Monitor,
   RefreshCw,
 } from 'lucide-react';
-import { LOCAL_HOST_ID, owlApi, saveTextFile } from '../api/client';
+import { isWailsRuntime, LOCAL_HOST_ID, owlApi, saveTextFile } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { SlotHost } from '../slots/SlotHost';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
@@ -1278,6 +1278,12 @@ export const ChatWorkspace: React.FC = () => {
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragOver(false);
+    // In native Wails desktop on the local host, OS file drags are already delivered via
+    // WindowFilesDropped -> StageDroppedPaths (preserving workspace paths without copying).
+    // Skipping HTML5 upload here prevents duplicate attachments for dragged workspace files.
+    if (isWailsRuntime() && activeHostId === LOCAL_HOST_ID) {
+      return;
+    }
     const dropped: File[] = [];
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       dropped.push(...Array.from(e.dataTransfer.files));
@@ -3335,22 +3341,43 @@ export const ChatWorkspace: React.FC = () => {
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}
-                onCompositionEnd={() => {
+                onCompositionEnd={(e) => {
                   isComposingRef.current = false;
                   lastCompositionEndRef.current = Date.now();
+                  const el = e.currentTarget;
+                  setCursorPos(el.selectionStart ?? el.value.length);
+                  window.requestAnimationFrame(() => {
+                    if (!el || isComposingRef.current) return;
+                    el.style.height = 'auto';
+                    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+                  });
                 }}
                 onChange={(e) => {
-                  setInput(e.target.value);
-                  setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                  const el = e.target;
+                  const composing =
+                    isComposingRef.current ||
+                    Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+                  setInput(el.value);
+                  if (composing) {
+                    // Never collapse style.height = 'auto' during active IME composition on Windows WebView2;
+                    // doing so invalidates TSF caret coordinates and sends the candidate window to (0,0).
+                    if (el.scrollHeight > el.clientHeight) {
+                      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+                    }
+                    return;
+                  }
+                  setCursorPos(el.selectionStart ?? el.value.length);
                   setMenuDismissedAtKey(null);
-                  e.target.style.height = 'auto';
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
+                  el.style.height = 'auto';
+                  el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
                 }}
                 onSelect={(e) => {
+                  if (isComposingRef.current) return;
                   const target = e.target as HTMLTextAreaElement;
                   setCursorPos(target.selectionStart ?? input.length);
                 }}
                 onKeyUp={(e) => {
+                  if (isComposingRef.current) return;
                   const target = e.target as HTMLTextAreaElement;
                   setCursorPos(target.selectionStart ?? input.length);
                 }}

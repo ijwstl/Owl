@@ -214,6 +214,10 @@ export interface VCSCommitResult {
   summary?: string;
 }
 
+export interface VCSActionResult {
+  summary?: string;
+}
+
 export interface VCSChangeEntry {
   path: string;
   orig_path?: string;
@@ -704,6 +708,7 @@ export interface PluginRecord {
   registered_tools: string[];
   registered_hooks: string[];
   registered_themes?: string[];
+  registered_file_editors?: string[];
   registered_market?: string;
   registered_channel?: string;
   active_slots: ActivePluginSlot[];
@@ -722,6 +727,31 @@ export interface ActivePluginTheme {
   preview?: string[];
   tokens?: Record<string, string>;
   css?: string;
+}
+
+export interface ActivePluginFileEditor {
+  id: string;
+  plugin_id: string;
+  plugin_name: string;
+  title: string;
+  extensions: string[];
+  url?: string;
+  native_key?: string;
+  can_edit: boolean;
+  priority?: number;
+  icon?: string;
+}
+
+export interface PluginFileContent {
+  path: string;
+  relative_path?: string;
+  name: string;
+  ext: string;
+  content?: string;
+  base64?: string;
+  is_binary: boolean;
+  read_only: boolean;
+  size_bytes: number;
 }
 
 export interface PluginKVEntry {
@@ -962,6 +992,7 @@ export interface SkillRecord {
   read_only?: boolean;
   scripts?: string[];
   references?: string[];
+  files?: string[];
   content?: string;
   body?: string;
   updated_at: number;
@@ -1454,6 +1485,7 @@ export interface RuntimeCommand {
 export interface RuntimeCapabilities {
   supports_multi_root: boolean;
   supports_load_session: boolean;
+  supports_fork_session?: boolean;
   supports_mcp_servers: boolean;
   supports_approval_bridge: boolean;
   supports_image?: boolean;

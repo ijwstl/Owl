@@ -6,6 +6,7 @@ import {
   FileText,
   Film,
   Image as ImageIcon,
+  PenTool,
   Settings2,
   Terminal,
 } from 'lucide-react';
@@ -26,6 +27,14 @@ export function getFileExt(filename: string): string {
   if (lower === 'makefile' || lower === 'gnumakefile') return 'makefile';
   if (lower === 'dockerfile') return 'dockerfile';
   if (lower === 'go.mod' || lower === 'go.sum') return 'go';
+  if (
+    lower.endsWith('.excalidraw') ||
+    lower.endsWith('.excalidraw.json') ||
+    lower.endsWith('.excalidraw.svg') ||
+    lower.endsWith('.excalidraw.png')
+  ) {
+    return 'excalidraw';
+  }
   const dot = lower.lastIndexOf('.');
   if (dot <= 0 || dot === lower.length - 1) return '';
   return lower.slice(dot + 1);
@@ -38,6 +47,9 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = React.memo(({ filename,
   const ext = getFileExt(filename);
 
   switch (ext) {
+    case 'excalidraw':
+      return <PenTool className={`${className} shrink-0 text-sky-700 dark:text-sky-400`} aria-hidden="true" />;
+
     case 'go':
       return (
         <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-cyan-700 dark:text-cyan-400`} fill="none" aria-hidden="true">

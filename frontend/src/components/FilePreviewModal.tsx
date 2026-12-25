@@ -9,6 +9,8 @@ import {
   FileWarning,
   FolderOpen,
   Loader2,
+  PenTool,
+  Save,
   Search,
   X,
   ZoomIn,
@@ -17,6 +19,7 @@ import {
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import type { FilePreviewResult } from '../types/owl';
+import { FileEditorHost, matchFileEditorForPath } from './FileEditorHost';
 import { FileTypeIcon } from './FileTypeIcon';
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
 import { Badge } from './ui/badge';
@@ -50,6 +53,7 @@ export const FilePreviewModal: React.FC = () => {
   const closeFilePreview = useOwlStore((s) => s.closeFilePreview);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const sessions = useOwlStore((s) => s.sessions);
+  const activeFileEditors = useOwlStore((s) => s.activeFileEditors);
   const pushToast = useOwlStore((s) => s.pushToast);
 
   const [loading, setLoading] = useState(false);
@@ -57,6 +61,13 @@ export const FilePreviewModal: React.FC = () => {
   const [data, setData] = useState<FilePreviewResult | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  // Custom file editor plugin states (e.g. built-in Excalidraw or third-party iframe editors)
+  const [editorViewMode, setEditorViewMode] = useState<'editor' | 'source'>('editor');
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [editorReadOnly, setEditorReadOnly] = useState(false);
+  const [editorSaving, setEditorSaving] = useState(false);
+  const [editorSaveSignal, setEditorSaveSignal] = useState(0);
 
   // Media preview states (images & videos)
   const [imageZoom, setImageZoom] = useState<'fit' | number>('fit');
@@ -107,6 +118,10 @@ export const FilePreviewModal: React.FC = () => {
     setVideoMeta(null);
     setMediaLoadError(false);
     setSvgViewMode('preview');
+    setEditorViewMode('editor');
+    setEditorDirty(false);
+    setEditorReadOnly(false);
+    setEditorSaving(false);
 
     void owlApi
       .previewFile({
@@ -135,13 +150,26 @@ export const FilePreviewModal: React.FC = () => {
   const effectiveStartLine = target?.startLine || data?.start_line || 0;
   const effectiveEndLine = target?.endLine || data?.end_line || effectiveStartLine;
 
-  const isSvgDual = Boolean(data && data.ext === '.svg' && !data.is_binary && data.content);
-  const isImagePreview = Boolean(
-    data && data.media_kind === 'image' && (!isSvgDual || svgViewMode === 'preview')
+  const matchedEditor = useMemo(
+    () => matchFileEditorForPath(data?.path || target?.path, activeFileEditors),
+    [data?.path, target?.path, activeFileEditors]
   );
-  const isVideoPreview = Boolean(data && data.media_kind === 'video');
+  const isCustomEditorActive = Boolean(
+    matchedEditor && editorViewMode === 'editor' && !loading && !error && data
+  );
+
+  const isSvgDual = Boolean(
+    !isCustomEditorActive && data && data.ext === '.svg' && !data.is_binary && data.content
+  );
+  const isImagePreview = Boolean(
+    !isCustomEditorActive &&
+      data &&
+      data.media_kind === 'image' &&
+      (!isSvgDual || svgViewMode === 'preview')
+  );
+  const isVideoPreview = Boolean(!isCustomEditorActive && data && data.media_kind === 'video');
   const showTextCode = Boolean(
-    data && !isImagePreview && !isVideoPreview && !data.is_binary
+    !isCustomEditorActive && data && !isImagePreview && !isVideoPreview && !data.is_binary
   );
 
   const rawMediaUrl = useMemo(() => {
@@ -177,6 +205,22 @@ export const FilePreviewModal: React.FC = () => {
   useEffect(() => {
     setActiveMatchIndex(0);
   }, [searchQuery, caseSensitive]);
+
+  // Intercept Ctrl+S / Cmd+S while editing in a custom file editor plugin
+  useEffect(() => {
+    if (!target?.path || !isCustomEditorActive || !matchedEditor?.can_edit || editorReadOnly) {
+      return;
+    }
+    const handleSaveKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        setEditorSaveSignal((n) => n + 1);
+      }
+    };
+    window.addEventListener('keydown', handleSaveKey, true);
+    return () => window.removeEventListener('keydown', handleSaveKey, true);
+  }, [target?.path, isCustomEditorActive, matchedEditor?.can_edit, editorReadOnly]);
 
   // Intercept Ctrl+F / Cmd+F while previewing text code
   useEffect(() => {
@@ -294,7 +338,9 @@ export const FilePreviewModal: React.FC = () => {
     <Dialog open={Boolean(target)} onOpenChange={(open) => !open && closeFilePreview()}>
       <DialogContent
         hideClose
-        className="max-w-4xl w-[92vw] h-[82vh] p-0 gap-0 overflow-hidden flex flex-col border-hairline-strong bg-panel"
+        className={`${
+          isCustomEditorActive ? 'max-w-[94vw] w-[94vw] h-[88vh]' : 'max-w-4xl w-[92vw] h-[82vh]'
+        } p-0 gap-0 overflow-hidden flex flex-col border-hairline-strong bg-panel transition-[max-width,height] duration-150`}
       >
         <DialogTitle className="sr-only">
           {t('filePreview.title')}: {displayName}
@@ -316,12 +362,29 @@ export const FilePreviewModal: React.FC = () => {
                       : `L${effectiveStartLine}`}
                   </Badge>
                 )}
-                {(data?.mime_type || data?.language) && (
+                {(data?.mime_type || data?.language) && !isCustomEditorActive && (
                   <Badge variant="secondary" className="font-mono text-[10px] px-1.5 py-0 lowercase">
                     {isImagePreview || isVideoPreview
                       ? (data.ext || '').replace(/^\./, '') || data.media_kind
                       : data.language}
                   </Badge>
+                )}
+                {matchedEditor && (
+                  <Badge variant="secondary" className="text-[10px] px-1.5 py-0 gap-1">
+                    <PenTool className="h-2.5 w-2.5" />
+                    <span>{matchedEditor.title}</span>
+                  </Badge>
+                )}
+                {isCustomEditorActive && editorReadOnly && (
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-ink-muted">
+                    {t('filePreview.editorReadOnly')}
+                  </Badge>
+                )}
+                {isCustomEditorActive && editorDirty && !editorReadOnly && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    <span>{t('filePreview.editorUnsaved')}</span>
+                  </span>
                 )}
               </div>
               <p
@@ -338,6 +401,67 @@ export const FilePreviewModal: React.FC = () => {
               <span className="hidden sm:inline font-mono text-[11px] text-ink-muted mr-1 tabular-nums">
                 {headerMetaText}
               </span>
+            )}
+
+            {/* Custom File Editor Plugin / Source (or Image) switcher */}
+            {matchedEditor && data && (
+              <div className="inline-flex items-center rounded-md border border-hairline bg-panel p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setEditorViewMode('editor')}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                    editorViewMode === 'editor'
+                      ? 'bg-active text-ink font-medium'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <PenTool className="h-3 w-3" />
+                  <span>{matchedEditor.title}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditorViewMode('source')}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                    editorViewMode === 'source'
+                      ? 'bg-active text-ink font-medium'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {data.is_binary && data.media_kind === 'image' ? (
+                    <>
+                      <Eye className="h-3 w-3" />
+                      <span>{t('filePreview.viewPreview')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Code2 className="h-3 w-3" />
+                      <span>{t('filePreview.viewSource')}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Save button for editable custom file editors */}
+            {isCustomEditorActive && matchedEditor?.can_edit && !editorReadOnly && (
+              <button
+                type="button"
+                disabled={editorSaving || !editorDirty}
+                onClick={() => setEditorSaveSignal((n) => n + 1)}
+                title={t('filePreview.editorSaveShortcut')}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-45 ${
+                  editorDirty
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
+                    : 'border-hairline bg-panel text-ink-secondary hover:bg-hover hover:text-ink'
+                }`}
+              >
+                {editorSaving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden md:inline">{t('common.save')}</span>
+              </button>
             )}
 
             {/* SVG Image / Source switcher */}
@@ -509,9 +633,13 @@ export const FilePreviewModal: React.FC = () => {
           )}
 
           <div
-            className={`owl-code-surface flex-1 min-h-0 overflow-auto rounded-md border border-zinc-800/90 text-[#e6e8ec] ${
-              isImagePreview ? 'owl-media-checkerboard' : 'bg-[#14161a]'
-            }`}
+            className={
+              isCustomEditorActive
+                ? 'flex-1 min-h-0 overflow-hidden rounded-md border border-hairline bg-canvas'
+                : `owl-code-surface flex-1 min-h-0 overflow-auto rounded-md border border-zinc-800/90 text-[#e6e8ec] ${
+                    isImagePreview ? 'owl-media-checkerboard' : 'bg-[#14161a]'
+                  }`
+            }
           >
             {loading ? (
               <div className="flex h-full items-center justify-center gap-2 text-sm text-zinc-400">
@@ -524,6 +652,32 @@ export const FilePreviewModal: React.FC = () => {
                 <p className="text-sm font-medium text-zinc-200">{t('filePreview.loadFailed')}</p>
                 <p className="max-w-lg font-mono text-xs text-zinc-400 break-all">{error}</p>
               </div>
+            ) : isCustomEditorActive && matchedEditor && data ? (
+              <FileEditorHost
+                key={`${matchedEditor.plugin_id}:${matchedEditor.id}:${data.path}`}
+                editor={matchedEditor}
+                filePath={data.path}
+                sessionId={resolvedSessionId}
+                workspaceId={resolvedWorkspaceId}
+                saveSignal={editorSaveSignal}
+                onDirtyChange={setEditorDirty}
+                onReadOnlyChange={setEditorReadOnly}
+                onSavingChange={setEditorSaving}
+                onSaved={() => {
+                  const targetPath = data.path || target?.path;
+                  if (!targetPath) return;
+                  void owlApi
+                    .previewFile({
+                      path: targetPath,
+                      session_id: resolvedSessionId,
+                      workspace_id: resolvedWorkspaceId,
+                    })
+                    .then((fresh) => {
+                      setData(fresh);
+                    })
+                    .catch(() => {});
+                }}
+              />
             ) : isImagePreview ? (
               mediaLoadError ? (
                 <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">

@@ -150,6 +150,14 @@ func formatSkillReadOutput(rec *SkillRecord) string {
 		}
 	}
 
+	if len(rec.Files) > 0 {
+		b.WriteString("\n## Bundled Files\n\n")
+		for _, rel := range rec.Files {
+			absPath := filepath.Join(absDir, filepath.FromSlash(rel))
+			fmt.Fprintf(&b, "- `%s`\n", absPath)
+		}
+	}
+
 	b.WriteString("\n> **Execution Policy**: Skill scripts are never executed automatically by `skill_read`. If this skill requires running any script, execute it via `shell_exec` using its absolute path under Owl's normal approval policy.\n")
 	return b.String()
 }

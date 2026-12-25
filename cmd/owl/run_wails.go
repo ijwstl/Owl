@@ -35,6 +35,17 @@ func runDesktop(
 	var shutdownOnce sync.Once
 	var unsubBus func() error
 
+	httpMiddleware := kernel.NewHTTPMiddleware(k)
+	var streamBridge *desktopStreamBridge
+	if runtime.GOOS == "windows" {
+		// Wails v3 on Windows WebView2 buffers AssetServer responses and omits http.Flusher.
+		// Start an ephemeral loopback-only HTTP server with per-launch token authentication so
+		// SSE (/api/v1/events), Quick Ask streaming, and remote host streams work natively.
+		if sb, err := startDesktopStreamBridge(httpMiddleware(nil)); err == nil {
+			streamBridge = sb
+		}
+	}
+
 	app := application.New(application.Options{
 		Name:        appName,
 		Description: "Owl — Open-Source Enterprise Desktop AI Agent",
@@ -66,13 +77,16 @@ func runDesktop(
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(owl.FrontendDistFS()),
-			Middleware: application.Middleware(kernel.NewHTTPMiddleware(k)),
+			Middleware: application.Middleware(wrapAssetMiddlewareWithStreamEnv(streamBridge, httpMiddleware)),
 		},
 		OnShutdown: func() {
 			shutdownOnce.Do(func() {
 				quitting.Store(true)
 				if unsubBus != nil {
 					_ = unsubBus()
+				}
+				if streamBridge != nil {
+					_ = streamBridge.Close()
 				}
 				cancel()
 				_ = k.Close()

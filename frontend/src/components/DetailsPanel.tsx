@@ -27,10 +27,14 @@ import {
   Lock,
   Unlock,
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  CloudDownload,
   GitBranch,
+  GitFork,
   History,
   Pencil,
   Puzzle,
@@ -1566,9 +1570,37 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                             {vcs.activeRepo.branch || vcs.activeRepo.revision}
                           </span>
                         )}
+                        {vcs.activeRepo && !vcs.activeRepo.readonly && !vcs.activeRepo.tool_missing && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={vcs.syncBusy || vcs.statusLoading}
+                              onClick={() => void vcs.pullChanges()}
+                              title={
+                                vcs.activeRepo.kind === 'svn'
+                                  ? t('vcs.svnUpdateBtn')
+                                  : t('vcs.pullBtn')
+                              }
+                              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+                            >
+                              <ArrowDownToLine className="h-3 w-3" />
+                            </button>
+                            {vcs.activeRepo.kind === 'git' && (
+                              <button
+                                type="button"
+                                disabled={vcs.syncBusy || vcs.statusLoading}
+                                onClick={() => void vcs.pushChanges()}
+                                title={t('vcs.pushBtn')}
+                                className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+                              >
+                                <ArrowUpFromLine className="h-3 w-3" />
+                              </button>
+                            )}
+                          </>
+                        )}
                         <button
                           type="button"
-                          disabled={vcs.statusLoading || vcs.reposLoading}
+                          disabled={vcs.statusLoading || vcs.reposLoading || vcs.syncBusy}
                           onClick={() => {
                             if (vcs.repos.length === 0) {
                               void vcs.refreshRepos();
@@ -1617,9 +1649,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                         )}
                         <History className="h-3 w-3 text-ink-muted shrink-0" />
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary truncate">
-                          {vcs.activeRepo?.kind === 'git'
-                            ? t('vcs.paneHistoryGraph')
-                            : t('vcs.paneHistory')}
+                          {t('vcs.paneHistory')}
                         </span>
                       </div>
                       <div
@@ -1627,20 +1657,42 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                         onClick={(e) => e.stopPropagation()}
                       >
                         {vcs.activeRepo?.kind === 'git' && paneOpen.history && (
-                          <button
-                            type="button"
-                            onClick={() => vcs.setAllBranches(!vcs.allBranches)}
-                            title={
-                              vcs.allBranches
-                                ? t('vcs.scopeAllBranchesHint')
-                                : t('vcs.scopeCurrentBranchHint')
-                            }
-                            className="rounded border border-hairline bg-elevated px-1.5 py-0.5 text-[10px] text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
-                          >
-                            {vcs.allBranches
-                              ? t('vcs.scopeAllBranches')
-                              : t('vcs.scopeCurrentBranch')}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={vcs.syncBusy || vcs.historyLoading}
+                              onClick={() => void vcs.fetchRemote()}
+                              title={t('vcs.fetchBtn')}
+                              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink transition-colors disabled:opacity-40"
+                            >
+                              <CloudDownload className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => vcs.setAllBranches(!vcs.allBranches)}
+                              title={
+                                vcs.allBranches
+                                  ? t('vcs.scopeAllBranchesHint')
+                                  : t('vcs.scopeCurrentBranchHint')
+                              }
+                              aria-label={
+                                vcs.allBranches
+                                  ? t('vcs.scopeAllBranches')
+                                  : t('vcs.scopeCurrentBranch')
+                              }
+                              className={`rounded p-1 transition-colors ${
+                                vcs.allBranches
+                                  ? 'bg-active text-ink'
+                                  : 'text-ink-muted hover:bg-hover hover:text-ink'
+                              }`}
+                            >
+                              {vcs.allBranches ? (
+                                <GitFork className="h-3 w-3" />
+                              ) : (
+                                <GitBranch className="h-3 w-3" />
+                              )}
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -1799,15 +1851,20 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                             </div>
                             <button
                               type="button"
-                              disabled={reconnecting}
+                              disabled={reconnecting || !srv.enabled}
                               onClick={() => {
+                                if (!srv.enabled) return;
                                 setReconnectingMcpId(srv.id);
                                 void owlApi
                                   .connectMCPServer(srv.id)
                                   .then(() => loadCapabilities())
                                   .finally(() => setReconnectingMcpId(null));
                               }}
-                              title={t('skillsTools.mcpConnect')}
+                              title={
+                                !srv.enabled
+                                  ? t('skillsTools.mcpEnableFirstHint')
+                                  : t('skillsTools.mcpConnect')
+                              }
                               className="rounded p-1 text-ink-muted hover:text-ink hover:bg-hover disabled:opacity-40"
                             >
                               <PlugZap

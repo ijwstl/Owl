@@ -85,6 +85,11 @@ func runMockACPServer() {
 					"image": true,
 				},
 			}
+			if os.Getenv("MOCK_ACP_FORK") == "1" {
+				caps["sessionCapabilities"] = map[string]any{
+					"fork": map[string]any{},
+				}
+			}
 			if supportsMultiRoot {
 				caps["additionalDirectories"] = true
 			}
@@ -96,6 +101,37 @@ func runMockACPServer() {
 					Version: "1.0.0",
 				},
 				AgentCapabilities: capsRaw,
+			})
+			writeJSON(rpcEnvelope{
+				JSONRPC: "2.0",
+				ID:      env.ID,
+				Result:  resRaw,
+			})
+
+		case MethodSessionFork:
+			var p sessionForkParams
+			_ = json.Unmarshal(env.Params, &p)
+			if os.Getenv("MOCK_ACP_FORK") != "1" {
+				writeJSON(rpcEnvelope{
+					JSONRPC: "2.0",
+					ID:      env.ID,
+					Error:   &rpcError{Code: -32601, Message: "session/fork not supported"},
+				})
+				continue
+			}
+			forkedID := "forked-from-" + p.SessionID
+			if os.Getenv("MOCK_ACP_FORK_COLLIDE") == "1" {
+				forkedID = p.SessionID
+			}
+			resRaw, _ := json.Marshal(sessionNewResult{
+				SessionID: forkedID,
+				Models: &sessionModelsState{
+					CurrentModelID: currentModel,
+					AvailableModels: []sessionModelInfo{
+						{ModelID: "mock-model-v1"},
+						{ModelID: "mock-model-v2"},
+					},
+				},
 			})
 			writeJSON(rpcEnvelope{
 				JSONRPC: "2.0",
@@ -1320,5 +1356,78 @@ func TestACPMetaTerminalOutputDeltaExtraction(t *testing.T) {
 	send(`{"sessionUpdate":"tool_call_update","toolCallId":"exec-2","status":"completed","_meta":{"terminal_exit":{"exit_code":1,"terminal_id":"exec-2"}}}`)
 	if len(gotResults) != 2 || gotResults[1].Content != "exit code 1" || !gotResults[1].IsError {
 		t.Fatalf("expected non-zero exit code surfaced as error, got %+v", gotResults)
+	}
+}
+
+func TestACPNativeSessionFork_SuccessCollisionAndUnsupported(t *testing.T) {
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	// 1. Agent advertising sessionCapabilities.fork succeeds and binds live forked handle.
+	cfgFork := mockACPConfig("acp-fork-ok", map[string]string{
+		"MOCK_ACP_FORK":       "1",
+		"MOCK_ACP_MULTI_ROOT": "1",
+	}, "")
+	probe := Probe(ctx, cfgFork, "0.6.0", nil)
+	if !probe.Available || !probe.Capabilities.SupportsForkSession {
+		t.Fatalf("expected SupportsForkSession=true from probe, got %+v", probe)
+	}
+
+	rt := New(Options{Config: cfgFork})
+	defer func() { _ = rt.Shutdown(ctx) }()
+
+	forkedExtID, err := rt.ForkSession(ctx, "owl-src-1", "ext-src-1", sdk.RuntimeSessionSpec{
+		OwlSessionID: "owl-fork-1",
+		PrimaryCWD:   cwd,
+	})
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if forkedExtID != "forked-from-ext-src-1" {
+		t.Fatalf("expected forked external session id 'forked-from-ext-src-1', got %q", forkedExtID)
+	}
+
+	// Subsequent RunTurn on owl-fork-1 reuses the forked live handle and returns the forked external ID.
+	res, err := rt.RunTurn(ctx, sdk.RuntimeTurnRequest{
+		SessionID:         "owl-fork-1",
+		ExternalSessionID: forkedExtID,
+		RunID:             "run-fork-turn-1",
+		Prompt:            "hello forked world",
+		SessionSpec: sdk.RuntimeSessionSpec{
+			OwlSessionID:      "owl-fork-1",
+			ExternalSessionID: forkedExtID,
+			PrimaryCWD:        cwd,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTurn after native fork: %v", err)
+	}
+	if res.ExternalSessionID != forkedExtID {
+		t.Fatalf("expected RunTurn external_session_id=%q, got %q", forkedExtID, res.ExternalSessionID)
+	}
+
+	// 2. Agent returning colliding sessionId equal to source must be rejected.
+	cfgCollide := mockACPConfig("acp-fork-collide", map[string]string{
+		"MOCK_ACP_FORK":         "1",
+		"MOCK_ACP_FORK_COLLIDE": "1",
+	}, "")
+	rtCollide := New(Options{Config: cfgCollide})
+	defer func() { _ = rtCollide.Shutdown(ctx) }()
+	if gotID, err := rtCollide.ForkSession(ctx, "owl-src-2", "ext-src-2", sdk.RuntimeSessionSpec{
+		OwlSessionID: "owl-fork-2",
+		PrimaryCWD:   cwd,
+	}); err == nil {
+		t.Fatalf("expected colliding session/fork to fail, got id=%q", gotID)
+	}
+
+	// 3. Agent without sessionCapabilities.fork returns ErrForkNotSupported.
+	cfgNoFork := mockACPConfig("acp-fork-unsupported", map[string]string{}, "")
+	rtNoFork := New(Options{Config: cfgNoFork})
+	defer func() { _ = rtNoFork.Shutdown(ctx) }()
+	if _, err := rtNoFork.ForkSession(ctx, "owl-src-3", "ext-src-3", sdk.RuntimeSessionSpec{
+		OwlSessionID: "owl-fork-3",
+		PrimaryCWD:   cwd,
+	}); !errors.Is(err, ErrForkNotSupported) {
+		t.Fatalf("expected ErrForkNotSupported, got %v", err)
 	}
 }

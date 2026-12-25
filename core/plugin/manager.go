@@ -41,6 +41,26 @@ type HostContextProvider interface {
 	ListWorkspacesSummary(ctx context.Context) ([]map[string]any, error)
 }
 
+// PluginFileContent is the normalized payload returned by WorkspaceFileBridge for custom file editors.
+type PluginFileContent struct {
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path,omitempty"`
+	Name         string `json:"name"`
+	Ext          string `json:"ext"`
+	Content      string `json:"content,omitempty"`
+	Base64       string `json:"base64,omitempty"`
+	IsBinary     bool   `json:"is_binary"`
+	ReadOnly     bool   `json:"read_only"`
+	SizeBytes    int64  `json:"size_bytes"`
+}
+
+// WorkspaceFileBridge exposes workspace-bounded file read/save operations to custom file editor plugins
+// that declare workspace:file_read / workspace:file_write and match the opened file's extension.
+type WorkspaceFileBridge interface {
+	ReadPluginFile(ctx context.Context, rawPath, sessionID, workspaceID string) (*PluginFileContent, error)
+	WritePluginFile(ctx context.Context, rawPath, sessionID, workspaceID, content, contentBase64 string) (*PluginFileContent, error)
+}
+
 // ChannelRegistration carries metadata for a plugin-contributed channel adapter.
 type ChannelRegistration struct {
 	PluginID string
@@ -61,6 +81,7 @@ type Deps struct {
 	AuditSink        sdk.AuditSink
 	LogMgr           *logging.Manager
 	HostContext      HostContextProvider
+	FileBridge       WorkspaceFileBridge
 }
 
 type runningPlugin struct {
@@ -80,6 +101,7 @@ type runningPlugin struct {
 	registeredMarket  string
 	registeredChannel string
 	themes            []ActiveTheme
+	fileEditors       []ActiveFileEditor
 	slots             map[string]ActiveSlot
 	restartTimes      []time.Time
 	restartCount      int
@@ -99,6 +121,7 @@ type Manager struct {
 	audit            sdk.AuditSink
 	logMgr           *logging.Manager
 	hostCtx          HostContextProvider
+	fileBridge       WorkspaceFileBridge
 	kv               *KVStore
 
 	cbMu          sync.RWMutex
@@ -129,6 +152,7 @@ func NewManager(deps Deps) *Manager {
 		audit:            deps.AuditSink,
 		logMgr:          deps.LogMgr,
 		hostCtx:         deps.HostContext,
+		fileBridge:      deps.FileBridge,
 		kv:              NewKVStore(deps.DB),
 		plugins:         make(map[string]*runningPlugin),
 	}
@@ -421,6 +445,10 @@ func (m *Manager) snapshotLocked(rp *runningPlugin) PluginRecord {
 	for _, th := range rp.themes {
 		regThemes = append(regThemes, th.Name)
 	}
+	regEditors := make([]string, 0, len(rp.fileEditors))
+	for _, ed := range rp.fileEditors {
+		regEditors = append(regEditors, fmt.Sprintf("%s (%s)", ed.Title, strings.Join(ed.Extensions, ", ")))
+	}
 	cfgCopy := make(map[string]any, len(rp.config))
 	for k, v := range rp.config {
 		cfgCopy[k] = v
@@ -447,10 +475,11 @@ func (m *Manager) snapshotLocked(rp *runningPlugin) PluginRecord {
 		LastError:       rp.lastError,
 		PID:             pid,
 		RestartCount:    rp.restartCount,
-		RegisteredTools:  regTools,
-		RegisteredHooks:  regHooks,
-		RegisteredThemes:  regThemes,
-		RegisteredMarket:  rp.registeredMarket,
+		RegisteredTools:       regTools,
+		RegisteredHooks:       regHooks,
+		RegisteredThemes:      regThemes,
+		RegisteredFileEditors: regEditors,
+		RegisteredMarket:      rp.registeredMarket,
 		RegisteredChannel: rp.registeredChannel,
 		ActiveSlots:       slots,
 		InstalledAt:     rp.installedAt,
@@ -536,6 +565,79 @@ func (m *Manager) ActiveThemes() []ActiveTheme {
 	return out
 }
 
+// ActiveFileEditors returns all custom file viewers/editors contributed by enabled, running plugins,
+// ordered by descending Priority so specialized plugins can override lower-priority defaults.
+func (m *Manager) ActiveFileEditors() []ActiveFileEditor {
+	m.mu.RLock()
+	out := make([]ActiveFileEditor, 0)
+	for _, rp := range m.plugins {
+		if !rp.enabled || rp.status != StatusRunning {
+			continue
+		}
+		out = append(out, rp.fileEditors...)
+	}
+	m.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// RegisterBuiltinPlugin idempotently mounts a built-in plugin into the unified plugin lifecycle,
+// preserving any user-persisted enabled/disabled toggle and config from SQLite across restarts.
+func (m *Manager) RegisterBuiltinPlugin(ctx context.Context, man Manifest) (*PluginRecord, error) {
+	if ctx == nil {
+		ctx = m.appCtx
+	}
+	man.Runtime = RuntimeBuiltin
+	if err := man.Validate(); err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UnixMilli()
+	m.mu.Lock()
+	existing, exists := m.plugins[man.ID]
+	var shouldActivate bool
+	if exists {
+		manCopy := man
+		existing.manifest = &manCopy
+		existing.updatedAt = now
+		shouldActivate = existing.enabled
+		_ = m.persistPluginRow(ctx, existing)
+	} else {
+		manCopy := man
+		rp := &runningPlugin{
+			manifest:    &manCopy,
+			installPath: "",
+			config:      map[string]any{},
+			enabled:     true,
+			status:      StatusStopped,
+			installedAt: now,
+			updatedAt:   now,
+			slots:       make(map[string]ActiveSlot),
+		}
+		m.plugins[man.ID] = rp
+		shouldActivate = true
+		_ = m.persistPluginRow(ctx, rp)
+	}
+	m.mu.Unlock()
+
+	if shouldActivate {
+		if err := m.activatePlugin(ctx, man.ID); err != nil {
+			rec, _ := m.Get(man.ID)
+			return rec, err
+		}
+	}
+	return m.Get(man.ID)
+}
+
 // Enable activates an installed plugin and persists enabled=true.
 func (m *Manager) Enable(ctx context.Context, pluginID string) (*PluginRecord, error) {
 	if ctx == nil {
@@ -590,6 +692,7 @@ func (m *Manager) Disable(ctx context.Context, pluginID string) (*PluginRecord, 
 	rp.registeredChannel = ""
 	rp.channelAdapter = nil
 	rp.themes = nil
+	rp.fileEditors = nil
 	rp.slots = make(map[string]ActiveSlot)
 	rec := m.snapshotLocked(rp)
 	_ = m.persistPluginRow(ctx, rp)
@@ -628,6 +731,7 @@ func (m *Manager) Restart(ctx context.Context, pluginID string) (*PluginRecord, 
 	rp.registeredChannel = ""
 	rp.channelAdapter = nil
 	rp.themes = nil
+	rp.fileEditors = nil
 	rp.slots = make(map[string]ActiveSlot)
 	m.mu.Unlock()
 
@@ -733,6 +837,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 	rp.registeredChannel = ""
 	rp.channelAdapter = nil
 	rp.themes = nil
+	rp.fileEditors = nil
 	rp.slots = make(map[string]ActiveSlot)
 	rp.status = StatusStarting
 	rp.lastError = ""
@@ -763,6 +868,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 			cur.registeredMarket = ""
 			cur.registeredChannel = ""
 			cur.channelAdapter = nil
+			cur.fileEditors = nil
 			cur.slots = make(map[string]ActiveSlot)
 			cur.updatedAt = time.Now().UnixMilli()
 			_ = m.persistPluginRow(ctx, cur)
@@ -918,6 +1024,23 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 		})
 	}
 
+	// Load declared custom file editors/viewers into PluginScope.
+	loadedFileEditors := make([]ActiveFileEditor, 0, len(man.FileEditors))
+	for _, fe := range man.FileEditors {
+		loadedFileEditors = append(loadedFileEditors, ActiveFileEditor{
+			ID:         fe.ID,
+			PluginID:   man.ID,
+			PluginName: man.Name,
+			Title:      fe.Title,
+			Extensions: append([]string(nil), fe.Extensions...),
+			URL:        fe.URL,
+			NativeKey:  fe.NativeKey,
+			CanEdit:    fe.CanEdit,
+			Priority:   fe.Priority,
+			Icon:       fe.Icon,
+		})
+	}
+
 	m.mu.Lock()
 	cur, exists := m.plugins[pluginID]
 	if !exists || m.closing || !cur.enabled {
@@ -933,6 +1056,7 @@ func (m *Manager) activatePlugin(ctx context.Context, pluginID string) error {
 	cur.registeredChannel = regChannel
 	cur.channelAdapter = chAdapter
 	cur.themes = loadedThemes
+	cur.fileEditors = loadedFileEditors
 	for id, sl := range manifestSlots {
 		cur.slots[id] = sl
 	}
@@ -988,6 +1112,7 @@ func (m *Manager) watchSubprocess(pluginID string, client *SubprocessClient) {
 	rp.registeredChannel = ""
 	rp.channelAdapter = nil
 	rp.themes = nil
+	rp.fileEditors = nil
 	rp.slots = make(map[string]ActiveSlot)
 
 	now := time.Now()
@@ -1423,9 +1548,83 @@ func (m *Manager) HandleAgentSDKCall(
 		m.recordAudit(ctx, pluginID, "sdk."+action, "allow", summary)
 		return map[string]any{"ok": true}, nil
 
+	case "file.read":
+		if err := m.requirePermission(pluginID, PermWorkspaceFileRead); err != nil {
+			return nil, err
+		}
+		rawPath, _ := params["path"].(string)
+		rawPath = strings.TrimSpace(rawPath)
+		if rawPath == "" {
+			return nil, errors.New("plugin sdk file.read: path is required")
+		}
+		if !m.pluginAllowsFilePath(pluginID, rawPath, false) {
+			m.recordAudit(ctx, pluginID, "sdk.file.read", "deny", "extension not declared for "+filepath.Base(rawPath))
+			return nil, fmt.Errorf("%w: plugin %q is not registered to open %q", sdk.ErrUnauthorizedOperator, pluginID, filepath.Base(rawPath))
+		}
+		if m.fileBridge == nil {
+			return nil, errors.New("plugin sdk file.read: workspace file bridge unavailable")
+		}
+		sessionID, _ := params["session_id"].(string)
+		workspaceID, _ := params["workspace_id"].(string)
+		res, err := m.fileBridge.ReadPluginFile(ctx, rawPath, sessionID, workspaceID)
+		if err != nil {
+			m.recordAudit(ctx, pluginID, "sdk.file.read", "deny", err.Error())
+			return nil, err
+		}
+		m.recordAudit(ctx, pluginID, "sdk.file.read", "allow", res.Name)
+		return res, nil
+
+	case "file.save":
+		if err := m.requirePermission(pluginID, PermWorkspaceFileWrite); err != nil {
+			return nil, err
+		}
+		rawPath, _ := params["path"].(string)
+		rawPath = strings.TrimSpace(rawPath)
+		if rawPath == "" {
+			return nil, errors.New("plugin sdk file.save: path is required")
+		}
+		if !m.pluginAllowsFilePath(pluginID, rawPath, true) {
+			m.recordAudit(ctx, pluginID, "sdk.file.save", "deny", "write not declared for "+filepath.Base(rawPath))
+			return nil, fmt.Errorf("%w: plugin %q is not registered to edit %q", sdk.ErrUnauthorizedOperator, pluginID, filepath.Base(rawPath))
+		}
+		if m.fileBridge == nil {
+			return nil, errors.New("plugin sdk file.save: workspace file bridge unavailable")
+		}
+		sessionID, _ := params["session_id"].(string)
+		workspaceID, _ := params["workspace_id"].(string)
+		content, _ := params["content"].(string)
+		contentBase64, _ := params["base64"].(string)
+		res, err := m.fileBridge.WritePluginFile(ctx, rawPath, sessionID, workspaceID, content, contentBase64)
+		if err != nil {
+			m.recordAudit(ctx, pluginID, "sdk.file.save", "deny", err.Error())
+			return nil, err
+		}
+		m.recordAudit(ctx, pluginID, "sdk.file.save", "allow", fmt.Sprintf("%s (%d bytes)", res.Name, res.SizeBytes))
+		return res, nil
+
 	default:
 		return nil, fmt.Errorf("plugin sdk: unsupported method %q", method)
 	}
+}
+
+func (m *Manager) pluginAllowsFilePath(pluginID, rawPath string, requireEdit bool) bool {
+	m.mu.RLock()
+	rp, ok := m.plugins[pluginID]
+	if !ok || !rp.enabled || rp.status != StatusRunning {
+		m.mu.RUnlock()
+		return false
+	}
+	editors := append([]ActiveFileEditor(nil), rp.fileEditors...)
+	m.mu.RUnlock()
+	for _, ed := range editors {
+		if requireEdit && !ed.CanEdit {
+			continue
+		}
+		if MatchesFileExtensions(rawPath, ed.Extensions) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close cleanly shuts down all running plugins and disposes their scopes on kernel shutdown.

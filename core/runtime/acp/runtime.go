@@ -74,8 +74,10 @@ type activeTurnState struct {
 	policy              sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk bool
 
-	mu    sync.Mutex
-	tools map[string]*observedToolState
+	mu          sync.Mutex
+	tools       map[string]*observedToolState
+	ctxUsedToks int
+	ctxMaxToks  int
 }
 
 type acpSessionHandle struct {
@@ -95,8 +97,10 @@ type acpSessionHandle struct {
 	degradedNotice   string
 	noticeDispatched bool
 
-	turnMu     sync.RWMutex
-	activeTurn *activeTurnState
+	turnMu      sync.RWMutex
+	activeTurn  *activeTurnState
+	lastCtxUsed int
+	lastCtxMax  int
 }
 
 // Runtime implements sdk.AgentRuntime over standard ACP (JSON-RPC 2.0 over stdio).
@@ -116,6 +120,10 @@ type Runtime struct {
 var (
 	_ sdk.AgentRuntime               = (*Runtime)(nil)
 	_ sdk.CachedCapabilitiesProvider = (*Runtime)(nil)
+	_ sdk.ForkableRuntime            = (*Runtime)(nil)
+
+	// ErrForkNotSupported is returned when an ACP agent does not advertise sessionCapabilities.fork.
+	ErrForkNotSupported = errors.New("acp: runtime does not support native session/fork")
 )
 
 // New constructs an ACPAgentRuntime for the given AgentRuntimeConfig.
@@ -301,6 +309,225 @@ func (r *Runtime) EnsureSession(ctx context.Context, spec sdk.RuntimeSessionSpec
 	}
 
 	return extSessionID, nil
+}
+
+// ForkSession invokes native ACP `session/fork` to create an independent server-side branched
+// session inheriting the source external session's transcript up to the current state.
+// It prefers running `session/fork` on a dedicated fresh subprocess for targetSpec.OwlSessionID
+// (so forked sessions execute concurrently without sharing handles), falling back to the live
+// source subprocess for in-memory-only adapters. Any colliding or empty sessionId is rejected.
+func (r *Runtime) ForkSession(
+	ctx context.Context,
+	sourceOwlSessionID, sourceExternalSessionID string,
+	targetSpec sdk.RuntimeSessionSpec,
+) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sourceExternalSessionID = strings.TrimSpace(sourceExternalSessionID)
+	owlSessionID := strings.TrimSpace(targetSpec.OwlSessionID)
+	if sourceExternalSessionID == "" {
+		return "", errors.New("acp: source external_session_id must not be empty")
+	}
+	if owlSessionID == "" {
+		return "", errors.New("acp: target owl_session_id must not be empty")
+	}
+
+	r.mu.Lock()
+	cached := r.cachedCaps
+	sourceHandle := r.sessions[strings.TrimSpace(sourceOwlSessionID)]
+	r.mu.Unlock()
+
+	if cached != nil && !cached.SupportsForkSession {
+		return "", ErrForkNotSupported
+	}
+
+	additionalPaths := make([]string, 0, len(targetSpec.AdditionalDirs))
+	for _, root := range targetSpec.AdditionalDirs {
+		if p := strings.TrimSpace(root.Path); p != "" {
+			additionalPaths = append(additionalPaths, p)
+		}
+	}
+
+	client, caps, mcpCaps, err := r.startAndInitialize(ctx, targetSpec.PrimaryCWD, nil)
+	if err != nil {
+		return "", err
+	}
+
+	var degradedNotice string
+	if len(additionalPaths) > 0 && !caps.SupportsMultiRoot {
+		if flag := strings.TrimSpace(r.cfg.AddDirFlag); flag != "" {
+			client.Stop()
+			extraArgs := make([]string, 0, len(additionalPaths)*2)
+			for _, p := range additionalPaths {
+				extraArgs = append(extraArgs, flag, p)
+			}
+			client, caps, mcpCaps, err = r.startAndInitialize(ctx, targetSpec.PrimaryCWD, extraArgs)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			primaryLabel := filepath.Base(strings.TrimSpace(targetSpec.PrimaryCWD))
+			if primaryLabel == "" || primaryLabel == "." || primaryLabel == string(filepath.Separator) {
+				primaryLabel = targetSpec.WorkspaceName
+			}
+			if primaryLabel == "" {
+				primaryLabel = targetSpec.PrimaryCWD
+			}
+			degradedNotice = fmt.Sprintf(
+				"当前 ACP 引擎（%s）暂不支持多目录工作区（additionalDirectories），已挂载主路径「%s」，其余 %d 个目录未透传。",
+				r.cfg.Name, primaryLabel, len(additionalPaths),
+			)
+		}
+	}
+
+	if !caps.SupportsForkSession {
+		client.Stop()
+		r.mu.Lock()
+		capsCopy := caps
+		r.cachedCaps = &capsCopy
+		r.mu.Unlock()
+		return "", ErrForkNotSupported
+	}
+
+	handle := &acpSessionHandle{
+		owlSessionID:   owlSessionID,
+		client:         client,
+		caps:           caps,
+		mcpCaps:        mcpCaps,
+		spec:           targetSpec,
+		degradedNotice: degradedNotice,
+	}
+	client.SetHandlers(
+		func(rpcCtx context.Context, method string, params json.RawMessage) (any, error) {
+			return r.handleInboundRequest(rpcCtx, handle, method, params)
+		},
+		func(method string, params json.RawMessage) {
+			r.handleInboundNotification(handle, method, params)
+		},
+	)
+
+	forkedExtID, modelInfo, mcpNotice, forkErr := r.callACPSessionFork(ctx, client, caps, mcpCaps, sourceExternalSessionID, targetSpec, additionalPaths)
+	if forkErr == nil && forkedExtID != "" && forkedExtID != sourceExternalSessionID {
+		if mcpNotice != "" {
+			if handle.degradedNotice != "" {
+				handle.degradedNotice += "\n" + mcpNotice
+			} else {
+				handle.degradedNotice = mcpNotice
+			}
+		}
+		handle.extSessionID = forkedExtID
+		handle.spec.ExternalSessionID = forkedExtID
+		handle.currentModel = modelInfo.CurrentModel
+		handle.modelConfigID = modelInfo.ModelConfigID
+		handle.configModelSet = modelInfo.ConfigModelSet
+		handle.legacyModelSet = modelInfo.LegacyModelSet
+		handle.legacyModels = modelInfo.LegacyModels
+		if modelInfo.CurrentModel != "" {
+			handle.caps.CurrentModel = modelInfo.CurrentModel
+		}
+		if len(modelInfo.AvailableModels) > 0 {
+			handle.caps.AvailableModels = modelInfo.AvailableModels
+		}
+		if desiredModel := normalizeACPModelID(targetSpec.ModelOverride); desiredModel != "" && desiredModel != handle.currentModel {
+			r.applySessionModel(ctx, handle, desiredModel)
+		}
+
+		r.mu.Lock()
+		if prev := r.sessions[owlSessionID]; prev != nil && prev.client != nil && prev.client != client {
+			prev.client.Stop()
+		}
+		if r.cachedCaps != nil && len(handle.caps.AvailableCommands) == 0 && len(r.cachedCaps.AvailableCommands) > 0 {
+			handle.caps.AvailableCommands = append([]sdk.RuntimeCommand(nil), r.cachedCaps.AvailableCommands...)
+		}
+		r.sessions[owlSessionID] = handle
+		capsCopy := handle.caps
+		r.cachedCaps = &capsCopy
+		onCaps := r.onCapabilitiesUpdated
+		r.mu.Unlock()
+
+		if onCaps != nil {
+			go onCaps(r.cfg.ID, capsCopy)
+		}
+		return forkedExtID, nil
+	}
+
+	// Fresh subprocess fork failed or returned a colliding ID; tear down fresh process first.
+	client.Stop()
+	if forkErr == nil {
+		forkErr = fmt.Errorf("acp %s: session/fork returned colliding or empty sessionId %q", r.cfg.ID, forkedExtID)
+	}
+
+	// Fallback for in-memory-only ACP adapters that can only fork sessions hosted inside the live source process.
+	if sourceHandle != nil && sourceHandle.client != nil && sourceHandle.client.Alive() && sourceHandle.caps.SupportsForkSession {
+		altExtID, _, _, altErr := r.callACPSessionFork(ctx, sourceHandle.client, sourceHandle.caps, sourceHandle.mcpCaps, sourceExternalSessionID, targetSpec, additionalPaths)
+		if altErr == nil && altExtID != "" && altExtID != sourceExternalSessionID {
+			return altExtID, nil
+		}
+	}
+
+	return "", forkErr
+}
+
+func (r *Runtime) callACPSessionFork(
+	ctx context.Context,
+	client *StdioClient,
+	caps sdk.RuntimeCapabilities,
+	mcpCaps mcpTransportCaps,
+	sourceExternalSessionID string,
+	spec sdk.RuntimeSessionSpec,
+	additionalPaths []string,
+) (string, sessionModelDiscovery, string, error) {
+	setupCtx, cancel := context.WithTimeout(ctx, sessionSetupTimeout)
+	defer cancel()
+
+	mcpServers := []any{}
+	if len(spec.MCPServers) > 0 {
+		mcpServers = convertMCPServers(spec.MCPServers, mcpCaps)
+	}
+
+	var passAdditional []string
+	if caps.SupportsMultiRoot && len(additionalPaths) > 0 {
+		passAdditional = additionalPaths
+	}
+
+	var forkRes sessionNewResult
+	var mcpFallbackNotice string
+	if err := client.Call(setupCtx, MethodSessionFork, sessionForkParams{
+		SessionID:             sourceExternalSessionID,
+		CWD:                   spec.PrimaryCWD,
+		AdditionalDirectories: passAdditional,
+		MCPServers:            mcpServers,
+	}, &forkRes); err != nil {
+		if len(mcpServers) > 0 && ctx.Err() == nil {
+			retryCtx, retryCancel := context.WithTimeout(ctx, sessionSetupTimeout)
+			var retryRes sessionNewResult
+			retryErr := client.Call(retryCtx, MethodSessionFork, sessionForkParams{
+				SessionID:             sourceExternalSessionID,
+				CWD:                   spec.PrimaryCWD,
+				AdditionalDirectories: passAdditional,
+				MCPServers:            []any{},
+			}, &retryRes)
+			retryCancel()
+			if retryErr == nil && strings.TrimSpace(retryRes.SessionID) != "" {
+				forkRes = retryRes
+				mcpFallbackNotice = fmt.Sprintf(
+					"ACP 引擎（%s）分叉会话透传 MCP 服务失败，已自动降级为不透传 MCP 启动会话（原错误：%s）。",
+					r.cfg.Name, err.Error(),
+				)
+			} else {
+				return "", sessionModelDiscovery{}, "", fmt.Errorf("acp %s: session/fork failed: %w", r.cfg.ID, err)
+			}
+		} else {
+			return "", sessionModelDiscovery{}, "", fmt.Errorf("acp %s: session/fork failed: %w", r.cfg.ID, err)
+		}
+	}
+
+	sessionID := strings.TrimSpace(forkRes.SessionID)
+	if sessionID == "" {
+		return "", sessionModelDiscovery{}, "", fmt.Errorf("acp %s: session/fork returned empty sessionId", r.cfg.ID)
+	}
+	return sessionID, extractSessionModels(forkRes), mcpFallbackNotice, nil
 }
 
 func (r *Runtime) startAndInitialize(ctx context.Context, cwd string, extraArgs []string) (*StdioClient, sdk.RuntimeCapabilities, mcpTransportCaps, error) {
@@ -619,18 +846,66 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 		ExternalSessionID: extID,
 		StopReason:        promptRes.StopReason,
 	}
+
+	turnState.mu.Lock()
+	turnCtxUsed := turnState.ctxUsedToks
+	turnCtxMax := turnState.ctxMaxToks
+	turnState.mu.Unlock()
+
+	handle.turnMu.RLock()
+	if turnCtxUsed == 0 && handle.lastCtxUsed > 0 {
+		turnCtxUsed = handle.lastCtxUsed
+	}
+	if turnCtxMax == 0 && handle.lastCtxMax > 0 {
+		turnCtxMax = handle.lastCtxMax
+	}
+	handle.turnMu.RUnlock()
+
+	res.ContextUsedTokens = turnCtxUsed
+	res.ContextMaxTokens = turnCtxMax
+
 	if promptRes.Usage != nil {
-		res.PromptTokens = promptRes.Usage.InputTokens
-		if res.PromptTokens == 0 {
-			res.PromptTokens = promptRes.Usage.PromptTokens
+		rawIn := firstPosInt(
+			promptRes.Usage.InputTokens,
+			promptRes.Usage.InputTokensSnake,
+			promptRes.Usage.PromptTokens,
+			promptRes.Usage.PromptTokensSnake,
+		)
+		rawOut := firstPosInt(
+			promptRes.Usage.OutputTokens,
+			promptRes.Usage.OutputTokensSnake,
+			promptRes.Usage.CompletionTokens,
+			promptRes.Usage.CompletionTokensSnake,
+		)
+		rawCachedRead := firstPosInt(
+			promptRes.Usage.CachedReadTokens,
+			promptRes.Usage.CachedReadTokensSnake,
+			promptRes.Usage.CacheReadInputTokens,
+			promptRes.Usage.CachedTokens,
+			promptRes.Usage.CachedTokensSnake,
+		)
+		rawCachedWrite := firstPosInt(
+			promptRes.Usage.CachedWriteTokens,
+			promptRes.Usage.CachedWriteTokensSnake,
+			promptRes.Usage.CacheCreationInputToks,
+		)
+		rawUsed := promptRes.Usage.Used
+		rawMax := firstPosInt(
+			promptRes.Usage.Size,
+			promptRes.Usage.ContextWindow,
+			promptRes.Usage.ContextWindowSnake,
+		)
+		promptToks, cachedRead, outToks, ctxUsed, ctxMax := normalizeUsageFields(
+			rawIn, rawOut, rawCachedRead, rawCachedWrite, rawUsed, rawMax,
+		)
+		res.PromptTokens = promptToks
+		res.OutputTokens = outToks
+		res.CachedPromptTokens = cachedRead
+		if ctxUsed > 0 {
+			res.ContextUsedTokens = ctxUsed
 		}
-		res.OutputTokens = promptRes.Usage.OutputTokens
-		if res.OutputTokens == 0 {
-			res.OutputTokens = promptRes.Usage.CompletionTokens
-		}
-		res.CachedPromptTokens = promptRes.Usage.CachedReadTokens
-		if res.CachedPromptTokens == 0 {
-			res.CachedPromptTokens = promptRes.Usage.CachedTokens
+		if ctxMax > 0 {
+			res.ContextMaxTokens = ctxMax
 		}
 	}
 	return res, nil
@@ -749,6 +1024,84 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 			if onCaps != nil {
 				go onCaps(r.cfg.ID, capsCopy)
 			}
+		}
+		return
+	case "usage_update":
+		rawIn := firstPosInt(upd.InputTokens, upd.InputTokensSnake)
+		rawOut := firstPosInt(upd.OutputTokens, upd.OutputTokensSnake)
+		rawCachedRead := firstPosInt(
+			upd.CachedReadTokens,
+			upd.CachedReadTokensSnake,
+			upd.CacheReadInputTokens,
+			upd.CachedTokens,
+			upd.CachedTokensSnake,
+		)
+		rawCachedWrite := firstPosInt(
+			upd.CachedWriteTokens,
+			upd.CachedWriteTokensSnake,
+			upd.CacheCreationInputToks,
+		)
+		rawCtxUsed := upd.Used
+		rawCtxMax := firstPosInt(upd.Size, upd.ContextWindow, upd.ContextWindowSnake)
+		if upd.Usage != nil {
+			if v := firstPosInt(upd.Usage.InputTokens, upd.Usage.InputTokensSnake, upd.Usage.PromptTokens, upd.Usage.PromptTokensSnake); v > 0 {
+				rawIn = v
+			}
+			if v := firstPosInt(upd.Usage.OutputTokens, upd.Usage.OutputTokensSnake, upd.Usage.CompletionTokens, upd.Usage.CompletionTokensSnake); v > 0 {
+				rawOut = v
+			}
+			if v := firstPosInt(upd.Usage.CachedReadTokens, upd.Usage.CachedReadTokensSnake, upd.Usage.CacheReadInputTokens, upd.Usage.CachedTokens, upd.Usage.CachedTokensSnake); v > 0 {
+				rawCachedRead = v
+			}
+			if v := firstPosInt(upd.Usage.CachedWriteTokens, upd.Usage.CachedWriteTokensSnake, upd.Usage.CacheCreationInputToks); v > 0 {
+				rawCachedWrite = v
+			}
+			if upd.Usage.Used > 0 {
+				rawCtxUsed = upd.Usage.Used
+			}
+			if v := firstPosInt(upd.Usage.Size, upd.Usage.ContextWindow, upd.Usage.ContextWindowSnake); v > 0 {
+				rawCtxMax = v
+			}
+		}
+		inTok, cached, outTok, ctxUsed, ctxMax := normalizeUsageFields(
+			rawIn, rawOut, rawCachedRead, rawCachedWrite, rawCtxUsed, rawCtxMax,
+		)
+		// Always cache latest session-level context occupancy even if usage_update arrived
+		// right during session/load or immediately outside activeTurn boundaries.
+		if ctxUsed > 0 || ctxMax > 0 {
+			handle.turnMu.Lock()
+			if ctxUsed > 0 {
+				handle.lastCtxUsed = ctxUsed
+			}
+			if ctxMax > 0 {
+				handle.lastCtxMax = ctxMax
+			}
+			active := handle.activeTurn
+			handle.turnMu.Unlock()
+			if active != nil {
+				active.mu.Lock()
+				if ctxUsed > 0 {
+					active.ctxUsedToks = ctxUsed
+				}
+				if ctxMax > 0 {
+					active.ctxMaxToks = ctxMax
+				}
+				active.mu.Unlock()
+			}
+		}
+		handle.turnMu.RLock()
+		turn := handle.activeTurn
+		handle.turnMu.RUnlock()
+		if turn != nil && turn.sink != nil && (inTok > 0 || outTok > 0 || cached > 0 || ctxUsed > 0 || ctxMax > 0) {
+			_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
+				Kind:               sdk.RuntimeEventUsage,
+				RuntimeID:          r.cfg.ID,
+				PromptTokens:       inTok,
+				CachedPromptTokens: cached,
+				OutputTokens:       outTok,
+				ContextUsedTokens:  ctxUsed,
+				ContextMaxTokens:   ctxMax,
+			})
 		}
 		return
 	}
@@ -929,44 +1282,6 @@ func (r *Runtime) handleInboundNotification(handle *acpSessionHandle, method str
 				Kind:      sdk.RuntimeEventPlanUpdate,
 				RuntimeID: r.cfg.ID,
 				Plan:      upd.Entries,
-			})
-		}
-
-	case "usage_update":
-		inTok := upd.InputTokens
-		outTok := upd.OutputTokens
-		cached := upd.CachedReadTokens
-		if cached == 0 {
-			cached = upd.CachedTokens
-		}
-		ctxUsed := upd.Used
-		ctxMax := upd.Size
-		if upd.Usage != nil {
-			if upd.Usage.InputTokens > 0 {
-				inTok = upd.Usage.InputTokens
-			} else if upd.Usage.PromptTokens > 0 {
-				inTok = upd.Usage.PromptTokens
-			}
-			if upd.Usage.OutputTokens > 0 {
-				outTok = upd.Usage.OutputTokens
-			} else if upd.Usage.CompletionTokens > 0 {
-				outTok = upd.Usage.CompletionTokens
-			}
-			if upd.Usage.CachedReadTokens > 0 {
-				cached = upd.Usage.CachedReadTokens
-			} else if upd.Usage.CachedTokens > 0 {
-				cached = upd.Usage.CachedTokens
-			}
-		}
-		if inTok > 0 || outTok > 0 || cached > 0 || ctxUsed > 0 || ctxMax > 0 {
-			_ = turn.sink.Emit(turn.ctx, sdk.RuntimeEvent{
-				Kind:               sdk.RuntimeEventUsage,
-				RuntimeID:          r.cfg.ID,
-				PromptTokens:       inTok,
-				CachedPromptTokens: cached,
-				OutputTokens:       outTok,
-				ContextUsedTokens:  ctxUsed,
-				ContextMaxTokens:   ctxMax,
 			})
 		}
 	}

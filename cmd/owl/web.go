@@ -106,6 +106,7 @@ return out`, escapedTitle)
 		escapedTitle := strings.ReplaceAll(title, "'", "''")
 		ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '%s'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.WriteLine($d.SelectedPath) }`, escapedTitle)
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps)
+		hidePickerWindow(cmd)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {
@@ -172,6 +173,7 @@ return out`, escapedTitle)
 		}
 		ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '%s'; $d.Multiselect = %s; if ($d.ShowDialog() -eq 'OK') { $d.FileNames | ForEach-Object { [Console]::Out.WriteLine($_) } }`, escapedTitle, multiFlag)
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps)
+		hidePickerWindow(cmd)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {
@@ -232,6 +234,7 @@ func pickSaveFileViaOSCommand(ctx context.Context, title, defaultFilename string
 		escapedName := strings.ReplaceAll(defaultFilename, "'", "''")
 		ps := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Title = '%s'; $d.FileName = '%s'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.WriteLine($d.FileName) }`, escapedTitle, escapedName)
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps)
+		hidePickerWindow(cmd)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {

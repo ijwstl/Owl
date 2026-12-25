@@ -196,6 +196,117 @@ func (m *Manager) Update(_ context.Context, patch map[string]any) (*EffectiveCon
 	return m.applyLocalPatchLocked(patch)
 }
 
+// EnableModelVision turns on Capabilities.Vision for (providerID, modelID) and persists the
+// updated provider configuration atomically. Returns (true, nil) when Vision flipped from false
+// to true, or (false, nil) if already enabled, provider not found, or models.providers is locked.
+func (m *Manager) EnableModelVision(_ context.Context, providerID, modelID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.isPathLockedLocked("models.providers") {
+		return false, nil
+	}
+
+	cur := m.current.Load()
+	if cur == nil {
+		return false, nil
+	}
+	pid := strings.TrimSpace(providerID)
+	mid := strings.TrimSpace(modelID)
+	if pid == "" && mid == "" {
+		return false, nil
+	}
+
+	cloned := cur.Clone()
+	pIdx := -1
+	if pid != "" {
+		for i := range cloned.Models.Providers {
+			if cloned.Models.Providers[i].ID == pid {
+				pIdx = i
+				break
+			}
+		}
+	}
+	if pIdx < 0 && mid != "" {
+		for i := range cloned.Models.Providers {
+			if _, ok := cloned.Models.Providers[i].FindModel(mid); ok {
+				pIdx = i
+				break
+			}
+		}
+	}
+	if pIdx < 0 {
+		return false, nil
+	}
+
+	prov := &cloned.Models.Providers[pIdx]
+	targetModel := mid
+	if targetModel == "" {
+		targetModel = strings.TrimSpace(prov.DefaultModel)
+	}
+
+	changed := false
+	if targetModel != "" {
+		foundIdx := -1
+		for i := range prov.Models {
+			if strings.EqualFold(strings.TrimSpace(prov.Models[i].ID), targetModel) {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx >= 0 {
+			if prov.Models[foundIdx].Capabilities.Vision {
+				return false, nil
+			}
+			prov.Models[foundIdx].Capabilities.Vision = true
+			changed = true
+		} else {
+			if prov.Capabilities.Vision {
+				return false, nil
+			}
+			prov.Models = append(prov.Models, ModelConfig{
+				ID:      targetModel,
+				Name:    targetModel,
+				Enabled: true,
+				Capabilities: sdk.ModelCapabilities{
+					Vision:          true,
+					MaxContext:      prov.Capabilities.MaxContext,
+					MaxOutputTokens: prov.Capabilities.MaxOutputTokens,
+					ThinkingEffort:  prov.Capabilities.ThinkingEffort,
+				},
+			})
+			changed = true
+		}
+	} else {
+		if prov.Capabilities.Vision {
+			return false, nil
+		}
+		prov.Capabilities.Vision = true
+		changed = true
+	}
+
+	if !changed {
+		return false, nil
+	}
+
+	rawBytes, err := json.Marshal(cloned.Models.Providers)
+	if err != nil {
+		return false, err
+	}
+	var providersAny []any
+	if err := json.Unmarshal(rawBytes, &providersAny); err != nil {
+		return false, err
+	}
+	if _, err := m.applyLocalPatchLocked(map[string]any{
+		"models": map[string]any{
+			"providers": providersAny,
+		},
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (m *Manager) applyLocalPatchLocked(patch map[string]any) (*EffectiveConfig, error) {
 	nextLocal := cloneMap(m.localData)
 	deepMerge(nextLocal, patch)

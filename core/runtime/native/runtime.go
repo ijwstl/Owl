@@ -10,6 +10,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/owl-agent/owl/core/approval"
@@ -41,7 +42,8 @@ type SessionHost interface {
 	AppendEvent(ctx context.Context, sessionID, runID, sourceChannel string, evType sdk.EventType, payload any) (*sdk.SessionEvent, error)
 	ProjectHistory(ctx context.Context, sessionID string) (messages []sdk.ChatMessage, pendingCalls []sdk.ToolCall, maxSeenSeq int64, err error)
 	ComposeSystemPrompt(ctx context.Context, sess *sdk.Session, ws *sdk.Workspace, effectivePolicy sdk.SessionApprovalPolicy, history []sdk.ChatMessage) (string, error)
-	AttachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace)
+	AttachVisionImages(messages []sdk.ChatMessage, ws *sdk.Workspace) int
+	EnableModelVision(ctx context.Context, providerID, modelID string) bool
 	ResolveModel(ctx context.Context, cfg *config.EffectiveConfig, sess *sdk.Session) (sdk.ModelProvider, string, error)
 	ToolSchemasForSession(sess *sdk.Session) []sdk.ToolSchema
 	LookupTool(sess *sdk.Session, name string) (sdk.Tool, string)
@@ -65,6 +67,9 @@ type Runtime struct {
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
+
+	visionMu           sync.RWMutex
+	autoVisionRejected map[string]struct{}
 }
 
 var _ sdk.AgentRuntime = (*Runtime)(nil)
@@ -72,11 +77,34 @@ var _ sdk.AgentRuntime = (*Runtime)(nil)
 // New constructs an OwlNativeRuntime.
 func New(deps Deps) *Runtime {
 	return &Runtime{
-		host:        deps.Host,
-		approvalMgr: deps.ApprovalMgr,
-		hookPipe:    deps.HookPipe,
-		cancels:     make(map[string]context.CancelFunc),
+		host:               deps.Host,
+		approvalMgr:        deps.ApprovalMgr,
+		hookPipe:           deps.HookPipe,
+		cancels:            make(map[string]context.CancelFunc),
+		autoVisionRejected: make(map[string]struct{}),
 	}
+}
+
+func (r *Runtime) isAutoVisionRejected(key string) bool {
+	r.visionMu.RLock()
+	_, ok := r.autoVisionRejected[key]
+	r.visionMu.RUnlock()
+	return ok
+}
+
+func (r *Runtime) markAutoVisionRejected(key string) {
+	r.visionMu.Lock()
+	if r.autoVisionRejected == nil {
+		r.autoVisionRejected = make(map[string]struct{})
+	}
+	r.autoVisionRejected[key] = struct{}{}
+	r.visionMu.Unlock()
+}
+
+func (r *Runtime) clearAutoVisionRejected(key string) {
+	r.visionMu.Lock()
+	delete(r.autoVisionRejected, key)
+	r.visionMu.Unlock()
 }
 
 func (r *Runtime) ID() string   { return sdk.DefaultRuntimeID }
@@ -86,6 +114,7 @@ func (r *Runtime) Capabilities(_ context.Context) (sdk.RuntimeCapabilities, erro
 	return sdk.RuntimeCapabilities{
 		SupportsMultiRoot:      true,
 		SupportsLoadSession:    true,
+		SupportsForkSession:    true,
 		SupportsMCPServers:     true,
 		SupportsApprovalBridge: true,
 		AgentName:              "Owl Native",
@@ -259,8 +288,15 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 		messages = append(messages, historyMsgs...)
 
 		modelCaps := cfg.ResolveModelCapabilities(provider.ID(), modelName)
+		visionKey := provider.ID() + "\x00" + strings.ToLower(strings.TrimSpace(modelName))
+		attemptedAutoVision := false
 		if modelCaps.Vision {
-			r.host.AttachVisionImages(messages, ws)
+			r.clearAutoVisionRejected(visionKey)
+			_ = r.host.AttachVisionImages(messages, ws)
+		} else if !r.isAutoVisionRejected(visionKey) {
+			if attached := r.host.AttachVisionImages(messages, ws); attached > 0 {
+				attemptedAutoVision = true
+			}
 		}
 
 		chatReq := sdk.ChatRequest{
@@ -280,15 +316,53 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 			}
 		}
 
-		chunkCh, err := provider.ChatStream(llmCtx, chatReq)
+		callAndConsume := func(reqToSend sdk.ChatRequest, useSink sdk.RuntimeEventSink) (sdk.ChatResponse, bool, error) {
+			var emitted atomic.Bool
+			wrappedSink := useSink
+			if useSink != nil {
+				wrappedSink = sdk.RuntimeEventSinkFunc(func(emitCtx context.Context, ev sdk.RuntimeEvent) error {
+					if ev.Kind == sdk.RuntimeEventContentDelta || ev.Kind == sdk.RuntimeEventThinkingDelta {
+						emitted.Store(true)
+					}
+					return useSink.Emit(emitCtx, ev)
+				})
+			}
+			ch, streamErr := provider.ChatStream(llmCtx, reqToSend)
+			if streamErr != nil {
+				return sdk.ChatResponse{}, false, streamErr
+			}
+			r.host.MarkLLMSeenSeq(req.SessionID, maxSeenSeq)
+			resp, consumeErr := r.consumeStream(llmCtx, ch, wrappedSink)
+			return resp, emitted.Load(), consumeErr
+		}
+
+		chatResp, emittedAny, err := callAndConsume(chatReq, sink)
+		if err != nil && attemptedAutoVision && !emittedAny && isLikelyVisionRejectionError(err) {
+			r.markAutoVisionRejected(visionKey)
+			stripMessageImages(chatReq.Messages)
+			if logger := r.host.Logger(llmCtx); logger != nil {
+				logger.Info("model rejected optimistic multimodal image input; retrying text-only",
+					slog.String("provider_id", provider.ID()),
+					slog.String("model", modelName),
+					slog.String("error", err.Error()),
+				)
+			}
+			chatResp, _, err = callAndConsume(chatReq, sink)
+			attemptedAutoVision = false
+		}
 		if err != nil {
 			return nil, err
 		}
-		r.host.MarkLLMSeenSeq(req.SessionID, maxSeenSeq)
 
-		chatResp, err := r.consumeStream(llmCtx, chunkCh, sink)
-		if err != nil {
-			return nil, err
+		if attemptedAutoVision {
+			if r.host.EnableModelVision(llmCtx, provider.ID(), modelName) {
+				if logger := r.host.Logger(llmCtx); logger != nil {
+					logger.Info("auto-enabled multimodal vision capability after successful image turn",
+						slog.String("provider_id", provider.ID()),
+						slog.String("model", modelName),
+					)
+				}
+			}
 		}
 
 		if r.hookPipe != nil {
@@ -946,4 +1020,45 @@ func cloneToolCall(tc sdk.ToolCall) sdk.ToolCall {
 
 func roundOneDecimal(v float64) float64 {
 	return math.Round(v*10) / 10
+}
+
+func stripMessageImages(messages []sdk.ChatMessage) {
+	for i := range messages {
+		if len(messages[i].Images) > 0 {
+			messages[i].Images = nil
+		}
+	}
+}
+
+// isLikelyVisionRejectionError identifies 4xx/schema errors indicating a text-only model rejected
+// multimodal image blocks, while avoiding retries on auth, rate-limit, timeout, or 5xx outages.
+func isLikelyVisionRejectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// Never treat auth, rate-limit, quota, network, or 5xx outages as vision unsupported.
+	for _, nonVision := range []string{
+		"401", "403", "unauthorized", "invalid api key", "incorrect api key",
+		"429", "rate limit", "quota", "insufficient", "billing",
+		"500", "502", "503", "504", "connection refused", "no such host", "eof", "timed out", "timeout",
+	} {
+		if strings.Contains(msg, nonVision) {
+			return false
+		}
+	}
+	for _, signal := range []string{
+		"image", "vision", "multimodal", "image_url", "media", "base64",
+		"unknown variant", "expected a string", "invalid type", "invalid content",
+		"content_type", "does not support", "not support", "unsupported",
+		"400", "415", "422", "bad request", "unprocessable", "invalid_request", "invalid argument",
+	} {
+		if strings.Contains(msg, signal) {
+			return true
+		}
+	}
+	return false
 }

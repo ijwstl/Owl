@@ -15,6 +15,8 @@ import {
   Minus,
   Plus,
   Tag,
+  Trash2,
+  Undo2,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -29,6 +31,13 @@ import type {
 import { formatCompactTime } from '../utils/format';
 import { Badge } from './ui/badge';
 import { SimpleSelect } from './ui/select';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from './ui/context-menu';
 import { FileTypeIcon } from './FileTypeIcon';
 import type { VCSDiffModalState } from './WorkspaceVCSDiffModal';
 
@@ -354,8 +363,14 @@ export interface WorkspaceVCSState {
   stageFiles: (files?: string[]) => Promise<void>;
   unstageFiles: (files?: string[]) => Promise<void>;
   commitChanges: (message: string) => Promise<boolean>;
+  pullChanges: () => Promise<void>;
+  fetchRemote: () => Promise<void>;
+  pushChanges: () => Promise<void>;
+  discardFiles: (files: string[], section?: string) => Promise<void>;
+  deleteFiles: (files: string[], section?: string) => Promise<void>;
   committing: boolean;
   stagingBusy: boolean;
+  syncBusy: boolean;
   diffModal: VCSDiffModalState;
   closeDiffModal: () => void;
 }
@@ -383,6 +398,7 @@ export function useWorkspaceVCS(
   const [allBranches, setAllBranches] = useState(true);
   const [committing, setCommitting] = useState(false);
   const [stagingBusy, setStagingBusy] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
 
   const [diffModal, setDiffModal] = useState<VCSDiffModalState>({
     open: false,
@@ -677,6 +693,128 @@ export function useWorkspaceVCS(
     [workspaceId, activeRepo, refreshStatus, refreshHistory, pushToast, t]
   );
 
+  const pullChanges = useCallback(async () => {
+    if (!workspaceId || !activeRepo || activeRepo.readonly) return;
+    setSyncBusy(true);
+    try {
+      const res = await owlApi.pullVCS(workspaceId, { path_id: activeRepo.path_id });
+      pushToast({
+        level: 'success',
+        title: t('vcs.pullSuccess'),
+        description: res.summary?.split('\n')[0] || undefined,
+      });
+      await Promise.all([refreshStatus(), refreshHistory()]);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('vcs.pullFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [workspaceId, activeRepo, refreshStatus, refreshHistory, pushToast, t]);
+
+  const fetchRemote = useCallback(async () => {
+    if (!workspaceId || !activeRepo || activeRepo.kind !== 'git') return;
+    setSyncBusy(true);
+    try {
+      const res = await owlApi.fetchVCS(workspaceId, { path_id: activeRepo.path_id });
+      pushToast({
+        level: 'success',
+        title: t('vcs.fetchSuccess'),
+        description: res.summary?.split('\n')[0] || undefined,
+      });
+      await Promise.all([refreshStatus(), refreshHistory()]);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('vcs.fetchFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [workspaceId, activeRepo, refreshStatus, refreshHistory, pushToast, t]);
+
+  const pushChanges = useCallback(async () => {
+    if (!workspaceId || !activeRepo || activeRepo.readonly || activeRepo.kind !== 'git') return;
+    setSyncBusy(true);
+    try {
+      const res = await owlApi.pushVCS(workspaceId, { path_id: activeRepo.path_id });
+      pushToast({
+        level: 'success',
+        title: t('vcs.pushSuccess'),
+        description: res.summary?.split('\n')[0] || undefined,
+      });
+      await Promise.all([refreshStatus(), refreshHistory()]);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('vcs.pushFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [workspaceId, activeRepo, refreshStatus, refreshHistory, pushToast, t]);
+
+  const discardFiles = useCallback(
+    async (files: string[], section?: string) => {
+      if (!workspaceId || !activeRepo || activeRepo.readonly || files.length === 0) return;
+      setStagingBusy(true);
+      try {
+        await owlApi.discardVCSFiles(workspaceId, {
+          path_id: activeRepo.path_id,
+          files,
+          section,
+        });
+        pushToast({
+          level: 'success',
+          title: section === 'untracked' ? t('vcs.deleteFileSuccess') : t('vcs.discardSuccess'),
+        });
+        await refreshStatus();
+      } catch (err) {
+        pushToast({
+          level: 'error',
+          title: section === 'untracked' ? t('vcs.deleteFileFailed') : t('vcs.discardFailed'),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setStagingBusy(false);
+      }
+    },
+    [workspaceId, activeRepo, refreshStatus, pushToast, t]
+  );
+
+  const deleteFiles = useCallback(
+    async (files: string[], section?: string) => {
+      if (!workspaceId || !activeRepo || activeRepo.readonly || files.length === 0) return;
+      setStagingBusy(true);
+      try {
+        await owlApi.deleteVCSFiles(workspaceId, {
+          path_id: activeRepo.path_id,
+          files,
+          section,
+        });
+        pushToast({
+          level: 'success',
+          title: t('vcs.deleteFileSuccess'),
+        });
+        await refreshStatus();
+      } catch (err) {
+        pushToast({
+          level: 'error',
+          title: t('vcs.deleteFileFailed'),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setStagingBusy(false);
+      }
+    },
+    [workspaceId, activeRepo, refreshStatus, pushToast, t]
+  );
+
   return {
     repos,
     reposLoading,
@@ -702,8 +840,14 @@ export function useWorkspaceVCS(
     stageFiles,
     unstageFiles,
     commitChanges,
+    pullChanges,
+    fetchRemote,
+    pushChanges,
+    discardFiles,
+    deleteFiles,
     committing,
     stagingBusy,
+    syncBusy,
     diffModal,
     closeDiffModal,
   };
@@ -715,8 +859,57 @@ export function useWorkspaceVCS(
 
 export const WorkspaceVCSChangesBody: React.FC<{ vcs: WorkspaceVCSState }> = ({ vcs }) => {
   const { t } = useTranslation();
+  const openModal = useOwlStore((s) => s.openModal);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [commitMsg, setCommitMsg] = useState('');
+
+  const confirmDiscardItem = (item: VCSChangeEntry) => {
+    const isUntracked = item.section === 'untracked';
+    openModal({
+      title: isUntracked ? t('vcs.deleteFileConfirmTitle') : t('vcs.discardConfirmTitle'),
+      body: isUntracked
+        ? t('vcs.deleteFileConfirmBody', { name: item.path })
+        : t('vcs.discardConfirmBody', { name: item.path }),
+      confirmLabel: isUntracked ? t('common.delete') : t('vcs.discardFile'),
+      cancelLabel: t('common.cancel'),
+      danger: true,
+      onConfirm: () => {
+        void vcs.discardFiles([item.path], item.section);
+      },
+    });
+  };
+
+  const confirmDeleteTrackedItem = (item: VCSChangeEntry) => {
+    openModal({
+      title: t('vcs.deleteFileConfirmTitle'),
+      body: t('vcs.deleteFileConfirmBody', { name: item.path }),
+      confirmLabel: t('common.delete'),
+      cancelLabel: t('common.cancel'),
+      danger: true,
+      onConfirm: () => {
+        void vcs.deleteFiles([item.path], item.section);
+      },
+    });
+  };
+
+  const confirmDiscardGroup = (groupKey: string, items: VCSChangeEntry[]) => {
+    const isUntracked = groupKey === 'untracked';
+    openModal({
+      title: isUntracked ? t('vcs.deleteFileConfirmTitle') : t('vcs.discardConfirmTitle'),
+      body: isUntracked
+        ? t('vcs.deleteAllUntrackedConfirmBody', { count: items.length })
+        : t('vcs.discardAllConfirmBody', { count: items.length }),
+      confirmLabel: isUntracked ? t('common.delete') : t('vcs.discardFile'),
+      cancelLabel: t('common.cancel'),
+      danger: true,
+      onConfirm: () => {
+        void vcs.discardFiles(
+          items.map((it) => it.path),
+          groupKey
+        );
+      },
+    });
+  };
 
   const repo = vcs.status?.repo ?? vcs.activeRepo;
   const changes = vcs.status?.changes ?? [];
@@ -914,6 +1107,25 @@ export const WorkspaceVCSChangesBody: React.FC<{ vcs: WorkspaceVCSState }> = ({ 
                       <span className="truncate">{group.label}</span>
                     </button>
                     <div className="flex items-center gap-1 shrink-0">
+                      {!repo.readonly && (
+                        <button
+                          type="button"
+                          disabled={vcs.stagingBusy}
+                          onClick={() => confirmDiscardGroup(group.key, group.items)}
+                          title={
+                            group.key === 'untracked'
+                              ? t('vcs.deleteUntrackedAll')
+                              : t('vcs.discardAll')
+                          }
+                          className="rounded p-0.5 text-ink-muted opacity-0 group-hover/hdr:opacity-100 hover:bg-active hover:text-rose-500 transition-opacity disabled:opacity-40"
+                        >
+                          {group.key === 'untracked' ? (
+                            <Trash2 className="h-3 w-3" />
+                          ) : (
+                            <Undo2 className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
                       {canStageGroup && (
                         <button
                           type="button"
@@ -952,60 +1164,143 @@ export const WorkspaceVCSChangesBody: React.FC<{ vcs: WorkspaceVCSState }> = ({ 
                             (repo.kind === 'svn' && item.section === 'untracked'));
                         const canUnstageItem =
                           !repo.readonly && repo.kind === 'git' && item.section === 'staged';
+                        const isUntrackedItem = item.section === 'untracked';
 
                         return (
-                          <div
-                            key={`${item.section}:${item.path}`}
-                            onClick={() => vcs.openWorkingDiff(item)}
-                            title={item.orig_path ? `${item.orig_path} → ${item.path}` : item.path}
-                            className="group flex w-full h-[26px] items-center gap-1.5 pl-6 pr-2.5 text-left text-xs text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors"
-                          >
-                            <FileTypeIcon filename={name} className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate font-mono text-[11.5px] text-ink">
-                              {name}
-                            </span>
-                            {dir && (
-                              <span className="truncate font-mono text-[10.5px] text-ink-muted flex-1">
-                                {dir}
-                              </span>
-                            )}
-                            {!dir && <span className="flex-1" />}
-                            {canStageItem && (
-                              <button
-                                type="button"
-                                disabled={vcs.stagingBusy}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void vcs.stageFiles([item.path]);
-                                }}
-                                title={repo.kind === 'svn' ? t('vcs.svnAddFile') : t('vcs.stageFile')}
-                                className="hidden group-hover:inline-flex rounded p-0.5 text-ink-muted hover:bg-active hover:text-ink shrink-0"
+                          <ContextMenu key={`${item.section}:${item.path}`}>
+                            <ContextMenuTrigger asChild>
+                              <div
+                                onClick={() => vcs.openWorkingDiff(item)}
+                                title={
+                                  item.orig_path ? `${item.orig_path} → ${item.path}` : item.path
+                                }
+                                className="group flex w-full h-[26px] items-center gap-1.5 pl-6 pr-2.5 text-left text-xs text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors"
                               >
-                                <Plus className="h-3 w-3" />
-                              </button>
-                            )}
-                            {canUnstageItem && (
-                              <button
-                                type="button"
-                                disabled={vcs.stagingBusy}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void vcs.unstageFiles([item.path]);
-                                }}
-                                title={t('vcs.unstageFile')}
-                                className="hidden group-hover:inline-flex rounded p-0.5 text-ink-muted hover:bg-active hover:text-ink shrink-0"
-                              >
-                                <Minus className="h-3 w-3" />
-                              </button>
-                            )}
-                            <span
-                              className={`font-mono text-[11px] font-semibold shrink-0 ${statusLetterClass(
-                                item.status
-                              )}`}
-                            >
-                              {item.status}
-                            </span>
-                          </div>
+                                <FileTypeIcon filename={name} className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate font-mono text-[11.5px] text-ink">
+                                  {name}
+                                </span>
+                                {dir && (
+                                  <span className="truncate font-mono text-[10.5px] text-ink-muted flex-1">
+                                    {dir}
+                                  </span>
+                                )}
+                                {!dir && <span className="flex-1" />}
+                                {!repo.readonly && (
+                                  <button
+                                    type="button"
+                                    disabled={vcs.stagingBusy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      confirmDiscardItem(item);
+                                    }}
+                                    title={
+                                      isUntrackedItem
+                                        ? t('vcs.deleteUntrackedFile')
+                                        : t('vcs.discardFile')
+                                    }
+                                    className="hidden group-hover:inline-flex rounded p-0.5 text-ink-muted hover:bg-active hover:text-rose-500 shrink-0"
+                                  >
+                                    {isUntrackedItem ? (
+                                      <Trash2 className="h-3 w-3" />
+                                    ) : (
+                                      <Undo2 className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                )}
+                                {canStageItem && (
+                                  <button
+                                    type="button"
+                                    disabled={vcs.stagingBusy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void vcs.stageFiles([item.path]);
+                                    }}
+                                    title={
+                                      repo.kind === 'svn'
+                                        ? t('vcs.svnAddFile')
+                                        : t('vcs.stageFile')
+                                    }
+                                    className="hidden group-hover:inline-flex rounded p-0.5 text-ink-muted hover:bg-active hover:text-ink shrink-0"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                  </button>
+                                )}
+                                {canUnstageItem && (
+                                  <button
+                                    type="button"
+                                    disabled={vcs.stagingBusy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void vcs.unstageFiles([item.path]);
+                                    }}
+                                    title={t('vcs.unstageFile')}
+                                    className="hidden group-hover:inline-flex rounded p-0.5 text-ink-muted hover:bg-active hover:text-ink shrink-0"
+                                  >
+                                    <Minus className="h-3 w-3" />
+                                  </button>
+                                )}
+                                <span
+                                  className={`font-mono text-[11px] font-semibold shrink-0 ${statusLetterClass(
+                                    item.status
+                                  )}`}
+                                >
+                                  {item.status}
+                                </span>
+                              </div>
+                            </ContextMenuTrigger>
+                            <ContextMenuContent className="w-48">
+                              <ContextMenuItem onClick={() => vcs.openWorkingDiff(item)}>
+                                <FileDiff className="h-3.5 w-3.5 text-ink-muted" />
+                                <span>{t('vcs.viewDiff')}</span>
+                              </ContextMenuItem>
+                              {canStageItem && (
+                                <ContextMenuItem onClick={() => void vcs.stageFiles([item.path])}>
+                                  <Plus className="h-3.5 w-3.5 text-ink-muted" />
+                                  <span>
+                                    {repo.kind === 'svn'
+                                      ? t('vcs.svnAddFile')
+                                      : t('vcs.stageFile')}
+                                  </span>
+                                </ContextMenuItem>
+                              )}
+                              {canUnstageItem && (
+                                <ContextMenuItem onClick={() => void vcs.unstageFiles([item.path])}>
+                                  <Minus className="h-3.5 w-3.5 text-ink-muted" />
+                                  <span>{t('vcs.unstageFile')}</span>
+                                </ContextMenuItem>
+                              )}
+                              {!repo.readonly && (
+                                <>
+                                  <ContextMenuSeparator />
+                                  <ContextMenuItem
+                                    onClick={() => confirmDiscardItem(item)}
+                                    className="text-rose-500 focus:text-rose-500"
+                                  >
+                                    {isUntrackedItem ? (
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Undo2 className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>
+                                      {isUntrackedItem
+                                        ? t('vcs.deleteUntrackedFile')
+                                        : t('vcs.discardFile')}
+                                    </span>
+                                  </ContextMenuItem>
+                                  {!isUntrackedItem && item.status !== 'D' && (
+                                    <ContextMenuItem
+                                      onClick={() => confirmDeleteTrackedItem(item)}
+                                      className="text-rose-500 focus:text-rose-500"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>{t('vcs.deleteFile')}</span>
+                                    </ContextMenuItem>
+                                  )}
+                                </>
+                              )}
+                            </ContextMenuContent>
+                          </ContextMenu>
                         );
                       })}
                     </div>
@@ -1177,7 +1472,7 @@ export const WorkspaceVCSHistoryBody: React.FC<{
                       </span>
                     )}
 
-                    <span className="truncate flex-1 text-[11.5px] text-ink leading-none">
+                    <span className="truncate flex-1 text-[11.5px] text-ink leading-[1.35] py-0.5">
                       {commit.subject}
                     </span>
 

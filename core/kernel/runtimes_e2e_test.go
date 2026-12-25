@@ -408,3 +408,96 @@ func TestKernelACPRuntimeE2E(t *testing.T) {
 		t.Fatal("timed out waiting for approved ACP turn to finish")
 	}
 }
+
+type stubForkableRuntime struct {
+	id         string
+	forkCalls  int
+	collide    bool
+	forkedPref string
+}
+
+func (s *stubForkableRuntime) ID() string   { return s.id }
+func (s *stubForkableRuntime) Kind() string { return sdk.RuntimeKindACP }
+func (s *stubForkableRuntime) Capabilities(_ context.Context) (sdk.RuntimeCapabilities, error) {
+	return sdk.RuntimeCapabilities{SupportsLoadSession: true, SupportsForkSession: true}, nil
+}
+func (s *stubForkableRuntime) CachedCapabilities() (sdk.RuntimeCapabilities, bool) {
+	return sdk.RuntimeCapabilities{SupportsLoadSession: true, SupportsForkSession: true}, true
+}
+func (s *stubForkableRuntime) EnsureSession(_ context.Context, spec sdk.RuntimeSessionSpec) (string, error) {
+	if spec.ExternalSessionID != "" {
+		return spec.ExternalSessionID, nil
+	}
+	return "ext-new", nil
+}
+func (s *stubForkableRuntime) RunTurn(_ context.Context, req sdk.RuntimeTurnRequest, _ sdk.RuntimeEventSink) (*sdk.RuntimeTurnResult, error) {
+	return &sdk.RuntimeTurnResult{Status: sdk.SessionStatusIdle, ExternalSessionID: req.ExternalSessionID, Content: "ok"}, nil
+}
+func (s *stubForkableRuntime) Cancel(_ context.Context, _, _ string) error { return nil }
+func (s *stubForkableRuntime) Close(_ context.Context, _ string) error     { return nil }
+func (s *stubForkableRuntime) ForkSession(_ context.Context, _, sourceExtID string, _ sdk.RuntimeSessionSpec) (string, error) {
+	s.forkCalls++
+	if s.collide {
+		return sourceExtID, nil
+	}
+	return fmt.Sprintf("%s-%d", s.forkedPref, s.forkCalls), nil
+}
+
+func TestSessionServiceFork_NativeACPTailMidpointAndCollision(t *testing.T) {
+	ctx := context.Background()
+	k, err := New(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("boot kernel: %v", err)
+	}
+	defer func() { _ = k.Close() }()
+
+	rt := &stubForkableRuntime{id: "acp-fork-stub", forkedPref: "ext-native-fork"}
+	k.Runtimes.Register(rt)
+
+	src, err := k.Sessions.CreateSession(ctx, session.CreateSessionInput{
+		Mode:      sdk.SessionModeChat,
+		Title:     "Native Fork Source",
+		RuntimeID: rt.id,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := k.Sessions.SetExternalSessionID(ctx, src.ID, "ext-src-root"); err != nil {
+		t.Fatalf("SetExternalSessionID: %v", err)
+	}
+	ev1, _ := k.Sessions.AppendEvent(ctx, src.ID, "run-1", "channel:desktop", sdk.EventUserMessage, session.UserMessagePayload{Content: "turn 1"})
+	ev2, _ := k.Sessions.AppendEvent(ctx, src.ID, "run-1", "channel:desktop", sdk.EventAssistantMessage, session.AssistantMessagePayload{Content: "reply 1"})
+	_, _ = k.Sessions.AppendEvent(ctx, src.ID, "run-2", "channel:desktop", sdk.EventUserMessage, session.UserMessagePayload{Content: "turn 2"})
+	ev4, _ := k.Sessions.AppendEvent(ctx, src.ID, "run-2", "channel:desktop", sdk.EventAssistantMessage, session.AssistantMessagePayload{Content: "reply 2"})
+	_ = ev1
+
+	svc := k.Services()
+
+	// 1. Tail fork triggers native session/fork and persists a brand-new external_session_id.
+	tailFork, err := svc.Sessions.Fork(ctx, src.ID, ev4.ID, "Tail Fork")
+	if err != nil {
+		t.Fatalf("tail Fork: %v", err)
+	}
+	if rt.forkCalls != 1 || tailFork.ExternalSessionID != "ext-native-fork-1" {
+		t.Fatalf("expected native fork ext-native-fork-1 (calls=1), got id=%q calls=%d", tailFork.ExternalSessionID, rt.forkCalls)
+	}
+
+	// 2. Midpoint fork (at ev2, before turn 2) MUST skip native session/fork and leave external_session_id empty.
+	midFork, err := svc.Sessions.Fork(ctx, src.ID, ev2.ID, "Midpoint Fork")
+	if err != nil {
+		t.Fatalf("midpoint Fork: %v", err)
+	}
+	if rt.forkCalls != 1 || midFork.ExternalSessionID != "" {
+		t.Fatalf("expected midpoint fork to skip native session/fork and keep external_session_id='', got id=%q calls=%d", midFork.ExternalSessionID, rt.forkCalls)
+	}
+
+	// 3. Colliding native session/fork returning source's ID is rejected and falls back cleanly to "".
+	rt.collide = true
+	collideFork, err := svc.Sessions.Fork(ctx, src.ID, "", "Collide Fork")
+	if err != nil {
+		t.Fatalf("collide Fork: %v", err)
+	}
+	if rt.forkCalls != 2 || collideFork.ExternalSessionID != "" {
+		t.Fatalf("expected colliding native fork to fall back to '', got id=%q calls=%d", collideFork.ExternalSessionID, rt.forkCalls)
+	}
+}

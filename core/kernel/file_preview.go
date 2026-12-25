@@ -3,6 +3,7 @@ package kernel
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -19,12 +20,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/owl-agent/owl/core/plugin"
 	"github.com/owl-agent/owl/core/workspace"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
 const (
 	maxFilePreviewBytes = 256 * 1024
+	maxPluginFileBytes  = 10 * 1024 * 1024
 	maxPreviewWalkFiles = 4000
 	maxPreviewWalkDepth = 7
 )
@@ -232,10 +235,36 @@ func findRelativeFileInRoots(roots []string, relQuery string) (resolved string, 
 	return "", ""
 }
 
+func findRelativeDirInRoots(roots []string, relQuery string) (resolved string, matchedRoot string) {
+	cleaned := filepath.Clean(strings.TrimPrefix(relQuery, "./"))
+	if cleaned == "" || strings.HasPrefix(cleaned, "..") {
+		return "", ""
+	}
+	for _, root := range roots {
+		candidate := root
+		if cleaned != "." {
+			candidate = filepath.Join(root, cleaned)
+		}
+		canon, err := workspace.CanonicalizePath(candidate)
+		if err != nil || !workspace.IsWithinDir(canon, root) {
+			continue
+		}
+		if info, statErr := os.Stat(canon); statErr == nil && info.IsDir() {
+			return canon, root
+		}
+	}
+	return "", ""
+}
+
 func (s *WorkspaceService) resolvePreviewTarget(ctx context.Context, rawPath, sessionID, workspaceID string) (resolved, matchedRoot string, startLine, endLine int, err error) {
+	resolved, matchedRoot, startLine, endLine, _, err = s.resolvePreviewTargetWithOptions(ctx, rawPath, sessionID, workspaceID, false)
+	return resolved, matchedRoot, startLine, endLine, err
+}
+
+func (s *WorkspaceService) resolvePreviewTargetWithOptions(ctx context.Context, rawPath, sessionID, workspaceID string, allowDir bool) (resolved, matchedRoot string, startLine, endLine int, isDir bool, err error) {
 	cleanPath, startLine, endLine := parsePreviewPathAndLines(rawPath)
 	if cleanPath == "" {
-		return "", "", 0, 0, errors.New("workspace: file path must not be empty")
+		return "", "", 0, 0, false, errors.New("workspace: file path must not be empty")
 	}
 
 	primary, secondary := s.collectPreviewRoots(ctx, sessionID, workspaceID)
@@ -246,34 +275,44 @@ func (s *WorkspaceService) resolvePreviewTarget(ctx context.Context, rawPath, se
 	if filepath.IsAbs(cleanPath) || strings.HasPrefix(cleanPath, "~/") {
 		canon, cerr := workspace.CanonicalizePath(cleanPath)
 		if cerr != nil {
-			return "", "", 0, 0, cerr
+			return "", "", 0, 0, false, cerr
 		}
 		info, statErr := os.Stat(canon)
 		if statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
-				return "", "", 0, 0, fmt.Errorf("%w: %s", sdk.ErrNotFound, cleanPath)
+				return "", "", 0, 0, false, fmt.Errorf("%w: %s", sdk.ErrNotFound, cleanPath)
 			}
-			return "", "", 0, 0, statErr
+			return "", "", 0, 0, false, statErr
 		}
-		if info.IsDir() {
-			return "", "", 0, 0, fmt.Errorf("workspace: path is a directory, not a file: %s", cleanPath)
+		if info.IsDir() && !allowDir {
+			return "", "", 0, 0, true, fmt.Errorf("workspace: path is a directory, not a file: %s", cleanPath)
 		}
 		for _, root := range allRoots {
 			if workspace.IsWithinDir(canon, root) {
-				return canon, root, startLine, endLine, nil
+				return canon, root, startLine, endLine, info.IsDir(), nil
 			}
 		}
-		return "", "", 0, 0, ErrPreviewOutsideWorkspace
+		return "", "", 0, 0, info.IsDir(), ErrPreviewOutsideWorkspace
 	}
 
 	// Relative path: search primary workspace roots first, then secondary workspaces.
 	if p, r := findRelativeFileInRoots(primary, cleanPath); p != "" {
-		return p, r, startLine, endLine, nil
+		return p, r, startLine, endLine, false, nil
+	}
+	if allowDir {
+		if p, r := findRelativeDirInRoots(primary, cleanPath); p != "" {
+			return p, r, startLine, endLine, true, nil
+		}
 	}
 	if p, r := findRelativeFileInRoots(secondary, cleanPath); p != "" {
-		return p, r, startLine, endLine, nil
+		return p, r, startLine, endLine, false, nil
 	}
-	return "", "", 0, 0, fmt.Errorf("%w: %s", sdk.ErrNotFound, cleanPath)
+	if allowDir {
+		if p, r := findRelativeDirInRoots(secondary, cleanPath); p != "" {
+			return p, r, startLine, endLine, true, nil
+		}
+	}
+	return "", "", 0, 0, false, fmt.Errorf("%w: %s", sdk.ErrNotFound, cleanPath)
 }
 
 func detectPreviewLanguage(name string) string {
@@ -499,10 +538,11 @@ func (s *WorkspaceService) ResolvePreviewFile(ctx context.Context, rawPath, sess
 	return resolved, detectedMime, nil
 }
 
-// RevealFile opens the host OS file manager focused on the resolved workspace file.
+// RevealFile opens the host OS file manager on a resolved workspace file (selected in parent)
+// or opens a resolved workspace directory directly in the OS file manager.
 func (s *WorkspaceService) RevealFile(ctx context.Context, rawPath, sessionID, workspaceID string) (string, error) {
 	ctx = defaultCtx(ctx)
-	resolved, _, _, _, err := s.resolvePreviewTarget(ctx, rawPath, sessionID, workspaceID)
+	resolved, _, _, _, isDir, err := s.resolvePreviewTargetWithOptions(ctx, rawPath, sessionID, workspaceID, true)
 	if err != nil {
 		return "", err
 	}
@@ -510,17 +550,209 @@ func (s *WorkspaceService) RevealFile(ctx context.Context, rawPath, sessionID, w
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", "-R", resolved)
+		if isDir {
+			cmd = exec.Command("open", resolved)
+		} else {
+			cmd = exec.Command("open", "-R", resolved)
+		}
 	case "windows":
-		cmd = exec.Command("explorer", "/select,"+resolved)
+		if isDir {
+			cmd = exec.Command("explorer", resolved)
+		} else {
+			cmd = exec.Command("explorer", "/select,"+resolved)
+		}
 	default:
-		cmd = exec.Command("xdg-open", filepath.Dir(resolved))
+		if isDir {
+			cmd = exec.Command("xdg-open", resolved)
+		} else {
+			cmd = exec.Command("xdg-open", filepath.Dir(resolved))
+		}
 	}
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("reveal file: %w", err)
 	}
 	go func() { _ = cmd.Wait() }()
 	return resolved, nil
+}
+
+// isCanonicalPathReadOnly reports whether canonPath is NOT located inside any writable workspace mount.
+func (s *WorkspaceService) isCanonicalPathReadOnly(ctx context.Context, canonPath, sessionID, workspaceID string) bool {
+	if s == nil || s.k == nil || s.k.Workspaces == nil {
+		return true
+	}
+	checkWorkspace := func(ws *sdk.Workspace) (matched bool, writable bool) {
+		if ws == nil {
+			return false, false
+		}
+		for _, wp := range ws.Paths {
+			p := strings.TrimSpace(wp.Path)
+			if p == "" {
+				continue
+			}
+			canonRoot, err := workspace.CanonicalizePath(p)
+			if err != nil {
+				continue
+			}
+			if workspace.IsWithinDir(canonPath, canonRoot) {
+				matched = true
+				if !wp.Readonly {
+					return true, true
+				}
+			}
+		}
+		return matched, false
+	}
+
+	activeWsID := strings.TrimSpace(workspaceID)
+	if activeWsID == "" && strings.TrimSpace(sessionID) != "" && s.k.Sessions != nil {
+		if sess, err := s.k.Sessions.GetSession(ctx, strings.TrimSpace(sessionID)); err == nil && sess != nil {
+			activeWsID = strings.TrimSpace(sess.WorkspaceID)
+		}
+	}
+	if activeWsID != "" {
+		if ws, err := s.k.Workspaces.Get(ctx, activeWsID); err == nil {
+			if matched, writable := checkWorkspace(ws); matched {
+				return !writable
+			}
+		}
+	}
+	if all, err := s.k.Workspaces.List(ctx); err == nil {
+		for i := range all {
+			if matched, writable := checkWorkspace(&all[i]); matched && writable {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ReadPluginFile implements plugin.WorkspaceFileBridge for custom file viewers/editors.
+func (s *WorkspaceService) ReadPluginFile(ctx context.Context, rawPath, sessionID, workspaceID string) (*plugin.PluginFileContent, error) {
+	ctx = defaultCtx(ctx)
+	resolved, matchedRoot, _, _, err := s.resolvePreviewTarget(ctx, rawPath, sessionID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxPluginFileBytes {
+		return nil, fmt.Errorf("workspace: file exceeds maximum editor size (%d MB)", maxPluginFileBytes/(1024*1024))
+	}
+
+	raw, err := os.ReadFile(resolved)
+	if err != nil {
+		return nil, err
+	}
+
+	relPath := ""
+	if matchedRoot != "" {
+		if rel, rerr := filepath.Rel(matchedRoot, resolved); rerr == nil && !strings.HasPrefix(rel, "..") {
+			relPath = filepath.ToSlash(rel)
+		}
+	}
+	name := filepath.Base(resolved)
+	ext := strings.ToLower(filepath.Ext(name))
+	sample := raw
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	isBinary := bytes.IndexByte(sample, 0) >= 0 || (len(sample) > 0 && !utf8.Valid(sample))
+	readOnly := s.isCanonicalPathReadOnly(ctx, resolved, sessionID, workspaceID)
+
+	res := &plugin.PluginFileContent{
+		Path:         resolved,
+		RelativePath: relPath,
+		Name:         name,
+		Ext:          ext,
+		IsBinary:     isBinary,
+		ReadOnly:     readOnly,
+		SizeBytes:    int64(len(raw)),
+	}
+	if isBinary {
+		res.Base64 = base64.StdEncoding.EncodeToString(raw)
+	} else {
+		res.Content = string(raw)
+	}
+	return res, nil
+}
+
+// WritePluginFile atomically persists edits from a custom file editor back to an existing writable
+// workspace file while enforcing workspace boundaries and read-only mount guards.
+func (s *WorkspaceService) WritePluginFile(ctx context.Context, rawPath, sessionID, workspaceID, content, contentBase64 string) (*plugin.PluginFileContent, error) {
+	ctx = defaultCtx(ctx)
+	resolved, matchedRoot, _, _, err := s.resolvePreviewTarget(ctx, rawPath, sessionID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if s.isCanonicalPathReadOnly(ctx, resolved, sessionID, workspaceID) {
+		return nil, fmt.Errorf("%w: workspace mount is read-only", sdk.ErrUnauthorizedOperator)
+	}
+
+	var payload []byte
+	isBinary := false
+	if strings.TrimSpace(contentBase64) != "" {
+		decoded, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(contentBase64))
+		if derr != nil {
+			return nil, fmt.Errorf("workspace: invalid base64 file content: %w", derr)
+		}
+		payload = decoded
+		isBinary = true
+	} else {
+		payload = []byte(content)
+	}
+	if len(payload) > maxPluginFileBytes {
+		return nil, fmt.Errorf("workspace: payload exceeds maximum editor size (%d MB)", maxPluginFileBytes/(1024*1024))
+	}
+
+	mode := os.FileMode(0o644)
+	if info, statErr := os.Stat(resolved); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+
+	dir := filepath.Dir(resolved)
+	tmpFile, err := os.CreateTemp(dir, ".owl-editor-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("workspace: create temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(payload); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("workspace: write temp file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("workspace: close temp file: %w", err)
+	}
+	_ = os.Chmod(tmpPath, mode)
+	if err := os.Rename(tmpPath, resolved); err != nil {
+		return nil, fmt.Errorf("workspace: save file: %w", err)
+	}
+	cleanupTmp = false
+
+	relPath := ""
+	if matchedRoot != "" {
+		if rel, rerr := filepath.Rel(matchedRoot, resolved); rerr == nil && !strings.HasPrefix(rel, "..") {
+			relPath = filepath.ToSlash(rel)
+		}
+	}
+	name := filepath.Base(resolved)
+	return &plugin.PluginFileContent{
+		Path:         resolved,
+		RelativePath: relPath,
+		Name:         name,
+		Ext:          strings.ToLower(filepath.Ext(name)),
+		IsBinary:     isBinary,
+		ReadOnly:     false,
+		SizeBytes:    int64(len(payload)),
+	}, nil
 }
 
 // WorkspaceFileEntry describes a file or directory inside a workspace returned for `@` autocomplete.

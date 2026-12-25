@@ -94,6 +94,23 @@ func TestWorkspacePreviewFile_ResolutionAndSecurity(t *testing.T) {
 	if _, err := svc.Workspaces.PreviewFile(ctx, outsideFile, "", ws.ID); !errors.Is(err, ErrPreviewOutsideWorkspace) {
 		t.Fatalf("expected ErrPreviewOutsideWorkspace for outside file, got %v", err)
 	}
+
+	// 6. PreviewFile still rejects directories, while Reveal resolution allows directories inside workspace
+	//    and rejects directories outside configured workspaces.
+	if _, err := svc.Workspaces.PreviewFile(ctx, nestedDir, "", ws.ID); err == nil {
+		t.Fatal("expected PreviewFile to reject directory path")
+	}
+	resolvedDir, _, _, _, isDir, err := svc.Workspaces.resolvePreviewTargetWithOptions(ctx, nestedDir, "", ws.ID, true)
+	if err != nil || !isDir || resolvedDir == "" {
+		t.Fatalf("expected reveal target to allow workspace dir, got resolved=%q isDir=%v err=%v", resolvedDir, isDir, err)
+	}
+	resolvedRelDir, _, _, _, isRelDir, err := svc.Workspaces.resolvePreviewTargetWithOptions(ctx, "core/session", "", ws.ID, true)
+	if err != nil || !isRelDir || resolvedRelDir != resolvedDir {
+		t.Fatalf("expected relative reveal target to resolve dir %q, got %q isDir=%v err=%v", resolvedDir, resolvedRelDir, isRelDir, err)
+	}
+	if _, _, _, _, _, err := svc.Workspaces.resolvePreviewTargetWithOptions(ctx, outsideDir, "", ws.ID, true); !errors.Is(err, ErrPreviewOutsideWorkspace) {
+		t.Fatalf("expected ErrPreviewOutsideWorkspace for outside dir, got %v", err)
+	}
 }
 
 func TestWorkspaceSearchFiles_AtMentionAutocomplete(t *testing.T) {

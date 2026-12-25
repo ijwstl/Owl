@@ -388,12 +388,14 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
                 <span>{t('filePreview.copyPath')}</span>
               </ContextMenuItem>
               <ContextMenuSeparator />
-              {!entry.is_dir && (
-                <ContextMenuItem onClick={() => void handleRevealInOS(entry.path)}>
-                  <FolderOpen className="h-3.5 w-3.5 text-ink-muted" />
-                  <span>{t('filePreview.revealInFolder')}</span>
-                </ContextMenuItem>
-              )}
+              <ContextMenuItem onClick={() => void handleRevealInOS(entry.path)}>
+                <FolderOpen className="h-3.5 w-3.5 text-ink-muted" />
+                <span>
+                  {entry.is_dir
+                    ? t('filePreview.openInFileManager')
+                    : t('filePreview.revealInFolder')}
+                </span>
+              </ContextMenuItem>
             </ContextMenuContent>
           </ContextMenu>
 
@@ -512,43 +514,71 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
           ) : (
             <div className="space-y-0.5">
               {searchResults.map((entry) => (
-                <div
-                  key={entry.path}
-                  onClick={() => {
-                    if (!entry.is_dir) {
-                      handlePreviewFile(entry.path);
-                    } else {
-                      handleAttachToChat(entry);
-                    }
-                  }}
-                  title={entry.relative_path}
-                  className="group flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors"
-                >
-                  {entry.is_dir ? (
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400/80" />
-                  ) : (
-                    <FileTypeIcon filename={entry.name} className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-mono text-[11.5px] text-ink leading-[1.45]">
-                      {entry.name}
+                <ContextMenu key={entry.path}>
+                  <ContextMenuTrigger asChild>
+                    <div
+                      onClick={() => {
+                        if (!entry.is_dir) {
+                          handlePreviewFile(entry.path);
+                        } else {
+                          handleAttachToChat(entry);
+                        }
+                      }}
+                      title={entry.relative_path}
+                      className="group flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink cursor-pointer transition-colors"
+                    >
+                      {entry.is_dir ? (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400/80" />
+                      ) : (
+                        <FileTypeIcon filename={entry.name} className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-[11.5px] text-ink leading-[1.45]">
+                          {entry.name}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-ink-muted leading-[1.45]">
+                          {entry.relative_path}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleAttachToChat(entry);
+                        }}
+                        title={t('details.fileTreeAttachToChat')}
+                        className="opacity-0 group-hover:opacity-100 rounded p-1 text-ink-muted hover:bg-active hover:text-ink transition-all shrink-0"
+                      >
+                        <Paperclip className="h-3 w-3" />
+                      </button>
                     </div>
-                    <div className="truncate font-mono text-[10px] text-ink-muted leading-[1.45]">
-                      {entry.relative_path}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleAttachToChat(entry);
-                    }}
-                    title={t('details.fileTreeAttachToChat')}
-                    className="opacity-0 group-hover:opacity-100 rounded p-1 text-ink-muted hover:bg-active hover:text-ink transition-all shrink-0"
-                  >
-                    <Paperclip className="h-3 w-3" />
-                  </button>
-                </div>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    {!entry.is_dir && (
+                      <ContextMenuItem onClick={() => handlePreviewFile(entry.path)}>
+                        <Eye className="h-3.5 w-3.5 text-ink-muted" />
+                        <span>{t('details.fileTreePreview')}</span>
+                      </ContextMenuItem>
+                    )}
+                    <ContextMenuItem onClick={() => handleAttachToChat(entry)}>
+                      <Paperclip className="h-3.5 w-3.5 text-ink-muted" />
+                      <span>{t('details.fileTreeAttachToChat')}</span>
+                    </ContextMenuItem>
+                    <ContextMenuItem onClick={() => handleCopyPath(entry.path)}>
+                      <Copy className="h-3.5 w-3.5 text-ink-muted" />
+                      <span>{t('filePreview.copyPath')}</span>
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onClick={() => void handleRevealInOS(entry.path)}>
+                      <FolderOpen className="h-3.5 w-3.5 text-ink-muted" />
+                      <span>
+                        {entry.is_dir
+                          ? t('filePreview.openInFileManager')
+                          : t('filePreview.revealInFolder')}
+                      </span>
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
               ))}
             </div>
           )

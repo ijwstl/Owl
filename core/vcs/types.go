@@ -31,6 +31,11 @@ type CommitResult struct {
 	Summary string `json:"summary,omitempty"`
 }
 
+// ActionResult summarizes a pull, update, fetch, push, discard, or delete VCS operation.
+type ActionResult struct {
+	Summary string `json:"summary,omitempty"`
+}
+
 // ChangeEntry represents a single modified/added/deleted/untracked file in the working tree.
 type ChangeEntry struct {
 	Path     string `json:"path"`

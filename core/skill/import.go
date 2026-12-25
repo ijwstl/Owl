@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -21,8 +22,8 @@ import (
 )
 
 const (
-	maxSkillArchiveBytes   = 25 * 1024 * 1024 // 25MB archive ceiling
-	maxSkillFileBytes      = 2 * 1024 * 1024  // 2MB per text asset
+	maxSkillArchiveBytes   = 25 * 1024 * 1024 // 25MB archive & unpacked ceiling
+	maxSkillFileBytes      = 10 * 1024 * 1024 // 10MB per bundled asset
 	maxSkillArchiveEntries = 500
 	defaultCodeloadBase    = "https://codeload.github.com"
 	defaultGitHubAPIBase   = "https://api.github.com"
@@ -436,6 +437,7 @@ func (m *Manager) importFromZipBytes(ctx context.Context, scope, workspaceID str
 
 	imported := make([]SkillRecord, 0, len(dirs))
 	var warnings []string
+	var totalUnpackedBytes int64
 
 	for _, skillDir := range dirs {
 		skillEntry := skillDirMap[skillDir]
@@ -444,6 +446,7 @@ func (m *Manager) importFromZipBytes(ctx context.Context, scope, workspaceID str
 			warnings = append(warnings, fmt.Sprintf("skipped %s: %v", skillEntry.relPath, readErr))
 			continue
 		}
+		totalUnpackedBytes += int64(len(rawMDBytes))
 		rawMD := string(rawMDBytes)
 
 		dirFallback := fallbackSlug
@@ -465,64 +468,96 @@ func (m *Manager) importFromZipBytes(ctx context.Context, scope, workspaceID str
 			slug = "imported-skill"
 		}
 
-		// Collect bundled scripts/ and references/ inside this skill directory.
+		// Collect ALL bundled files inside this skill directory (scripts/, references/, assets/,
+		// templates/, data/, sibling files, and binary assets), excluding nested sub-skills and metadata junk.
 		scripts := map[string]string{}
 		references := map[string]string{}
+		extraFiles := map[string][]byte{}
+		extraModes := map[string]os.FileMode{}
 		dirPrefix := ""
 		if skillDir != "" {
 			dirPrefix = skillDir + "/"
 		}
 		for _, e := range entries {
+			if e.relPath == skillEntry.relPath {
+				continue
+			}
 			if dirPrefix != "" && !strings.HasPrefix(e.relPath, dirPrefix) {
 				continue
 			}
-			subRel := strings.TrimPrefix(e.relPath, dirPrefix)
-			switch {
-			case strings.HasPrefix(subRel, "scripts/"):
-				assetRel := strings.TrimPrefix(subRel, "scripts/")
-				if assetRel == "" {
+			// Do not swallow files that belong to a nested sub-skill directory.
+			belongsToNestedSkill := false
+			for _, otherDir := range dirs {
+				if otherDir == skillDir || otherDir == "" {
 					continue
 				}
-				b, rErr := readZipEntryBounded(e.file, maxSkillFileBytes)
-				if rErr != nil {
-					warnings = append(warnings, fmt.Sprintf("%s: skipped scripts/%s (%v)", slug, assetRel, rErr))
-					continue
+				if (skillDir == "" || strings.HasPrefix(otherDir, dirPrefix)) &&
+					(e.relPath == otherDir || strings.HasPrefix(e.relPath, otherDir+"/")) {
+					belongsToNestedSkill = true
+					break
 				}
-				if !utf8.Valid(b) {
-					warnings = append(warnings, fmt.Sprintf("%s: skipped binary file scripts/%s", slug, assetRel))
-					continue
-				}
-				scripts[assetRel] = string(b)
+			}
+			if belongsToNestedSkill {
+				continue
+			}
+			if e.file.Mode()&os.ModeSymlink != 0 {
+				warnings = append(warnings, fmt.Sprintf("%s: skipped symlink %s", slug, e.relPath))
+				continue
+			}
 
-			case strings.HasPrefix(subRel, "references/"):
+			subRel := strings.TrimPrefix(e.relPath, dirPrefix)
+			if subRel == "" || strings.EqualFold(subRel, SkillFileName) || hasIgnoredZipSegment(subRel) {
+				continue
+			}
+
+			remainingBudget := int64(maxSkillArchiveBytes) - totalUnpackedBytes
+			if remainingBudget <= 0 {
+				warnings = append(warnings, fmt.Sprintf("%s: skipped %s (archive unpacked size limit exceeded)", slug, subRel))
+				continue
+			}
+			perFileCap := int64(maxSkillFileBytes)
+			if remainingBudget < perFileCap {
+				perFileCap = remainingBudget
+			}
+			b, rErr := readZipEntryBounded(e.file, perFileCap)
+			if rErr != nil {
+				warnings = append(warnings, fmt.Sprintf("%s: skipped %s (%v)", slug, subRel, rErr))
+				continue
+			}
+			totalUnpackedBytes += int64(len(b))
+
+			switch {
+			case strings.HasPrefix(subRel, "scripts/") && utf8.Valid(b) && !hasHiddenDotSegment(strings.TrimPrefix(subRel, "scripts/")):
+				assetRel := strings.TrimPrefix(subRel, "scripts/")
+				if assetRel != "" {
+					scripts[assetRel] = string(b)
+				}
+			case strings.HasPrefix(subRel, "references/") && utf8.Valid(b) && !hasHiddenDotSegment(strings.TrimPrefix(subRel, "references/")):
 				assetRel := strings.TrimPrefix(subRel, "references/")
-				if assetRel == "" {
-					continue
+				if assetRel != "" {
+					references[assetRel] = string(b)
 				}
-				b, rErr := readZipEntryBounded(e.file, maxSkillFileBytes)
-				if rErr != nil {
-					warnings = append(warnings, fmt.Sprintf("%s: skipped references/%s (%v)", slug, assetRel, rErr))
-					continue
+			default:
+				extraFiles[subRel] = b
+				if mode := e.file.Mode(); mode != 0 {
+					extraModes[subRel] = mode
 				}
-				if !utf8.Valid(b) {
-					warnings = append(warnings, fmt.Sprintf("%s: skipped binary file references/%s", slug, assetRel))
-					continue
-				}
-				references[assetRel] = string(b)
 			}
 		}
 
 		in := SaveSkillInput{
-			Key:           slug,
-			Scope:         scope,
-			WorkspaceID:   workspaceID,
-			Name:          parsed.Name,
-			Description:   parsed.Description,
-			Tags:          parsed.Tags,
-			Content:       rawMD,
-			ReplaceAssets: true,
-			SourceID:      sourceID,
-			SourceItemID:  sourceItemID,
+			Key:            slug,
+			Scope:          scope,
+			WorkspaceID:    workspaceID,
+			Name:           parsed.Name,
+			Description:    parsed.Description,
+			Tags:           parsed.Tags,
+			Content:        rawMD,
+			ExtraFiles:     extraFiles,
+			ExtraFileModes: extraModes,
+			ReplaceAssets:  true,
+			SourceID:       sourceID,
+			SourceItemID:   sourceItemID,
 		}
 		if len(scripts) > 0 {
 			in.Scripts = scripts
@@ -553,6 +588,24 @@ func (m *Manager) importFromZipBytes(ctx context.Context, scope, workspaceID str
 		Warnings: warnings,
 		Source:   sourceItemID,
 	}, nil
+}
+
+func hasIgnoredZipSegment(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." || seg == ".git" || seg == ".DS_Store" || seg == "__MACOSX" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHiddenDotSegment(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func readZipEntryBounded(f *zip.File, limit int64) ([]byte, error) {
