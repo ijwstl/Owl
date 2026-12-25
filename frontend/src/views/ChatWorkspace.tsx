@@ -35,8 +35,10 @@ import {
   Minimize2,
   Loader2,
   MessageCircleQuestion,
+  Monitor,
+  RefreshCw,
 } from 'lucide-react';
-import { owlApi, saveTextFile } from '../api/client';
+import { LOCAL_HOST_ID, owlApi, saveTextFile } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { SlotHost } from '../slots/SlotHost';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
@@ -381,12 +383,22 @@ export const ChatWorkspace: React.FC = () => {
   const pushToast = useOwlStore((s) => s.pushToast);
   const saveComposerDraft = useOwlStore((s) => s.saveComposerDraft);
   const clearComposerDraft = useOwlStore((s) => s.clearComposerDraft);
+  const activeHostId = useOwlStore((s) => s.activeHostId);
+  const remoteHosts = useOwlStore((s) => s.remoteHosts);
+  const switchActiveHost = useOwlStore((s) => s.switchActiveHost);
+  const probeRemoteHost = useOwlStore((s) => s.probeRemoteHost);
+  const openSettingsTab = useOwlStore((s) => s.openSettingsTab);
+
+  const activeRemoteHost =
+    activeHostId !== LOCAL_HOST_ID
+      ? remoteHosts.find((h) => h.id === activeHostId) ?? null
+      : null;
 
   const composerKey = activeSessionId
-    ? `session:${activeSessionId}`
+    ? `${activeHostId}:session:${activeSessionId}`
     : draftWorkspaceId
-    ? `draft:task:${draftWorkspaceId}`
-    : 'draft:chat';
+    ? `${activeHostId}:draft:task:${draftWorkspaceId}`
+    : `${activeHostId}:draft:chat`;
 
   const initialDraft = useOwlStore.getState().composerDrafts[composerKey];
   const [input, setInput] = useState(() => initialDraft?.input ?? '');
@@ -1664,6 +1676,41 @@ export const ChatWorkspace: React.FC = () => {
       {/* Minimal Breadcrumb Header (Antigravity / Codex style) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 select-none">
         <div className="flex items-center gap-2 min-w-0 text-sm">
+          {activeRemoteHost && (
+            <>
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0 ${
+                  activeRemoteHost.status === 'live'
+                    ? 'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200'
+                    : activeRemoteHost.status === 'refused'
+                    ? 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                    : 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                }`}
+                title={`${activeRemoteHost.name} (${activeRemoteHost.base_url})`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    activeRemoteHost.status === 'live'
+                      ? 'bg-emerald-500'
+                      : activeRemoteHost.status === 'refused'
+                      ? 'bg-rose-500'
+                      : 'bg-amber-500'
+                  }`}
+                />
+                <Monitor className="h-3 w-3 shrink-0" />
+                <span className="max-w-[120px] truncate">{activeRemoteHost.name}</span>
+                <button
+                  type="button"
+                  onClick={() => void switchActiveHost(LOCAL_HOST_ID)}
+                  title={t('hosts.backToLocal')}
+                  className="ml-0.5 rounded px-1 py-0.2 text-[10px] opacity-80 hover:opacity-100 hover:bg-canvas/50 transition-colors"
+                >
+                  {t('hosts.backToLocal')}
+                </button>
+              </div>
+              <span className="text-ink-muted">/</span>
+            </>
+          )}
           {activeWorkspace && (
             <>
               <button
@@ -1840,6 +1887,53 @@ export const ChatWorkspace: React.FC = () => {
           </Button>
         </div>
       </header>
+
+      {/* Remote Host Disconnected / Auth Refused Banner (strict host boundary: never falls back to local) */}
+      {activeRemoteHost && activeRemoteHost.status !== 'live' && (
+        <div
+          className={`flex items-center justify-between gap-3 border-b px-5 py-2 text-xs select-none ${
+            activeRemoteHost.status === 'refused'
+              ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              : 'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {activeRemoteHost.status === 'refused'
+                ? t('hosts.remoteBannerRefused', { name: activeRemoteHost.name })
+                : t('hosts.remoteBannerUnverifiable', { name: activeRemoteHost.name })}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeRemoteHost.status === 'refused' ? (
+              <button
+                type="button"
+                onClick={() => openSettingsTab('remote_hosts')}
+                className="rounded border border-current/30 px-2 py-0.5 text-[11px] hover:bg-canvas/40 transition-colors"
+              >
+                {t('hosts.sidebarOpenSettings')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void probeRemoteHost(activeRemoteHost.id)}
+                className="inline-flex items-center gap-1 rounded border border-current/30 px-2 py-0.5 text-[11px] hover:bg-canvas/40 transition-colors"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>{t('hosts.sidebarReconnect')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void switchActiveHost(LOCAL_HOST_ID)}
+              className="rounded border border-current/30 px-2 py-0.5 text-[11px] hover:bg-canvas/40 transition-colors"
+            >
+              {t('hosts.backToLocal')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Subtle Incognito Banner */}
       {effectiveIncognito && (

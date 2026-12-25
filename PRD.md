@@ -157,6 +157,20 @@
   * 复用 Owl 统一的**全自动（`allow_all`）/ 智能（`smart_deny`）/ 审批模式（`ask`）**三档策略，统一管控「被 `@` 自动接收触发」「本机读写工具审批」及「群聊回复外发前草稿确认」；
   * 默认启用**显式 `@` 唤醒门控**与 **`max_auto_hops` 环路熔断**（防止多个 Agent 连续互相 `@` 陷入死循环，超限后挂起等待人类介入重置）。
 
+### 3.12 局域网多设备统一控制（LAN Multi-Device Fleet Control）
+
+* **核心定位**：面向个人开发者或小团队同时拥有多台局域网电脑（macOS / Windows / Linux）的场景，用户只需在主控电脑打开**一个 Owl 界面**，即可统一操控局域网内其他已安装并开启远程托管的 Owl 设备及其挂载的项目、本地文件、Git/SVN、终端与外置 ACP 引擎（如另一台电脑上的 Codex / Claude Code / Gemini CLI / DeepSeek Harness）。
+* **执行主机边界（Execution Host Boundary）**：
+  * 每台运行 Owl 的电脑（本机或局域网配对远端设备）都是独立的**执行主机**，各自独占本机文件系统、SQLite 会话与记忆、Git/SVN 仓库、内置 PTY 终端、模型 API Key 与 ACP 引擎进程；
+  * 严禁跨机静默回退到本机执行：若远端设备断线（`unverifiable`）或令牌被撤销（`refused`），界面必须明确标示主机连接态，保留最后确认快照但禁止将远端任务错误路由至本机。
+* **零部署局域网配对与凭据安全**：
+  * 任意 Owl（macOS `.app`/`.dmg`、Windows NSIS/便携单文件 `.exe`、Linux headless）均内置「局域网远程控制服务」（**默认关闭**）；用户主动开启后自动监听局域网端口并生成高熵访问令牌与一键配对串（`owl-host://...`），支持随时重置令牌（立即令旧主控端失效）；
+  * 局域网接口强制要求 `Authorization: Bearer <token>` 常量时间校验；本机被控令牌与已配对远端设备令牌**一律仅落盘 OS Keychain（`SecretStore`）**，绝不明文落盘至 SQLite 或配置文件。
+* **多设备一屏聚合工作台（Option B）**：
+  * 左侧会话侧边栏按**设备分组**一屏展示本机与所有已配对远端设备（含 OS 标识、实时在线/断连/鉴权失效状态点、待审批角标、以及各设备下的项目与会话，含 Codex / Claude Code / Owl Native 引擎图标）；
+  * 点击任意设备下的项目或会话即可无缝切换当前主工作区上下文（聊天、引擎与模型切换、4 分区项目面板、远程目录浏览器、文件与 Diff 预览、Git/SVN 变更提交与 Graph、内置远程 PTY 终端、审批卡片与实时流式输出全部原生生效）；
+  * 跨设备实时状态同步与审批聚合：即便当前正在操作本机或其他设备，远端设备的运行中状态与待审批请求仍通过本地内核聚合 SSE 实时反映在侧边栏并弹出通知。
+
 ## 4. 非功能性需求
 
 * **凭证安全**：API Key、SSO Token、LDAP 凭证强制存储于操作系统原生密钥链（macOS Keychain / Linux Secret Service / Windows Credential Manager），禁止明文落盘。
@@ -469,3 +483,4 @@ brand.config.json (编译期默认)
 | **Phase 5A：可插拔 Agent Runtime（纯 ACP）** | `AgentRuntime` 抽象层 + `OwlNativeRuntime` 重构 + 纯 Go `ACPAgentRuntime`（stdio JSON-RPC 2.0、`additionalDirectories` 多根工作区协商、审批桥接、观测态工具轨迹）+ Claude Code / Codex / Gemini CLI / DeepSeek Harness (`dsh --profile acp`) 内置预设与探活 | 在 Owl 内新建对话可自由切换 `Owl Native` 或任一 ACP Agent；多目录项目自动透传 `cwd` + `additionalDirectories`；外部 Agent 请求写/Shell 权限时统一弹出 Owl 审批卡片并遵循三档策略 |
 | **Phase 5B：局域网多 Owl 群聊（Host 模式）** | 统一 `users` 用户表与 `AuthProvider` 身份预留 + 发现层/传输层解耦契约 + 内置 WebSocket Room Hub（Host-Spoke + 全局 `seq` 断线补拉 + 邀请码/mDNS）+ 绑定 Project 的独立 `lan_group` 会话 + 视角投影 + `@` 门控 + `max_auto_hops` 环路熔断 + 三档群聊协同策略 | 多台局域网电脑上的 Owl 各绑定本机不同项目拉入同一群聊（可混用 Owl Native 与 ACP Runtime），消息与名片清晰体现 `user_id`/`user_name` 与节点归属；`@` 指定同事 Owl 仅在其本机按其本地权限执行并回复；房主解散后各端历史会话完整保留可随时查阅或删除 |
 | **Phase 5C：可选注册中心与中继演进** | 极简纯 Go 内网注册中心（`owl-registry`：支持按 `user_name`/`display_name`/部门检索的在线通讯录、可选 SSO/LDAP 令牌校验与一键拉群推送）+ 按需独立中继服务（`owl-relay`：复用同构 Room Hub 支持跨网段与房主离线续聊） | 配置注册中心后同事 Owl 上线即按真实用户身份出现在线列表，创建群聊直接搜索同事勾选拉人无需复制 IP；切换到 Relay 模式客户端群聊协议 0 改动 |
+| **Phase 6：局域网多设备统一控制（Option B）** | 每台 Owl 内置可选局域网被控服务（默认关闭、Keychain 令牌与 `owl-host://` 配对串、支持重置令牌）+ 本机 `core/hosts/` 多主机管理器（迁移 `010`、状态机 `live/connecting/unverifiable/refused`、REST/SSE 反向代理与跨机 SSE 聚合、远程目录浏览）+ 左侧按设备分组一屏聚合侧边栏与远端设备上下文条 | 在本机 Owl 中通过配对串一键接入局域网多台 macOS/Windows/Linux Owl，左侧一屏展示各设备项目与会话（含各自 Codex/Claude Code 图标与运行/审批状态），点击任意远端会话无缝操控该设备的对话、ACP 引擎、文件树、Git/SVN、内置终端与审批流，且断线绝不误回退本机 |

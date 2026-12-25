@@ -16,6 +16,7 @@ import { ModalHost } from './components/ModalHost';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { LANRoomModal } from './components/LANRoomModal';
+import { RemoteHostModal } from './components/RemoteHostModal';
 import { ChatWorkspace } from './views/ChatWorkspace';
 import { MemoryWorkbench } from './views/MemoryWorkbench';
 import { SkillsAndToolsView } from './views/SkillsAndToolsView';
@@ -312,6 +313,7 @@ export const App: React.FC = () => {
       <GlobalSearchModal />
       <FilePreviewModal />
       <LANRoomModal />
+      <RemoteHostModal />
       <NotificationCenterHost />
       <ModalHost />
     </div>

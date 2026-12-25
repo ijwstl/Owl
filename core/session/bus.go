@@ -74,6 +74,12 @@ const (
 
 	// BusEventLANRoomDraftPending is published when an outbound LAN agent reply or ask-mode task awaits local confirmation.
 	BusEventLANRoomDraftPending = "lan_room.draft_pending"
+
+	// BusEventHostStatusChanged is published when a paired remote Owl host changes status or metadata.
+	BusEventHostStatusChanged = "host.status_changed"
+
+	// BusEventHostEvent relays a real-time SSE event from a paired remote Owl host to the local UI.
+	BusEventHostEvent = "host.event"
 )
 
 // BusEvent is a real-time frame delivered across subscribed Desktop UI and IM channels.

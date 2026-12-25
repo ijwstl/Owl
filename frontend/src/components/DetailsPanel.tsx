@@ -36,7 +36,7 @@ import {
   Puzzle,
   Search,
 } from 'lucide-react';
-import { owlApi } from '../api/client';
+import { LOCAL_HOST_ID, owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { useSlotEntries } from '../slots/registry';
 import { SandboxedIframeView, SlotHost } from '../slots/SlotHost';
@@ -55,6 +55,7 @@ import {
   WorkspaceVCSHistoryBody,
 } from './WorkspaceVCSPanels';
 import { WorkspaceVCSDiffModal } from './WorkspaceVCSDiffModal';
+import { RemoteDirPicker } from './RemoteDirPicker';
 
 type ProjectPaneId = 'settings' | 'files' | 'changes' | 'history';
 
@@ -144,6 +145,8 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
   const pushToast = useOwlStore((s) => s.pushToast);
   const workspaceSettingsRevealTick = useOwlStore((s) => s.workspaceSettingsRevealTick);
+  const activeHostId = useOwlStore((s) => s.activeHostId);
+  const isRemoteHost = activeHostId !== LOCAL_HOST_ID;
 
   const [capabilities, setCapabilities] = useState<SessionCapabilities | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
@@ -158,6 +161,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   });
 
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [showRemoteDirPicker, setShowRemoteDirPicker] = useState(false);
   const [showManualPath, setShowManualPath] = useState(false);
   const [manualPathInput, setManualPathInput] = useState('');
   const [newPathReadonly, setNewPathReadonly] = useState(false);
@@ -536,6 +540,10 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
 
   const handlePickAndAddFolders = async () => {
     if (!activeWorkspace) return;
+    if (isRemoteHost) {
+      setShowRemoteDirPicker((v) => !v);
+      return;
+    }
     setPickingFolder(true);
     try {
       const paths = await owlApi.pickDirectories({
@@ -560,6 +568,27 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
       });
     } finally {
       setPickingFolder(false);
+    }
+  };
+
+  const handleAddRemotePickedPath = async (remotePath: string) => {
+    if (!activeWorkspace || !remotePath.trim()) return;
+    setWsBusy(true);
+    try {
+      await owlApi.addWorkspacePath(activeWorkspace.id, {
+        path: remotePath.trim(),
+        readonly: newPathReadonly,
+      });
+      await refreshWorkspaces();
+      pushToast({ level: 'success', title: t('common.saved') });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('toasts.configFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setWsBusy(false);
     }
   };
 
@@ -589,6 +618,13 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
 
   const handleOpenPathFolder = async (pathId: string) => {
     if (!activeWorkspace) return;
+    if (isRemoteHost) {
+      pushToast({
+        level: 'info',
+        title: t('hosts.openOnRemoteUnsupported'),
+      });
+      return;
+    }
     try {
       await owlApi.openWorkspaceFolder(activeWorkspace.id, pathId);
     } catch (err) {
@@ -1334,9 +1370,22 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
                           >
                             <FolderPlus className="h-3.5 w-3.5" />
                             <span>
-                              {pickingFolder ? t('sidebar.pickingFolders') : t('details.addFolderBtn')}
+                              {isRemoteHost
+                                ? t('hosts.remoteDirTitle')
+                                : pickingFolder
+                                ? t('sidebar.pickingFolders')
+                                : t('details.addFolderBtn')}
                             </span>
                           </Button>
+
+                          {isRemoteHost && showRemoteDirPicker && (
+                            <RemoteDirPicker
+                              hostId={activeHostId}
+                              selectedPaths={(activeWorkspace.paths ?? []).map((p) => p.path)}
+                              onAddPath={(p) => void handleAddRemotePickedPath(p)}
+                              compact
+                            />
+                          )}
 
                           <div>
                             <button

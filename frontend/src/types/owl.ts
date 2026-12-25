@@ -27,6 +27,9 @@ export interface AppInfo {
   app_id: string;
   app_version: string;
   data_dir: string;
+  os?: string;
+  arch?: string;
+  hostname?: string;
   platform?: string;
   go_version?: string;
   retrieval_mode?: 'bm25' | 'hybrid_rrf' | string;
@@ -874,7 +877,9 @@ export type BusEventType =
   | 'terminal.status'
   | 'plugin.updated'
   | 'plugin.toast'
-  | 'slots.updated';
+  | 'slots.updated'
+  | 'host.status_changed'
+  | 'host.event';
 
 export interface BusEvent {
   type: BusEventType | string;
@@ -1632,4 +1637,95 @@ export interface JoinLANRoomInput {
   runtime_id?: string;
   agent_handle?: string;
   approval_policy?: LANApprovalPolicy;
+}
+
+// ---- Phase 6: LAN Multi-Device Fleet Control (Option B) ----
+
+export type HostContactStatus = 'live' | 'connecting' | 'unverifiable' | 'refused';
+
+export interface LocalRemoteServerConfig {
+  enabled: boolean;
+  port: number;
+  display_name: string;
+}
+
+export interface LocalRemoteServerStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  display_name: string;
+  hostname: string;
+  platform: string;
+  lan_urls: string[];
+  primary_url?: string;
+  pairing_uri?: string;
+  token_preview?: string;
+  error?: string;
+}
+
+export interface RemoteHostView {
+  id: string;
+  name: string;
+  base_url: string;
+  platform: string;
+  hostname: string;
+  app_version: string;
+  enabled: boolean;
+  sort_order: number;
+  last_seen_at: number;
+  created_at: number;
+  updated_at: number;
+  status: HostContactStatus;
+  latency_ms?: number;
+  last_error?: string;
+  has_token: boolean;
+}
+
+export interface CreateRemoteHostInput {
+  pairing_uri?: string;
+  name?: string;
+  base_url?: string;
+  token?: string;
+  skip_probe?: boolean;
+}
+
+export interface UpdateRemoteHostInput {
+  name?: string;
+  base_url?: string;
+  token?: string;
+  enabled?: boolean;
+}
+
+export interface RemoteEventRelay {
+  host_id: string;
+  event_type: string;
+  session_id?: string;
+  data: unknown;
+}
+
+export interface DirBrowseEntry {
+  name: string;
+  path: string;
+  is_hidden?: boolean;
+}
+
+export interface DirBrowseResult {
+  current_path: string;
+  parent_path?: string;
+  home_path?: string;
+  platform: string;
+  roots?: string[];
+  entries: DirBrowseEntry[];
+}
+
+export interface HostSidebarSnapshot {
+  hostId: string;
+  workspaces: Workspace[];
+  sessions: Session[];
+  agentRuntimes: AgentRuntimeView[];
+  pendingApprovals: ApprovalRecord[];
+  lanRooms: LANRoomRecord[];
+  loadedAt: number;
+  loading?: boolean;
+  error?: string | null;
 }

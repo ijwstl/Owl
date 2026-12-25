@@ -64,6 +64,11 @@
 * **Zero-Deployment Host-Spoke Rooms**: Any colleague's Owl hosts a pure-Go WebSocket RoomHub (`github.com/coder/websocket`) with Keychain-stored `join_token`, authoritative `seq` ordering, idempotent `client_msg_id` dedup, and `last_seq` reconnect catch-up. Each Owl binds **1 local Project** to a dedicated `lan_group` session; dissolved rooms become read-only archives with 100% history preserved.
 * **Zero RCE & Three-Tier Collaboration Policy**: Strictly whitelisted room frames never expose remote tool execution. Features perspective projection, explicit `@handle` gating, automatic splitting of human status updates from peer `@mention` delegations, collapsible local-only ReAct/tool trace cards, `max_auto_hops` loop circuit breaker, independent per-node policies (`ask` / `smart_deny` / `allow_all`), and in-room live Runtime/Model switching.
 
+### 9. LAN Multi-Device Fleet Control (Unified Sidebar)
+* **One-Screen Fleet Control**: Displays **This Machine** alongside every paired LAN Owl host (macOS, Windows, and headless Linux) grouped inside one unified sidebar. Clicking any remote project or session switches the workbench context seamlessly — controlling remote workspaces, Git/SVN, embedded PTY terminals, approvals, and remote ACP engines (**Codex / Claude Code / Gemini CLI / DeepSeek Harness**) from a single desktop UI.
+* **Keychain-Isolated One-Click Pairing**: Remote LAN control is off by default; enabling it (via Settings or `--remote-enable --remote-port 18422`) generates a Keychain-only Bearer token and a copyable `owl-host://` pairing URI with instant token rotation and revocation, plus a cross-platform remote directory browser (Unix paths & Windows drives).
+* **Strict Execution-Host Boundary**: The local Owl kernel transparently proxies remote REST/SSE APIs and relays cross-host events/approval alerts over a single SSE connection. Unreachable (`unverifiable`) or revoked (`refused`) devices retain their last cached snapshot with clear reconnect actions, never silently fall back to local execution, and reject nested proxy loops.
+
 ---
 
 ## Architecture

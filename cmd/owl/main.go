@@ -74,6 +74,8 @@ func main() {
 	ensureDarwinAppPATH()
 	webAddr := flag.String("web", "", "Run Owl in local HTTP/SPA web mode on the given address (e.g. 127.0.0.1:18420)")
 	dataDir := flag.String("data-dir", "", "Override Owl data directory (defaults to OS Application Support / XDG data dir)")
+	remoteEnable := flag.Bool("remote-enable", false, "Enable LAN remote control server on startup (allows paired Owl controllers on the LAN)")
+	remotePort := flag.Int("remote-port", 0, "Override LAN remote control server port (default 18422)")
 	flag.Parse()
 
 	appCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -84,9 +86,22 @@ func main() {
 		DataDir:         *dataDir,
 		BrandConfigJSON: owl.EmbeddedBrandConfig,
 		AppVersion:      appVersion,
+		RemoteEnable:    *remoteEnable,
+		RemotePort:      *remotePort,
 	})
 	if err != nil {
 		log.Fatalf("owl: failed to boot kernel: %v", err)
+	}
+	if *remoteEnable && k.Hosts != nil {
+		st := k.Hosts.LocalServerStatus()
+		if st.Running {
+			fmt.Printf("LAN remote control active on port %d (%s)\n", st.Port, st.PrimaryURL)
+			if st.PairingURI != "" {
+				fmt.Printf("Pairing URI: %s\n", st.PairingURI)
+			}
+		} else if st.Error != "" {
+			fmt.Fprintf(os.Stderr, "owl: warning: LAN remote control failed to start: %s\n", st.Error)
+		}
 	}
 
 	desktopAdapter := desktop.NewAdapter(nil)

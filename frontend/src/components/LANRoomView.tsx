@@ -335,10 +335,11 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const resolveApproval = useOwlStore((s) => s.resolveApproval);
   const pushToast = useOwlStore((s) => s.pushToast);
+  const activeHostId = useOwlStore((s) => s.activeHostId);
   const saveComposerDraft = useOwlStore((s) => s.saveComposerDraft);
   const clearComposerDraft = useOwlStore((s) => s.clearComposerDraft);
 
-  const lanDraftKey = `lan:${session.id}`;
+  const lanDraftKey = `${activeHostId}:lan:${session.id}`;
   const [rosterOpen, setRosterOpen] = useState(true);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);

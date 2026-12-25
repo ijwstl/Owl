@@ -1115,3 +1115,105 @@ CREATE INDEX IF NOT EXISTS idx_sessions_kind ON sessions(session_kind);
 | **M5.1 纯 ACP AgentRuntime** | `pkg/sdk/runtime.go`、`core/runtime/native`、`core/runtime/acp`、迁移 `007`、内置 4 大预设（Claude Code / Codex / Gemini / DSH）与设置页探活、多根目录 `additionalDirectories` 协商与只读守卫、审批桥接 | 1. 同一 Owl 中可并发跑 1 个 Owl Native 会话 + 1 个 ACP 会话（如 `dsh --profile acp` 或 `claude-code-acp`）；<br>2. Multi-root 项目正确协商透传 `cwd` + `additionalDirectories`（不支持时清晰提示或降级）；<br>3. ACP 写文件/执行命令命中 Owl 审批卡片，取消与重启行为一致；<br>4. `CGO_ENABLED=0 go test ./core/... ./pkg/... ./builtin/...` 全绿 |
 | **M5.2 局域网群聊（Host 模式）** | `users` 统一用户表与 `sdk.UserSession`/`IdentityTokenVerifier` 扩展、`core/lanroom`（协议、内置 RoomHub、Peer 客户端、mDNS 发现）、`builtin/channel-lan-room`、迁移 `008`、视角投影与 `max_auto_hops` 熔断、三档策略与外发草稿确认 UI | 1. 本地模式自动生成稳定 `users` 身份，群聊消息与名片清晰展示 `display_name (user_name)` 与 `@handle`/项目归属；<br>2. 局域网 2–3 台电脑各绑定本机不同项目入群（至少混用 1 个 Owl Native + 1 个 ACP Runtime）；<br>3. `@` 同事 Owl 后仅在对方本机执行、审批弹在对方屏幕，且不暴露本地路径；<br>4. 连续互 `@` 超过 `max_auto_hops` 正确熔断暂停；<br>5. 房主解散房间后，所有节点本地群聊会话完整保留为只读历史，可手动删除 |
 | **M5.3 注册中心与中继演进** | `cmd/owl-registry`（支持按人/部门检索与可选企业 Token 核验的在线通讯录及入群推送）、前端注册中心设置与在线同事勾选建群；按需抽取 `cmd/owl-relay` | 配置同一注册中心后，同事 Owl 上线自动按 `user_id`/`user_name` 聚合可见、搜索同事勾选即可拉群无需手动复制 IP；接入 SSO/LDAP 时令牌校验防冒名生效；切换至独立 Relay 节点时群聊消息流与断线补拉 0 改动兼容 |
+
+---
+
+## 13. Phase 6：局域网多设备统一控制详细设计（Option B）
+
+### 13.1 总体拓扑与设计原则
+
+Owl 的桌面前端与纯 Go 微内核已天然通过 `/api/v1/*` + `/api/v1/events` 解耦。因此局域网多设备控制采用 **「本地内核作为统一 Hub 反向代理 + 远端 Owl 内置受鉴权 HTTP 服务」** 架构，零重写远端文件/Git/PTY/ACP 协议：
+
+```text
+  Owl Desktop UI (本机唯一前端，单一本机 SSE 通道)
+         │
+         │  本机请求: /api/v1/...
+         │  远端请求: /api/v1/hosts/{hostId}/api/v1/...
+         ▼
+  Local Owl Kernel (core/hosts/ Manager)
+    ├── Local Services (本机项目/会话/终端/Git/ACP)
+    ├── Reverse Proxy (/api/v1/hosts/{hostId}/api/v1/* → http://<lan-ip>:<port>/api/v1/*)
+    │     └── 自动注入 OS Keychain 中的 Bearer Token；支持 JSON / SSE / 206 Range / 大附件上传
+    ├── Background Host Monitor & SSE Relay
+    │     ├── 定时探活 /api/v1/app/info，维护 live | connecting | unverifiable | refused 状态机
+    │     └── 长连远端 /api/v1/events，将远端事件附带 host_id 转发至本机 EventBus
+    └── Remote Owl Instance (macOS / Windows / Linux)
+          └── LocalRemoteServer (0.0.0.0:<port>, 默认关闭)
+                └── 强制 Bearer Token 常量时间校验 → 复用同一套 kernel.NewHTTPMiddleware(k)
+```
+
+**四大安全与边界红线**：
+1. **默认关闭、显式开启**：被控端局域网服务默认关闭，仅在用户主动在「设置 → 远程设备」打开开关或以 `--remote-enable` 启动无头模式时监听；
+2. **令牌零明文落盘**：本机被控令牌（`remote_host:local_access_token`）与已配对远端令牌（`remote_host:peer:<id>:token`）一律仅存 OS Keychain（`SecretStore`），SQLite `remote_hosts` 仅存非敏感元数据；支持一键重置令牌使旧连接立即变为 `refused`；
+3. **严格执行主机边界**：未知、已禁用、断连或鉴权失败的 `hostId` 代理直接返回 `404`/`502`/`401`，**绝不回退到本机内核执行**；
+4. **单层代理防循环**：被控端收到来自远端的 `/api/v1/hosts/*` 嵌套代理请求时拒绝二次转发，防止设备 A → B → A 环形递归。
+
+### 13.2 数据模型与迁移（`010_remote_hosts.sql`）
+
+```sql
+CREATE TABLE IF NOT EXISTS remote_hosts (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    base_url     TEXT NOT NULL,
+    platform     TEXT NOT NULL DEFAULT '',
+    hostname     TEXT NOT NULL DEFAULT '',
+    app_version  TEXT NOT NULL DEFAULT '',
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_remote_hosts_sort ON remote_hosts(sort_order ASC, created_at ASC);
+```
+
+本机被控服务开关与端口存放在 `app_settings`（键 `remote_host_server_config`，仅含 `{ enabled, port, display_name }`，不含令牌）。
+
+### 13.3 配对串格式（`owl-host://`）
+
+被控端开启局域网控制后，自动扫描本机非回环私网 IPv4 地址（优先 `192.168.*` / `10.*` / `172.16-31.*` / Tailscale `100.*`），生成一键可复制配对串：
+
+```text
+owl-host://<base64url(JSON)>
+payload = { "v": 1, "name": "Office-Mac", "url": "http://192.168.1.50:18422", "token": "<32-byte-hex>" }
+```
+
+主控端「添加设备」支持直接粘贴 `owl-host://...` 一键解析建连，也支持手动填写名称、地址（`http://ip:port`）与访问令牌。
+
+### 13.4 后端 REST 与反向代理接口（`core/kernel/routes_hosts.go`）
+
+| 路由 | 作用 |
+| :--- | :--- |
+| `GET /api/v1/hosts/local-server` | 查询本机被控服务状态（开启/端口/局域网地址列表/配对串，注：配对串仅限本机界面调用，远端代理请求屏蔽令牌字段） |
+| `PUT /api/v1/hosts/local-server` | 启停本机局域网被控服务、修改端口与设备展示名（热生效免重启） |
+| `POST /api/v1/hosts/local-server/rotate-token` | 立即轮换本机访问令牌，吊销旧主控端 |
+| `GET /api/v1/hosts` | 列出所有已配对远端设备及其实时连通状态（`live` / `connecting` / `unverifiable` / `refused`）、延迟与最近错误 |
+| `POST /api/v1/hosts` | 通过配对串或手动参数添加远端设备（入库前立即探活校验） |
+| `PATCH /api/v1/hosts/:id` | 重命名、启停、更新地址或新令牌 |
+| `DELETE /api/v1/hosts/:id` | 解绑设备并清除 OS Keychain 中对应令牌 |
+| `POST /api/v1/hosts/:id/probe` | 主动触发探活与 SSE 重连 |
+| `ANY /api/v1/hosts/:id/api/v1/*path` | 透明反向代理全部远端 API（自动注入 Bearer Token，支持 SSE 与 Range 流） |
+| `GET /api/v1/system/browse-dirs?path=...` | 跨平台安全目录列表接口（供主控端为远端设备新建/挂载项目时浏览远端目录，兼容 macOS / Linux / Windows 盘符） |
+
+### 13.5 前端 Option B 多设备聚合架构
+
+1. **主机路由感知 API 客户端（`frontend/src/api/client.ts`）**：
+   * `localApiUrl(path)`：始终指向本机内核（设备管理、配对、窗口操作、本地保存对话框）；
+   * `hostApiUrl(path, hostIdOverride?)`：`local` 走 `/api/v1/...`，远端走 `/api/v1/hosts/<hostId>/api/v1/...`；
+   * `SSE_NAMED_EVENTS` 同步注册 `host.status_changed` 与 `host.event`，单条 SSE 实时承接全机群事件。
+2. **多设备快照与上下文切换（`frontend/src/store/useOwlStore.ts`）**：
+   * 维护 `activeHostId`（`'local'` 或远端 `hostId`）、`remoteHosts`、`localServerStatus` 以及 `hostSnapshots[hostId]`（缓存各设备的 `workspaces / sessions / agentRuntimes / pendingApprovals / lanRooms`）；
+   * 当点击侧边栏中任意设备下的项目或会话时，调用 `switchActiveHost(hostId)` 原子切换 `activeHostId` 与 `client.ts` 路由前缀，拉取并绑定该设备的完整工作台上下文（聊天、ACP 引擎与模型、文件树、Git/SVN、远程 PTY 终端、审批、Skill/MCP/记忆/定时任务），输入框草稿亦按 `hostId` 隔离不串话；
+   * 远端非当前激活设备的 SSE 事件（`session.updated`、`approval.requested` 等）后台静默更新对应 `hostSnapshots[hostId]` 并弹出跨机审批提醒。
+3. **Option B 统一侧边栏与远端目录浏览（`SessionSidebar.tsx`、`RemoteHostModal.tsx`、`RemoteHostsTab.tsx`）**：
+   * 左侧侧边栏按设备分组一屏展开 `💻 本机` 与各 `🖥 远端设备`（含在线状态点、OS 徽标、待审批计数与设备快捷操作），远端项目与会话完整展示该设备上的 Codex / Claude Code / Owl Native 图标；
+   * 在远端设备下新建项目或挂载目录时，自动提供可视化**远端目录浏览器**（兼容 Windows 盘符与 Unix 路径）+ 手动路径输入；
+   * 主工作区顶部在操控远端设备时显示清晰的主机身份胶囊（在线/断连提示与一键切回本机）。
+
+### 13.6 Phase 6 里程碑划分
+
+| 里程碑 | 核心交付 |
+| :--- | :--- |
+| **M6.1 后端被控服务与多主机代理内核** | `010_remote_hosts.sql`、`core/hosts/`（`server.go` / `manager.go` / `browse.go` / `hosts_test.go`）、`routes_hosts.go` / `services_hosts.go`、`--remote-enable` / `--remote-port` CLI 参数、双节点全链路纯 Go 单测与竞态测试 |
+| **M6.2 前端多主机路由与 Store 聚合** | `client.ts` 主机路由与 SSE 白名单、`useOwlStore.ts` `activeHostId` / `hostSnapshots` / 跨机 SSE 与审批通知 |
+| **M6.3 Option B 一屏聚合侧边栏与配对 UI** | `SessionSidebar.tsx` 多设备分组树与远端目录浏览器、`RemoteHostModal.tsx`、`RemoteHostsTab.tsx`（本机被控开关/配对串/令牌轮换 + 远端列表）、`ChatWorkspace.tsx` 远端主机顶栏胶囊、全量双语 i18n 与三平台验收 |

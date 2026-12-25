@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Bot,
   Cpu,
+  Monitor,
   Radio,
   SlidersHorizontal,
   ArrowLeftRight,
@@ -10,12 +11,14 @@ import {
   Lock,
   Info,
 } from 'lucide-react';
+import { LOCAL_HOST_ID } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import { useSlotEntries } from '../slots/registry';
 import { SlotHost } from '../slots/SlotHost';
 import { ModelsSettingsTab } from './settings/ModelsSettingsTab';
 import { AgentRuntimesTab } from './settings/AgentRuntimesTab';
 import { ChannelsSettingsTab } from './settings/ChannelsSettingsTab';
+import { RemoteHostsTab } from './settings/RemoteHostsTab';
 import { RuntimeSettingsTab } from './settings/RuntimeSettingsTab';
 import { PortabilityTab } from './settings/PortabilityTab';
 import { DiagnosticsTab } from './settings/DiagnosticsTab';
@@ -24,6 +27,7 @@ type BuiltinSettingsTab =
   | 'models'
   | 'agent_runtimes'
   | 'channels'
+  | 'remote_hosts'
   | 'runtime'
   | 'portability'
   | 'diagnostics';
@@ -32,8 +36,15 @@ export const SettingsView: React.FC = () => {
   const { t } = useTranslation();
   const appInfo = useOwlStore((s) => s.appInfo);
   const config = useOwlStore((s) => s.config);
+  const activeHostId = useOwlStore((s) => s.activeHostId);
+  const remoteHosts = useOwlStore((s) => s.remoteHosts);
+  const switchActiveHost = useOwlStore((s) => s.switchActiveHost);
   const activeTab = useOwlStore((s) => s.settingsTab);
   const setActiveTab = useOwlStore((s) => s.setSettingsTab);
+  const activeRemoteHost =
+    activeHostId !== LOCAL_HOST_ID
+      ? remoteHosts.find((h) => h.id === activeHostId) ?? null
+      : null;
 
   // Only surface renderable plugin settings pages (iframe / declarative), excluding native
   // metadata-only registrations such as `builtin.settings.core`.
@@ -57,6 +68,11 @@ export const SettingsView: React.FC = () => {
       icon: <Bot className="h-4 w-4" />,
     },
     { id: 'channels', label: t('settings.tabChannels'), icon: <Radio className="h-4 w-4" /> },
+    {
+      id: 'remote_hosts',
+      label: t('settings.tabRemoteHosts'),
+      icon: <Monitor className="h-4 w-4" />,
+    },
     {
       id: 'portability',
       label: t('settings.tabPortability'),
@@ -153,14 +169,32 @@ export const SettingsView: React.FC = () => {
       {/* Main settings content */}
       <main className="flex-1 overflow-y-auto p-6">
         <div
-          key={activeTab}
+          key={`${activeHostId}:${activeTab}`}
           className={`owl-view-enter ${
             activeTab === 'diagnostics' ? 'mx-auto max-w-6xl' : 'mx-auto max-w-4xl'
           }`}
         >
+          {activeRemoteHost && activeTab !== 'remote_hosts' && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <Monitor className="h-4 w-4 shrink-0 text-amber-500" />
+                <span className="truncate font-medium">
+                  {t('hosts.remoteSettingsBanner', { name: activeRemoteHost.name })}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void switchActiveHost(LOCAL_HOST_ID)}
+                className="shrink-0 rounded-lg border border-amber-500/40 bg-canvas/80 px-2.5 py-1 text-xs font-medium text-ink hover:bg-canvas transition-colors"
+              >
+                {t('hosts.switchBackLocalSettings')}
+              </button>
+            </div>
+          )}
           {activeTab === 'models' && <ModelsSettingsTab />}
           {activeTab === 'agent_runtimes' && <AgentRuntimesTab />}
           {activeTab === 'channels' && <ChannelsSettingsTab />}
+          {activeTab === 'remote_hosts' && <RemoteHostsTab />}
           {activeTab === 'runtime' && <RuntimeSettingsTab />}
           {activeTab === 'portability' && <PortabilityTab />}
           {activeTab === 'diagnostics' && <DiagnosticsTab />}

@@ -56,6 +56,7 @@ type Services struct {
 	Runtimes    *RuntimeService
 	Users       *UserService
 	LANRooms    *LANRoomService
+	Hosts       *HostService
 }
 
 // Services constructs all service facades sharing the same underlying Kernel instance.
@@ -85,6 +86,7 @@ func (k *Kernel) Services() *Services {
 		Runtimes:    runtimes,
 		Users:       NewUserService(k),
 		LANRooms:    NewLANRoomService(k),
+		Hosts:       NewHostService(k),
 	}
 }
 
@@ -118,6 +120,7 @@ type AppInfo struct {
 	PluginsDir     string               `json:"plugins_dir"`
 	OS             string               `json:"os"`
 	Arch           string               `json:"arch"`
+	Hostname       string               `json:"hostname,omitempty"`
 	GoVersion      string               `json:"go_version"`
 	LogLevel       string               `json:"log_level"`
 	BuiltinPlugins []string             `json:"builtin_plugins"`
@@ -147,6 +150,7 @@ func (s *AppService) GetAppInfo() AppInfo {
 	if s.k.Logging != nil {
 		logLevel = s.k.Logging.Level()
 	}
+	hostname, _ := os.Hostname()
 	return AppInfo{
 		AppName:        cfg.AppName,
 		AppID:          cfg.AppID,
@@ -155,6 +159,7 @@ func (s *AppService) GetAppInfo() AppInfo {
 		PluginsDir:     s.k.PluginsDir,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
+		Hostname:       strings.TrimSpace(hostname),
 		GoVersion:      runtime.Version(),
 		LogLevel:       logLevel,
 		BuiltinPlugins: append([]string(nil), cfg.BuiltinPlugins...),

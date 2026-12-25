@@ -443,6 +443,26 @@
   * 新增 [RuntimeBrandIcon.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/RuntimeBrandIcon.tsx)（沉浸式无边框矢量 Owl 图标 + `stablyai/orca` 开源官方 Claude / OpenAI / OpenCode SVG 及 Gemini / DeepSeek 等离线 PNG），全面应用于设置页、品牌自适应底色的引擎切换器及侧边栏全量会话列表。
 * **验收**：前端 `tsc -b && vite build` 0 错误、UI 红线 0 违规、中英 i18n **1227/1227** 键对称；三平台 `go vet` 0 告警；全部 **30 个含测 Go 包** `CGO_ENABLED=0 go test -count=1` 与 `-race` 零竞态通过，macOS 桌面二进制编译通过。
 
+### M5.2.3 内置免费 AnySearch、会话草稿隔离、随时问解耦与设置优化（✅ 2026-12-25 完成，`2b78d0d`）
+
+* **会话草稿按会话隔离**：[useOwlStore.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/store/useOwlStore.ts)、[ChatWorkspace.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/ChatWorkspace.tsx) 与 [LANRoomView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/LANRoomView.tsx) 按会话独立保存与恢复未发送文本、附加路径、已选技能与待上传图片，切会话或切设置页不串话不丢失。
+* **内置免费 `web_search`（AnySearch）**：新增 [web_search.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/tools/web_search.go) 与 [web_search_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/tools/web_search_test.go)，零配置直连 AnySearch 免费匿名端点（支持 `ANYSEARCH_API_KEY` 与代理），覆盖纯对话、项目任务与 `research` 子智能体。
+* **随时问模型独立配置与角色提示优化**：[quick_ask.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/quick_ask.go) 彻底解耦主会话/ACP `model_override`，按 `QuickAskModel > LightModel > PrimaryModel` 解析；新增 [tooltip.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/ui/tooltip.tsx) 将模型角色用途收拢至标题旁 `?` 悬停浮现；[SettingsView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/SettingsView.tsx) 将「外观与运行时」调至第一位。
+
+---
+
+## Phase 6：局域网多设备统一控制（Option B 一屏聚合）（✅ 2026-12-25 全部完成）
+
+| 里程碑 | 状态 | 核心产物摘要 |
+| :--- | :---: | :--- |
+| **M6.1：后端局域网被控服务与多主机 Hub 代理** | ✅ 已完成 | [010_remote_hosts.sql](file:///Users/wangqi/CodeProject/AIProject/Owl/core/storage/migrations/010_remote_hosts.sql)、[core/hosts/](file:///Users/wangqi/CodeProject/AIProject/Owl/core/hosts/manager.go)（默认关闭的受鉴权局域网服务 `server.go`、Keychain 令牌与 `owl-host://` 配对串、令牌轮换即刻吊销 SSE、严格主机边界反向代理、跨机 SSE 聚合与 `live/connecting/unverifiable/refused` 状态机、跨平台安全目录浏览 `browse.go`）、[routes_hosts.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/routes_hosts.go)、[services_hosts.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/services_hosts.go)、`--remote-enable`/`--remote-port` CLI 参数与双节点端到端测试（[hosts_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/hosts/hosts_test.go)、[hosts_integration_test.go](file:///Users/wangqi/CodeProject/AIProject/Owl/core/kernel/hosts_integration_test.go)） |
+| **M6.2：前端多主机 API 路由与 Store 聚合** | ✅ 已完成 | [client.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/api/client.ts) `localApiUrl`/`hostApiUrl` 双轨路由与 `host.status_changed`/`host.event` SSE 注册；[useOwlStore.ts](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/store/useOwlStore.ts) `activeHostId` / `hostSnapshots` 原子切换、跨机事件隔离、跨机待审批弹窗提醒与按主机隔离的输入框草稿 |
+| **M6.3：Option B 多设备聚合侧边栏、配对与设置 UI** | ✅ 已完成 | [SessionSidebar.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/SessionSidebar.tsx) 一屏展示「本机 + 全部已配对设备」分组树（含每设备独立引擎图标、长按拖动排序、断连保留快照与快捷重连）、[RemoteDirPicker.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/RemoteDirPicker.tsx) 远端目录浏览器（兼容 Unix 与 Windows 盘符）、[RemoteHostModal.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/RemoteHostModal.tsx) 一键配对/共享弹窗、[RemoteHostsTab.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/settings/RemoteHostsTab.tsx) 远程设备设置页、[ChatWorkspace.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/ChatWorkspace.tsx)/[DetailsPanel.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/DetailsPanel.tsx)/[StatusBar.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/components/StatusBar.tsx)/[SettingsView.tsx](file:///Users/wangqi/CodeProject/AIProject/Owl/frontend/src/views/SettingsView.tsx) 远端主机身份提示与切回本机 |
+
+* **整体验证结果**：
+  * 前端：`tsc -b && vite build` **0 错误**（1.90s）；UI 红线检查 **0 违规**；中英 i18n **1318 / 1318** 键 100% 对称（0 缺失）。
+  * 后端：三平台 `go vet`（macOS 桌面 + Windows `CGO_ENABLED=0` + Linux 无头 `CGO_ENABLED=0`）**0 告警**；全部 **31 个含测 Go 包** `CGO_ENABLED=0 go test -count=1` 全绿；14 个核心并发包 `-race` 零数据竞争；macOS 原生桌面二进制编译通过。
+
 ---
 
 ## 下一阶段预览（Phase 5C & Phase 4）

@@ -12,9 +12,10 @@ import {
   Database,
   RefreshCw,
   Bell,
+  Monitor,
 } from 'lucide-react';
 import { useOwlStore } from '../store/useOwlStore';
-import { owlApi } from '../api/client';
+import { LOCAL_HOST_ID, owlApi } from '../api/client';
 import { SlotHost } from '../slots/SlotHost';
 import { ModelSwitcherPopover, resolveSessionProviderAndModel } from './ModelSwitcherPopover';
 import { formatLatencyMs, formatPercent, formatTokenCount } from '../utils/format';
@@ -23,6 +24,9 @@ export const StatusBar: React.FC = () => {
   const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
   const appInfo = useOwlStore((s) => s.appInfo);
+  const activeHostId = useOwlStore((s) => s.activeHostId);
+  const remoteHosts = useOwlStore((s) => s.remoteHosts);
+  const switchActiveHost = useOwlStore((s) => s.switchActiveHost);
   const sessions = useOwlStore((s) => s.sessions);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
   const sessionStatsById = useOwlStore((s) => s.sessionStatsById);
@@ -94,6 +98,11 @@ export const StatusBar: React.FC = () => {
   const liveTtft = activeStream?.firstTokenMs || activeStats?.last_first_token_ms || 0;
   const isStreaming = Boolean(activeStream);
 
+  const activeRemoteHost =
+    activeHostId !== LOCAL_HOST_ID
+      ? remoteHosts.find((h) => h.id === activeHostId) ?? null
+      : null;
+
   return (
     <footer
       onDoubleClick={(e) => {
@@ -103,8 +112,19 @@ export const StatusBar: React.FC = () => {
       }}
       className="flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-rail px-3.5 text-xs text-ink-secondary select-none"
     >
-      {/* Left: Model + Real-time Telemetry + Activity Counters */}
+      {/* Left: Active Host Badge + Model + Real-time Telemetry + Activity Counters */}
       <div className="flex items-center gap-3 min-w-0 overflow-x-auto">
+        {activeRemoteHost && (
+          <button
+            type="button"
+            onClick={() => void switchActiveHost(LOCAL_HOST_ID)}
+            title={t('hosts.backToLocal')}
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition-colors shrink-0"
+          >
+            <Monitor className="h-3 w-3" />
+            <span className="max-w-[110px] truncate">{activeRemoteHost.name}</span>
+          </button>
+        )}
         {activeSession ? (
           <ModelSwitcherPopover
             sessionId={activeSession.id}

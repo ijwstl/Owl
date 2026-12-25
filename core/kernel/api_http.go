@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/owl-agent/owl/core/hosts"
 	"github.com/owl-agent/owl/core/lanroom"
 	"github.com/owl-agent/owl/core/memory"
 	"github.com/owl-agent/owl/core/schedule"
@@ -45,6 +46,10 @@ func NewHTTPMiddleware(k *Kernel) func(http.Handler) http.Handler {
 			rawPath := r.URL.Path
 			if strings.HasPrefix(rawPath, "/plugins/") {
 				servePluginAsset(k, w, r)
+				return
+			}
+			if hostID, subPath, ok := parseHostProxyPath(rawPath); ok {
+				serveHostProxy(k, w, r, hostID, subPath)
 				return
 			}
 			if rawPath == "/api/v1/events" {
@@ -90,6 +95,7 @@ func buildAPIEngine(k *Kernel, svc *Services) *gin.Engine {
 	registerChannelRoutes(v1, svc)
 	registerRuntimeRoutes(v1, svc)
 	registerLANRoomRoutes(v1, svc)
+	registerHostRoutes(v1, svc)
 
 	engine.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
@@ -313,9 +319,14 @@ func serveSSE(k *Kernel, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	isRemote := hosts.IsRemoteRequest(r.Context())
 	sessionFilter := strings.TrimSpace(r.URL.Query().Get("session_id"))
 	eventsCh := make(chan session.BusEvent, sseBufferSize)
 	unsub := k.Bus.Subscribe(sessionFilter, func(evt session.BusEvent) {
+		// Never forward local fleet host.* events out over the LAN remote-control server.
+		if isRemote && strings.HasPrefix(evt.Type, "host.") {
+			return
+		}
 		select {
 		case eventsCh <- evt:
 		default:
@@ -414,8 +425,15 @@ func httpStatusForError(err error) int {
 	case errors.Is(err, sdk.ErrConfigLocked),
 		errors.Is(err, sdk.ErrUnauthorizedOperator),
 		errors.Is(err, sdk.ErrProtectedMemoryFile),
-		errors.Is(err, ErrPreviewOutsideWorkspace):
+		errors.Is(err, ErrPreviewOutsideWorkspace),
+		errors.Is(err, hosts.ErrNestedProxyForbidden):
 		return http.StatusForbidden
+	case errors.Is(err, hosts.ErrHostUnauthorized):
+		return http.StatusUnauthorized
+	case errors.Is(err, hosts.ErrHostDisabled):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, hosts.ErrHostUnreachable):
+		return http.StatusBadGateway
 	case errors.Is(err, lanroom.ErrHandleConflict):
 		return http.StatusConflict
 	case errors.Is(err, sdk.ErrNotFound),

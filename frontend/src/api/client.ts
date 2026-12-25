@@ -12,7 +12,9 @@ import type {
   ChannelView,
   ComposedPrompt,
   CreateLANRoomInput,
+  CreateRemoteHostInput,
   CreateScheduledTaskInput,
+  DirBrowseResult,
   EffectiveConfig,
   FilePreviewResult,
   ImportDiff,
@@ -23,6 +25,8 @@ import type {
   LANRoomAttachment,
   LANRoomDetailView,
   LANRoomRecord,
+  LocalRemoteServerConfig,
+  LocalRemoteServerStatus,
   LogEntry,
   LogFilter,
   MarketInstallResult,
@@ -44,6 +48,7 @@ import type {
   PluginRecord,
   PluginSlotDescriptor,
   ProviderTestResult,
+  RemoteHostView,
   RemoteModelMeta,
   RetrievalReindexResult,
   RetrievalStats,
@@ -69,6 +74,7 @@ import type {
   ToolMetadata,
   TraySnapshot,
   UpdateChannelInput,
+  UpdateRemoteHostInput,
   UpdateScheduledTaskInput,
   UploadedAttachment,
   UsageRange,
@@ -173,17 +179,55 @@ export class OwlApiError extends Error {
   }
 }
 
+export const LOCAL_HOST_ID = 'local';
+
+let activeApiHostId = LOCAL_HOST_ID;
+
+export function setActiveApiHost(hostId: string): void {
+  activeApiHostId = hostId?.trim() || LOCAL_HOST_ID;
+}
+
+export function getActiveApiHost(): string {
+  return activeApiHostId;
+}
+
 const API_BASE =
   (typeof window !== 'undefined' && window.__OWL_API_BASE__) ||
   (import.meta.env.VITE_OWL_API_BASE as string | undefined) ||
   '';
 
-function apiUrl(path: string): string {
+export function localApiUrl(path: string): string {
   if (path.startsWith('http://') || path.startsWith('https://')) return path;
   return `${API_BASE}${path}`;
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+export function hostApiUrl(path: string, hostIdOverride?: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  const targetHost = (hostIdOverride ?? activeApiHostId)?.trim() || LOCAL_HOST_ID;
+  if (targetHost === LOCAL_HOST_ID) {
+    return `${API_BASE}${path}`;
+  }
+  if (path.startsWith('/api/v1')) {
+    return `${API_BASE}/api/v1/hosts/${encodeURIComponent(targetHost)}${path}`;
+  }
+  return `${API_BASE}${path}`;
+}
+
+interface RequestRouteOpts {
+  hostId?: string;
+  localOnly?: boolean;
+}
+
+function apiUrl(path: string, opts?: RequestRouteOpts): string {
+  if (opts?.localOnly) return localApiUrl(path);
+  return hostApiUrl(path, opts?.hostId);
+}
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  routeOpts?: RequestRouteOpts
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -191,7 +235,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
 
   let res: Response;
   try {
-    res = await fetch(apiUrl(path), { ...init, headers });
+    res = await fetch(apiUrl(path, routeOpts), { ...init, headers });
   } catch {
     throw new OwlApiError('无法连接到 Owl 后端服务，请确认内核正在运行', {
       status: 0,
@@ -238,10 +282,14 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   return (await res.text()) as unknown as T;
 }
 
-async function requestText(path: string, init: RequestInit = {}): Promise<string> {
+async function requestText(
+  path: string,
+  init: RequestInit = {},
+  routeOpts?: RequestRouteOpts
+): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(apiUrl(path), init);
+    res = await fetch(apiUrl(path, routeOpts), init);
   } catch {
     throw new OwlApiError('无法连接到 Owl 后端服务', { status: 0, isOffline: true });
   }
@@ -252,10 +300,14 @@ async function requestText(path: string, init: RequestInit = {}): Promise<string
   return res.text();
 }
 
-async function requestBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+async function requestBlob(
+  path: string,
+  init: RequestInit = {},
+  routeOpts?: RequestRouteOpts
+): Promise<Blob> {
   let res: Response;
   try {
-    res = await fetch(apiUrl(path), init);
+    res = await fetch(apiUrl(path, routeOpts), init);
   } catch {
     throw new OwlApiError('无法连接到 Owl 后端服务', { status: 0, isOffline: true });
   }
@@ -317,7 +369,7 @@ export async function saveTextFile(
   content: string,
   opts?: { title?: string; mimeType?: string }
 ): Promise<SaveFileResult> {
-  const resp = await fetch(apiUrl('/api/v1/system/save-file'), {
+  const resp = await fetch(localApiUrl('/api/v1/system/save-file'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -353,46 +405,77 @@ export async function saveTextFile(
 
 export const owlApi = {
   // App & Config
-  getAppInfo(): Promise<AppInfo> {
-    return requestJson<AppInfo>('/api/v1/app/info');
+  getAppInfo(hostId?: string): Promise<AppInfo> {
+    return requestJson<AppInfo>('/api/v1/app/info', {}, hostId ? { hostId } : undefined);
   },
 
-  getConfig(): Promise<EffectiveConfig> {
-    return requestJson<EffectiveConfig>('/api/v1/config');
+  getConfig(hostId?: string): Promise<EffectiveConfig> {
+    return requestJson<EffectiveConfig>('/api/v1/config', {}, hostId ? { hostId } : undefined);
   },
 
-  patchConfig(patch: Record<string, unknown>): Promise<EffectiveConfig> {
-    return requestJson<EffectiveConfig>('/api/v1/config', {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
+  patchConfig(patch: Record<string, unknown>, hostId?: string): Promise<EffectiveConfig> {
+    return requestJson<EffectiveConfig>(
+      '/api/v1/config',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+      hostId ? { hostId } : undefined
+    );
+  },
+
+  patchLocalConfig(patch: Record<string, unknown>): Promise<EffectiveConfig> {
+    return requestJson<EffectiveConfig>(
+      '/api/v1/config',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+      { localOnly: true }
+    );
+  },
+
+  browseDirs(path?: string, hostId?: string): Promise<DirBrowseResult> {
+    return requestJson<DirBrowseResult>(
+      `/api/v1/system/browse-dirs${qs({ path: path ?? '' })}`,
+      {},
+      hostId ? { hostId } : undefined
+    );
   },
 
   async pickDirectories(opts?: { title?: string; multiple?: boolean }): Promise<string[]> {
-    const res = await requestJson<{ paths?: string[] }>('/api/v1/system/pick-directories', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: opts?.title ?? '',
-        multiple: opts?.multiple ?? true,
-      }),
-    });
+    const res = await requestJson<{ paths?: string[] }>(
+      '/api/v1/system/pick-directories',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: opts?.title ?? '',
+          multiple: opts?.multiple ?? true,
+        }),
+      },
+      { localOnly: true }
+    );
     return Array.isArray(res?.paths) ? res.paths : [];
   },
 
   async pickFiles(opts?: { title?: string; multiple?: boolean }): Promise<string[]> {
-    const res = await requestJson<{ paths?: string[] }>('/api/v1/system/pick-files', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: opts?.title ?? '',
-        multiple: opts?.multiple ?? true,
-      }),
-    });
+    const res = await requestJson<{ paths?: string[] }>(
+      '/api/v1/system/pick-files',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: opts?.title ?? '',
+          multiple: opts?.multiple ?? true,
+        }),
+      },
+      { localOnly: true }
+    );
     return Array.isArray(res?.paths) ? res.paths : [];
   },
 
   async setWindowTheme(theme: 'dark' | 'light'): Promise<void> {
     try {
-      await fetch(apiUrl('/api/v1/system/theme'), {
+      await fetch(localApiUrl('/api/v1/system/theme'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ theme }),
@@ -404,7 +487,7 @@ export const owlApi = {
 
   async toggleWindowMaximize(): Promise<void> {
     try {
-      await fetch(apiUrl('/api/v1/system/toggle-maximize'), {
+      await fetch(localApiUrl('/api/v1/system/toggle-maximize'), {
         method: 'POST',
       });
     } catch {
@@ -413,43 +496,66 @@ export const owlApi = {
   },
 
   async dispatchTrayAction(action: string, target?: string): Promise<void> {
-    await requestJson<{ ok: boolean }>('/api/v1/system/tray-action', {
-      method: 'POST',
-      body: JSON.stringify({ action, target: target ?? '' }),
-    });
+    await requestJson<{ ok: boolean }>(
+      '/api/v1/system/tray-action',
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, target: target ?? '' }),
+      },
+      { localOnly: true }
+    );
   },
 
   async openDevTools(): Promise<{ ok: boolean; opened: boolean }> {
-    return requestJson<{ ok: boolean; opened: boolean }>('/api/v1/system/open-devtools', {
-      method: 'POST',
-    });
+    return requestJson<{ ok: boolean; opened: boolean }>(
+      '/api/v1/system/open-devtools',
+      {
+        method: 'POST',
+      },
+      { localOnly: true }
+    );
   },
 
   // Workspaces
-  async listWorkspaces(): Promise<Workspace[]> {
-    const res = await requestJson<Workspace[] | { items?: Workspace[] }>('/api/v1/workspaces');
+  async listWorkspaces(hostId?: string): Promise<Workspace[]> {
+    const res = await requestJson<Workspace[] | { items?: Workspace[] }>(
+      '/api/v1/workspaces',
+      {},
+      hostId ? { hostId } : undefined
+    );
     return unwrapList(res);
   },
 
-  async reorderWorkspaces(workspaceIds: string[]): Promise<Workspace[]> {
-    const res = await requestJson<Workspace[] | { items?: Workspace[] }>('/api/v1/workspaces/reorder', {
-      method: 'PATCH',
-      body: JSON.stringify({ workspace_ids: workspaceIds }),
-    });
+  async reorderWorkspaces(workspaceIds: string[], hostId?: string): Promise<Workspace[]> {
+    const res = await requestJson<Workspace[] | { items?: Workspace[] }>(
+      '/api/v1/workspaces/reorder',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ workspace_ids: workspaceIds }),
+      },
+      hostId ? { hostId } : undefined
+    );
     return unwrapList(res);
   },
 
-  createWorkspace(input: {
-    name: string;
-    description?: string;
-    paths?: { path: string; readonly?: boolean }[];
-    memory_enabled?: boolean;
-    memory_storage_mode?: MemoryStorageMode;
-  }): Promise<Workspace> {
-    return requestJson<Workspace>('/api/v1/workspaces', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
+  createWorkspace(
+    input: {
+      name: string;
+      description?: string;
+      paths?: { path: string; readonly?: boolean }[];
+      memory_enabled?: boolean;
+      memory_storage_mode?: MemoryStorageMode;
+    },
+    hostId?: string
+  ): Promise<Workspace> {
+    return requestJson<Workspace>(
+      '/api/v1/workspaces',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+      hostId ? { hostId } : undefined
+    );
   },
 
   updateWorkspace(
@@ -474,14 +580,16 @@ export const owlApi = {
 
   addWorkspacePath(
     workspaceId: string,
-    input: { path: string; readonly?: boolean }
+    input: { path: string; readonly?: boolean },
+    hostId?: string
   ): Promise<WorkspacePath> {
     return requestJson<WorkspacePath>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/paths`,
       {
         method: 'POST',
         body: JSON.stringify(input),
-      }
+      },
+      hostId ? { hostId } : undefined
     );
   },
 
@@ -506,19 +614,28 @@ export const owlApi = {
     );
   },
 
-  deleteWorkspace(id: string): Promise<void> {
-    return requestJson<void>(`/api/v1/workspaces/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
+  deleteWorkspace(id: string, hostId?: string): Promise<void> {
+    return requestJson<void>(
+      `/api/v1/workspaces/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+      hostId ? { hostId } : undefined
+    );
   },
 
-  openWorkspaceFolder(id: string, pathId?: string): Promise<{ ok: boolean; path?: string }> {
+  openWorkspaceFolder(
+    id: string,
+    pathId?: string,
+    hostId?: string
+  ): Promise<{ ok: boolean; path?: string }> {
     return requestJson<{ ok: boolean; path?: string }>(
       `/api/v1/workspaces/${encodeURIComponent(id)}/open-folder`,
       {
         method: 'POST',
         body: JSON.stringify(pathId ? { path_id: pathId } : {}),
-      }
+      },
+      hostId ? { hostId } : undefined
     );
   },
 
@@ -724,17 +841,22 @@ export const owlApi = {
   },
 
   // Sessions
-  async listSessions(filter?: {
-    workspace_id?: string;
-    include_subagents?: boolean;
-    limit?: number;
-  }): Promise<Session[]> {
+  async listSessions(
+    filter?: {
+      workspace_id?: string;
+      include_subagents?: boolean;
+      limit?: number;
+    },
+    hostId?: string
+  ): Promise<Session[]> {
     const res = await requestJson<Session[] | { items?: Session[] }>(
       `/api/v1/sessions${qs({
         workspace_id: filter?.workspace_id,
         include_subagents: filter?.include_subagents,
         limit: filter?.limit,
-      })}`
+      })}`,
+      {},
+      hostId ? { hostId } : undefined
     );
     return unwrapList(res);
   },
@@ -757,11 +879,15 @@ export const owlApi = {
     return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}`);
   },
 
-  renameSession(id: string, title: string): Promise<Session> {
-    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/title`, {
-      method: 'PATCH',
-      body: JSON.stringify({ title }),
-    });
+  renameSession(id: string, title: string, hostId?: string): Promise<Session> {
+    return requestJson<Session>(
+      `/api/v1/sessions/${encodeURIComponent(id)}/title`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+      },
+      hostId ? { hostId } : undefined
+    );
   },
 
   setSessionIncognito(id: string, incognito: boolean): Promise<Session> {
@@ -792,11 +918,15 @@ export const owlApi = {
     });
   },
 
-  setSessionPinned(id: string, pinned: boolean): Promise<Session> {
-    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/pin`, {
-      method: 'PATCH',
-      body: JSON.stringify({ pinned }),
-    });
+  setSessionPinned(id: string, pinned: boolean, hostId?: string): Promise<Session> {
+    return requestJson<Session>(
+      `/api/v1/sessions/${encodeURIComponent(id)}/pin`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ pinned }),
+      },
+      hostId ? { hostId } : undefined
+    );
   },
 
   async searchSessions(q: string, limit = 30): Promise<SessionSearchHit[]> {
@@ -813,10 +943,14 @@ export const owlApi = {
     });
   },
 
-  deleteSession(id: string): Promise<void> {
-    return requestJson<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
+  deleteSession(id: string, hostId?: string): Promise<void> {
+    return requestJson<void>(
+      `/api/v1/sessions/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+      hostId ? { hostId } : undefined
+    );
   },
 
   rewindSession(
@@ -896,9 +1030,11 @@ export const owlApi = {
   },
 
   // Approvals
-  async listApprovals(sessionId?: string): Promise<ApprovalRecord[]> {
+  async listApprovals(sessionId?: string, hostId?: string): Promise<ApprovalRecord[]> {
     const res = await requestJson<ApprovalRecord[] | { items?: ApprovalRecord[] }>(
-      `/api/v1/approvals${qs({ session_id: sessionId })}`
+      `/api/v1/approvals${qs({ session_id: sessionId })}`,
+      {},
+      hostId ? { hostId } : undefined
     );
     return unwrapList(res);
   },
@@ -1261,10 +1397,12 @@ export const owlApi = {
     return unwrapList(res);
   },
 
-  // Plugins
+  // Plugins (UI slots & desktop shell themes live on the local Owl shell)
   async listPluginSlots(): Promise<PluginSlotDescriptor[]> {
     const res = await requestJson<PluginSlotDescriptor[] | { items?: PluginSlotDescriptor[] }>(
-      '/api/v1/plugins/slots'
+      '/api/v1/plugins/slots',
+      {},
+      { localOnly: true }
     );
     return unwrapList(res);
   },
@@ -1682,22 +1820,30 @@ export const owlApi = {
     });
   },
 
-  // Unified Plugin System (Phase 3)
+  // Unified Plugin System (Phase 3 - desktop UI slots & themes stay on local shell)
   async listPlugins(): Promise<PluginRecord[]> {
-    const res = await requestJson<PluginRecord[] | { items?: PluginRecord[] }>('/api/v1/plugins');
+    const res = await requestJson<PluginRecord[] | { items?: PluginRecord[] }>(
+      '/api/v1/plugins',
+      {},
+      { localOnly: true }
+    );
     return unwrapList(res);
   },
 
   async listActivePluginSlots(): Promise<ActivePluginSlot[]> {
     const res = await requestJson<ActivePluginSlot[] | { items?: ActivePluginSlot[] }>(
-      '/api/v1/plugins/active-slots'
+      '/api/v1/plugins/active-slots',
+      {},
+      { localOnly: true }
     );
     return unwrapList(res);
   },
 
   async listPluginThemes(): Promise<ActivePluginTheme[]> {
     const res = await requestJson<ActivePluginTheme[] | { items?: ActivePluginTheme[] }>(
-      '/api/v1/plugins/themes'
+      '/api/v1/plugins/themes',
+      {},
+      { localOnly: true }
     );
     return unwrapList(res);
   },
@@ -1840,9 +1986,11 @@ export const owlApi = {
   },
   // ---- Pluggable Agent Runtimes (Phase 5A: Native + ACP) ----
 
-  async listRuntimes(): Promise<AgentRuntimeView[]> {
+  async listRuntimes(hostId?: string): Promise<AgentRuntimeView[]> {
     const res = await requestJson<AgentRuntimeView[] | { items?: AgentRuntimeView[] }>(
-      '/api/v1/runtimes'
+      '/api/v1/runtimes',
+      {},
+      hostId ? { hostId } : undefined
     );
     return unwrapList(res);
   },
@@ -1886,9 +2034,11 @@ export const owlApi = {
     });
   },
 
-  async listLANRooms(): Promise<LANRoomRecord[]> {
+  async listLANRooms(hostId?: string): Promise<LANRoomRecord[]> {
     const res = await requestJson<LANRoomRecord[] | { items?: LANRoomRecord[] }>(
-      '/api/v1/lan-rooms'
+      '/api/v1/lan-rooms',
+      {},
+      hostId ? { hostId } : undefined
     );
     return unwrapList(res);
   },
@@ -2003,6 +2153,89 @@ export const owlApi = {
       }
     );
   },
+
+  // ---- Phase 6: LAN Multi-Device Fleet Control (always routed to local kernel) ----
+
+  getLocalRemoteServer(): Promise<LocalRemoteServerStatus> {
+    return requestJson<LocalRemoteServerStatus>(
+      '/api/v1/hosts/local-server',
+      {},
+      { localOnly: true }
+    );
+  },
+
+  updateLocalRemoteServer(cfg: LocalRemoteServerConfig): Promise<LocalRemoteServerStatus> {
+    return requestJson<LocalRemoteServerStatus>(
+      '/api/v1/hosts/local-server',
+      {
+        method: 'PUT',
+        body: JSON.stringify(cfg),
+      },
+      { localOnly: true }
+    );
+  },
+
+  rotateLocalRemoteToken(): Promise<LocalRemoteServerStatus> {
+    return requestJson<LocalRemoteServerStatus>(
+      '/api/v1/hosts/local-server/rotate-token',
+      {
+        method: 'POST',
+      },
+      { localOnly: true }
+    );
+  },
+
+  async listRemoteHosts(): Promise<RemoteHostView[]> {
+    const res = await requestJson<{ hosts?: RemoteHostView[] } | RemoteHostView[]>(
+      '/api/v1/hosts',
+      {},
+      { localOnly: true }
+    );
+    if (Array.isArray(res)) return res;
+    return Array.isArray(res?.hosts) ? res.hosts : [];
+  },
+
+  createRemoteHost(input: CreateRemoteHostInput): Promise<RemoteHostView> {
+    return requestJson<RemoteHostView>(
+      '/api/v1/hosts',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+      { localOnly: true }
+    );
+  },
+
+  updateRemoteHost(id: string, input: UpdateRemoteHostInput): Promise<RemoteHostView> {
+    return requestJson<RemoteHostView>(
+      `/api/v1/hosts/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+      { localOnly: true }
+    );
+  },
+
+  deleteRemoteHost(id: string): Promise<{ deleted: boolean }> {
+    return requestJson<{ deleted: boolean }>(
+      `/api/v1/hosts/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+      { localOnly: true }
+    );
+  },
+
+  probeRemoteHost(id: string): Promise<RemoteHostView> {
+    return requestJson<RemoteHostView>(
+      `/api/v1/hosts/${encodeURIComponent(id)}/probe`,
+      {
+        method: 'POST',
+      },
+      { localOnly: true }
+    );
+  },
 };
 
 // ---- Auto-reconnecting Real-time SSE Client ----
@@ -2028,6 +2261,8 @@ const SSE_NAMED_EVENTS = [
   'lan_room.updated',
   'lan_room.peer_updated',
   'lan_room.draft_pending',
+  'host.status_changed',
+  'host.event',
   'window.files_dropped',
   'app.navigate',
 ] as const;
@@ -2061,7 +2296,7 @@ export function subscribeOwlEvents(callbacks: EventStreamCallbacks): () => void 
   const connect = () => {
     if (closed) return;
     try {
-      source = new EventSource(apiUrl('/api/v1/events'));
+      source = new EventSource(localApiUrl('/api/v1/events'));
     } catch {
       scheduleReconnect();
       return;

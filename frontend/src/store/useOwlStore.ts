@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 import i18n, { getInitialLanguage, setAppLanguage } from '../i18n';
-import { owlApi, OwlApiError, saveTextFile } from '../api/client';
+import {
+  LOCAL_HOST_ID,
+  owlApi,
+  OwlApiError,
+  saveTextFile,
+  setActiveApiHost,
+} from '../api/client';
 import { slotRegistry } from '../slots/registry';
 import type { AttachedPathRef, InvokedSkillRef } from '../utils/messageRefs';
 
@@ -31,18 +37,23 @@ import type {
   DroppedFileItem,
   EffectiveConfig,
   FilePreviewTarget,
+  HostSidebarSnapshot,
   JobLogChunkPayload,
   JobPromoteAction,
   JobPromotePromptPayload,
   LANPeerCard,
   LANRoomDetailView,
   LANRoomRecord,
+  LocalRemoteServerConfig,
+  LocalRemoteServerStatus,
   MemoryCandidate,
   ModalRequest,
   NotificationItem,
   PluginRecord,
   PluginSlotDescriptor,
   PluginToastPayload,
+  RemoteEventRelay,
+  RemoteHostView,
   RemoteModelMeta,
   RightPanelTab,
   Session,
@@ -92,7 +103,36 @@ const pendingStreamDeltas = new Map<string, DeltaBatch>();
 const pendingJobLogChunks = new Map<string, string>();
 const inFlightCreateSessions = new Map<string, Promise<Session | null>>();
 let rafHandle: ReturnType<typeof setTimeout> | null = null;
+let hostSwitchEpoch = 0;
 const STREAM_FLUSH_INTERVAL_MS = 45;
+
+function makeEmptyHostSnapshot(hostId: string): HostSidebarSnapshot {
+  return {
+    hostId,
+    workspaces: [],
+    sessions: [],
+    agentRuntimes: [],
+    pendingApprovals: [],
+    lanRooms: [],
+    loadedAt: 0,
+  };
+}
+
+function patchHostSnapshot(
+  snapshots: Record<string, HostSidebarSnapshot>,
+  hostId: string,
+  patch: Partial<HostSidebarSnapshot>
+): Record<string, HostSidebarSnapshot> {
+  const prev = snapshots[hostId] ?? makeEmptyHostSnapshot(hostId);
+  return {
+    ...snapshots,
+    [hostId]: {
+      ...prev,
+      ...patch,
+      hostId,
+    },
+  };
+}
 
 function scheduleFrameFlush(flushFn: () => void): void {
   if (rafHandle !== null) return;
@@ -189,7 +229,16 @@ export interface OwlState {
   sseConnected: boolean;
   offlineError: string | null;
   appInfo: AppInfo | null;
+  localAppInfo: AppInfo | null;
   config: EffectiveConfig | null;
+
+  // Phase 6: LAN Multi-Device Fleet Control
+  activeHostId: string;
+  localServerStatus: LocalRemoteServerStatus | null;
+  remoteHosts: RemoteHostView[];
+  hostSnapshots: Record<string, HostSidebarSnapshot>;
+  remoteHostModalOpen: boolean;
+  remoteHostModalTab: 'add' | 'share';
 
   // Core Domain Entities
   workspaces: Workspace[];
@@ -256,6 +305,31 @@ export interface OwlState {
   pendingSearchJump: { sessionId: string; eventId?: string; query?: string } | null;
   filePreviewTarget: FilePreviewTarget | null;
   workspaceSettingsRevealTick: number;
+
+  // Actions: Phase 6 Multi-Device Fleet Control
+  refreshRemoteHosts: () => Promise<void>;
+  refreshLocalServerStatus: () => Promise<void>;
+  updateLocalServerConfig: (cfg: LocalRemoteServerConfig) => Promise<LocalRemoteServerStatus | null>;
+  rotateLocalServerToken: () => Promise<LocalRemoteServerStatus | null>;
+  refreshHostSnapshot: (hostId: string) => Promise<void>;
+  refreshAllHostSnapshots: () => Promise<void>;
+  switchActiveHost: (hostId: string) => Promise<void>;
+  selectHostSession: (hostId: string, sessionId: string) => Promise<void>;
+  startHostDraftSession: (
+    hostId: string,
+    opts?: {
+      mode?: SessionMode;
+      workspace_id?: string | null;
+      incognito?: boolean;
+    }
+  ) => Promise<void>;
+  reorderHostWorkspaces: (hostId: string, workspaceIds: string[]) => Promise<void>;
+  renameHostSession: (hostId: string, sessionId: string, title: string) => Promise<void>;
+  toggleHostSessionPinned: (hostId: string, sessionId: string, pinned: boolean) => Promise<void>;
+  deleteHostSession: (hostId: string, sessionId: string) => Promise<void>;
+  probeRemoteHost: (hostId: string) => Promise<RemoteHostView | null>;
+  openRemoteHostModal: (tab?: 'add' | 'share') => void;
+  closeRemoteHostModal: () => void;
 
   // Actions: Bootstrap & Connection
   bootstrap: () => Promise<void>;
@@ -393,7 +467,15 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   sseConnected: false,
   offlineError: null,
   appInfo: null,
+  localAppInfo: null,
   config: null,
+
+  activeHostId: LOCAL_HOST_ID,
+  localServerStatus: null,
+  remoteHosts: [],
+  hostSnapshots: {},
+  remoteHostModalOpen: false,
+  remoteHostModalTab: 'add',
 
   workspaces: [],
   sessions: [],
@@ -476,21 +558,26 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         agentRuntimes,
         userProfile,
         lanRooms,
+        remoteHosts,
+        localServerStatus,
       ] = await Promise.all([
-        owlApi.getAppInfo(),
-        owlApi.getConfig(),
-        owlApi.listWorkspaces(),
-        owlApi.listSessions(),
-        owlApi.listApprovals(),
+        owlApi.getAppInfo(LOCAL_HOST_ID),
+        owlApi.getConfig(LOCAL_HOST_ID),
+        owlApi.listWorkspaces(LOCAL_HOST_ID),
+        owlApi.listSessions(undefined, LOCAL_HOST_ID),
+        owlApi.listApprovals(undefined, LOCAL_HOST_ID),
         owlApi.listMemoryCandidates('pending').catch(() => [] as MemoryCandidate[]),
         owlApi.listPluginSlots().catch(() => [] as PluginSlotDescriptor[]),
         owlApi.listPlugins().catch(() => [] as PluginRecord[]),
         owlApi.listActivePluginSlots().catch(() => [] as ActivePluginSlot[]),
         owlApi.listPluginThemes().catch(() => [] as ActivePluginTheme[]),
-        owlApi.listRuntimes().catch(() => [] as AgentRuntimeView[]),
+        owlApi.listRuntimes(LOCAL_HOST_ID).catch(() => [] as AgentRuntimeView[]),
         owlApi.getUserProfile().catch(() => null as UserProfile | null),
-        owlApi.listLANRooms().catch(() => [] as LANRoomRecord[]),
+        owlApi.listLANRooms(LOCAL_HOST_ID).catch(() => [] as LANRoomRecord[]),
+        owlApi.listRemoteHosts().catch(() => [] as RemoteHostView[]),
+        owlApi.getLocalRemoteServer().catch(() => null as LocalRemoteServerStatus | null),
       ]);
+      setActiveApiHost(LOCAL_HOST_ID);
       slotRegistry.syncRemotePluginSlots(activePluginSlots);
 
       const pendingApprovals = approvals.filter((a) => a.status === 'pending');
@@ -523,11 +610,31 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       persistThemePreference(appliedTheme.effectiveThemeId, appliedTheme.effectiveBase);
       persistCustomThemeCSS(nextCustomCSS);
 
-      set({
+      const localSnapshot: HostSidebarSnapshot = {
+        hostId: LOCAL_HOST_ID,
+        workspaces,
+        sessions,
+        agentRuntimes,
+        pendingApprovals,
+        lanRooms,
+        loadedAt: Date.now(),
+        loading: false,
+        error: null,
+      };
+
+      set((s) => ({
         initializing: false,
         backendOnline: true,
         offlineError: null,
+        activeHostId: LOCAL_HOST_ID,
         appInfo,
+        localAppInfo: appInfo,
+        localServerStatus,
+        remoteHosts,
+        hostSnapshots: {
+          ...s.hostSnapshots,
+          [LOCAL_HOST_ID]: localSnapshot,
+        },
         config,
         workspaces,
         sessions,
@@ -546,7 +653,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         theme: appliedTheme.effectiveBase,
         activeThemeId: appliedTheme.effectiveThemeId,
         customThemeCSS: nextCustomCSS,
-      });
+      }));
 
       if (appInfo?.app_name && typeof document !== 'undefined') {
         document.title = appInfo.app_name;
@@ -556,6 +663,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         void get().selectSession(nextActive);
       }
       void get().refreshJobs();
+      if (remoteHosts.length > 0) {
+        void get().refreshAllHostSnapshots();
+      }
     } catch (err) {
       const msg = err instanceof OwlApiError ? err.message : i18n.t('toasts.offlineMsg');
       set({
@@ -580,13 +690,19 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   refreshWorkspaces: async () => {
+    const hostId = get().activeHostId;
     try {
-      const workspaces = await owlApi.listWorkspaces();
+      const workspaces = await owlApi.listWorkspaces(hostId);
       set((s) => {
+        const nextSnapshots = patchHostSnapshot(s.hostSnapshots, hostId, { workspaces });
+        if (s.activeHostId !== hostId) {
+          return { hostSnapshots: nextSnapshots };
+        }
         const draftWsValid =
           !s.draftWorkspaceId || workspaces.some((w) => w.id === s.draftWorkspaceId);
         return {
           workspaces,
+          hostSnapshots: nextSnapshots,
           draftWorkspaceId: draftWsValid ? s.draftWorkspaceId : null,
           draftMode: draftWsValid ? s.draftMode : 'chat',
         };
@@ -597,41 +713,20 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   reorderWorkspaces: async (workspaceIds) => {
-    const prev = get().workspaces;
-    const byId = new Map(prev.map((w) => [w.id, w]));
-    const next: Workspace[] = [];
-    const seen = new Set<string>();
-    for (const id of workspaceIds) {
-      const ws = byId.get(id);
-      if (ws && !seen.has(id)) {
-        seen.add(id);
-        next.push(ws);
-      }
-    }
-    for (const ws of prev) {
-      if (!seen.has(ws.id)) {
-        seen.add(ws.id);
-        next.push(ws);
-      }
-    }
-    set({ workspaces: next });
-    try {
-      const persisted = await owlApi.reorderWorkspaces(next.map((w) => w.id));
-      if (persisted.length > 0) {
-        set({ workspaces: persisted });
-      }
-    } catch {
-      set({ workspaces: prev });
-      void get().refreshWorkspaces();
-    }
+    await get().reorderHostWorkspaces(get().activeHostId, workspaceIds);
   },
 
   refreshSessions: async () => {
+    const hostId = get().activeHostId;
     try {
-      const sessions = await owlApi.listSessions();
+      const sessions = await owlApi.listSessions(undefined, hostId);
       const validIds = new Set(sessions.map((item) => item.id));
       let nextActiveToLoad: string | null = null;
       set((s) => {
+        const nextSnapshots = patchHostSnapshot(s.hostSnapshots, hostId, { sessions });
+        if (s.activeHostId !== hostId) {
+          return { hostSnapshots: nextSnapshots };
+        }
         const nextEvents: Record<string, SessionEvent[]> = {};
         for (const [sid, evs] of Object.entries(s.eventsBySession)) {
           if (validIds.has(sid)) nextEvents[sid] = evs;
@@ -650,13 +745,16 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         }
         return {
           sessions,
+          hostSnapshots: patchHostSnapshot(nextSnapshots, hostId, {
+            pendingApprovals: nextApprovals,
+          }),
           eventsBySession: nextEvents,
           sessionStatsById: nextStats,
           pendingApprovals: nextApprovals,
           activeSessionId: nextActive,
         };
       });
-      if (nextActiveToLoad) {
+      if (nextActiveToLoad && get().activeHostId === hostId) {
         await get().selectSession(nextActiveToLoad);
       }
     } catch {
@@ -677,17 +775,25 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   refreshApprovals: async (sessionId?: string) => {
+    const hostId = get().activeHostId;
     try {
-      const list = await owlApi.listApprovals(sessionId);
-      if (sessionId) {
-        set((state) => {
+      const list = await owlApi.listApprovals(sessionId, hostId);
+      set((state) => {
+        if (state.activeHostId !== hostId) return state;
+        let next: ApprovalRecord[];
+        if (sessionId) {
           const others = state.pendingApprovals.filter((a) => a.session_id !== sessionId);
-          const next = [...others, ...list.filter((a) => a.status === 'pending')];
-          return { pendingApprovals: next };
-        });
-      } else {
-        set({ pendingApprovals: list.filter((a) => a.status === 'pending') });
-      }
+          next = [...others, ...list.filter((a) => a.status === 'pending')];
+        } else {
+          next = list.filter((a) => a.status === 'pending');
+        }
+        return {
+          pendingApprovals: next,
+          hostSnapshots: patchHostSnapshot(state.hostSnapshots, hostId, {
+            pendingApprovals: next,
+          }),
+        };
+      });
     } catch {
       // ignore
     }
@@ -870,8 +976,195 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     });
   },
 
-  handleBusEvent: (evt: BusEvent) => {
+  handleBusEvent: (rawEvt: BusEvent) => {
+    // 1. Always-local desktop shell & fleet control events.
+    if (rawEvt.type === 'host.status_changed') {
+      const view = parseJsonSafe<RemoteHostView>(rawEvt.payload);
+      if (view && view.id) {
+        const prev = get().remoteHosts.find((h) => h.id === view.id);
+        set((s) => {
+          const exists = s.remoteHosts.some((h) => h.id === view.id);
+          const nextHosts = exists
+            ? s.remoteHosts.map((h) => (h.id === view.id ? { ...h, ...view } : h))
+            : [...s.remoteHosts, view];
+          return { remoteHosts: nextHosts };
+        });
+        if (view.status === 'live' && prev?.status !== 'live') {
+          void get().refreshHostSnapshot(view.id);
+        }
+      } else {
+        void get().refreshRemoteHosts();
+      }
+      return;
+    }
+
+    if (rawEvt.type === 'host.event') {
+      const relay = parseJsonSafe<RemoteEventRelay>(rawEvt.payload);
+      if (!relay || !relay.host_id) return;
+      const inner = parseJsonSafe<BusEvent>(relay.data);
+      const evt: BusEvent =
+        inner && typeof inner === 'object' && inner.type
+          ? inner
+          : {
+              type: relay.event_type || 'message',
+              session_id: relay.session_id || '',
+              payload: relay.data,
+              timestamp: rawEvt.timestamp || Date.now(),
+            };
+      // Delegate into the host-scoped handler below via recursion tag on sourceHostId.
+      const state = get();
+      if (relay.host_id !== state.activeHostId) {
+        // Background update for a non-active remote host's Option B sidebar snapshot.
+        const hostName =
+          state.remoteHosts.find((h) => h.id === relay.host_id)?.name ?? relay.host_id;
+        if (evt.type === 'session.status_changed') {
+          const p = parseJsonSafe<StatusChangedPayload>(evt.payload);
+          const targetSid = p?.session_id || evt.session_id;
+          if (p && targetSid) {
+            set((s) => {
+              const snap = s.hostSnapshots[relay.host_id] ?? makeEmptyHostSnapshot(relay.host_id);
+              return {
+                hostSnapshots: patchHostSnapshot(s.hostSnapshots, relay.host_id, {
+                  sessions: snap.sessions.map((sess) =>
+                    sess.id === targetSid ? { ...sess, status: p.status } : sess
+                  ),
+                }),
+              };
+            });
+          }
+        } else if (evt.type === 'session.updated') {
+          const updatedSess = parseJsonSafe<Session>(evt.payload);
+          if (updatedSess && updatedSess.id && !updatedSess.parent_session_id) {
+            set((s) => {
+              const snap = s.hostSnapshots[relay.host_id] ?? makeEmptyHostSnapshot(relay.host_id);
+              const exists = snap.sessions.some((item) => item.id === updatedSess.id);
+              const nextSessions = exists
+                ? snap.sessions.map((item) =>
+                    item.id === updatedSess.id ? { ...item, ...updatedSess } : item
+                  )
+                : [updatedSess, ...snap.sessions];
+              return {
+                hostSnapshots: patchHostSnapshot(s.hostSnapshots, relay.host_id, {
+                  sessions: nextSessions,
+                }),
+              };
+            });
+          } else {
+            void get().refreshHostSnapshot(relay.host_id);
+          }
+        } else if (evt.type === 'session.approval_updated') {
+          const rec = parseJsonSafe<ApprovalRecord>(evt.payload);
+          if (rec && rec.id) {
+            let wasAlreadyPending = false;
+            set((s) => {
+              const snap = s.hostSnapshots[relay.host_id] ?? makeEmptyHostSnapshot(relay.host_id);
+              wasAlreadyPending = snap.pendingApprovals.some((a) => a.id === rec.id);
+              const without = snap.pendingApprovals.filter((a) => a.id !== rec.id);
+              const next = rec.status === 'pending' ? [rec, ...without] : without;
+              return {
+                hostSnapshots: patchHostSnapshot(s.hostSnapshots, relay.host_id, {
+                  pendingApprovals: next,
+                }),
+              };
+            });
+            if (rec.status === 'pending' && !wasAlreadyPending) {
+              get().pushToast({
+                level: 'warn',
+                title: i18n.t('hosts.remoteApprovalToast', { host: hostName }),
+                description: rec.tool_name || rec.session_id,
+              });
+            }
+          }
+        } else if (evt.type === 'runtime.updated') {
+          void get().refreshHostSnapshot(relay.host_id);
+        } else if (evt.type === 'session.event_appended') {
+          const ev = parseJsonSafe<SessionEvent>(evt.payload);
+          const targetSid = ev?.session_id || evt.session_id;
+          if (targetSid) {
+            const snap = get().hostSnapshots[relay.host_id];
+            if (!snap || !snap.sessions.some((sess) => sess.id === targetSid)) {
+              void get().refreshHostSnapshot(relay.host_id);
+            }
+          }
+        }
+        return;
+      }
+      // Active remote host event: fall through with unwrapped `evt`!
+      rawEvt = evt;
+    } else if (
+      rawEvt.type !== 'window.files_dropped' &&
+      rawEvt.type !== 'app.navigate' &&
+      rawEvt.type !== 'plugin.updated' &&
+      rawEvt.type !== 'plugin.toast' &&
+      rawEvt.type !== 'slots.updated'
+    ) {
+      // Unwrapped domain event originated from the LOCAL kernel.
+      // If the user is currently viewing a REMOTE host, update local snapshot without polluting active remote state!
+      if (get().activeHostId !== LOCAL_HOST_ID) {
+        if (rawEvt.type === 'session.status_changed') {
+          const p = parseJsonSafe<StatusChangedPayload>(rawEvt.payload);
+          const targetSid = p?.session_id || rawEvt.session_id;
+          if (p && targetSid) {
+            set((s) => {
+              const snap = s.hostSnapshots[LOCAL_HOST_ID] ?? makeEmptyHostSnapshot(LOCAL_HOST_ID);
+              return {
+                hostSnapshots: patchHostSnapshot(s.hostSnapshots, LOCAL_HOST_ID, {
+                  sessions: snap.sessions.map((sess) =>
+                    sess.id === targetSid ? { ...sess, status: p.status } : sess
+                  ),
+                }),
+              };
+            });
+          }
+        } else if (rawEvt.type === 'session.updated') {
+          const updatedSess = parseJsonSafe<Session>(rawEvt.payload);
+          if (updatedSess && updatedSess.id && !updatedSess.parent_session_id) {
+            set((s) => {
+              const snap = s.hostSnapshots[LOCAL_HOST_ID] ?? makeEmptyHostSnapshot(LOCAL_HOST_ID);
+              const exists = snap.sessions.some((item) => item.id === updatedSess.id);
+              const nextSessions = exists
+                ? snap.sessions.map((item) =>
+                    item.id === updatedSess.id ? { ...item, ...updatedSess } : item
+                  )
+                : [updatedSess, ...snap.sessions];
+              return {
+                hostSnapshots: patchHostSnapshot(s.hostSnapshots, LOCAL_HOST_ID, {
+                  sessions: nextSessions,
+                }),
+              };
+            });
+          }
+        } else if (rawEvt.type === 'session.approval_updated') {
+          const rec = parseJsonSafe<ApprovalRecord>(rawEvt.payload);
+          if (rec && rec.id) {
+            let wasAlreadyPending = false;
+            set((s) => {
+              const snap = s.hostSnapshots[LOCAL_HOST_ID] ?? makeEmptyHostSnapshot(LOCAL_HOST_ID);
+              wasAlreadyPending = snap.pendingApprovals.some((a) => a.id === rec.id);
+              const without = snap.pendingApprovals.filter((a) => a.id !== rec.id);
+              const next = rec.status === 'pending' ? [rec, ...without] : without;
+              return {
+                hostSnapshots: patchHostSnapshot(s.hostSnapshots, LOCAL_HOST_ID, {
+                  pendingApprovals: next,
+                }),
+              };
+            });
+            if (rec.status === 'pending' && !wasAlreadyPending) {
+              get().pushToast({
+                level: 'warn',
+                title: i18n.t('hosts.remoteApprovalToast', { host: i18n.t('hosts.localMachine') }),
+                description: rec.tool_name || rec.session_id,
+              });
+            }
+          }
+        }
+        return;
+      }
+    }
+
+    const evt = rawEvt;
     const state = get();
+    const activeHostId = state.activeHostId;
     const sid = evt.root_session_id || evt.session_id;
 
     switch (evt.type) {
@@ -948,6 +1241,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
             eventsBySession: { ...s.eventsBySession, [targetSid]: nextEvents },
             streamingBuffers: nextStreams,
             sessions: nextSessions,
+            hostSnapshots: patchHostSnapshot(s.hostSnapshots, activeHostId, {
+              sessions: nextSessions,
+            }),
           };
         });
         if (ev.event_type === 'assistant_message' || ev.event_type === 'context_compacted') {
@@ -982,7 +1278,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           set((s) => {
             const without = s.pendingApprovals.filter((a) => a.id !== rec.id);
             const next = rec.status === 'pending' ? [rec, ...without] : without;
-            return { pendingApprovals: next };
+            return {
+              pendingApprovals: next,
+              hostSnapshots: patchHostSnapshot(s.hostSnapshots, activeHostId, {
+                pendingApprovals: next,
+              }),
+            };
           });
         } else {
           void get().refreshApprovals();
@@ -999,10 +1300,14 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           if (p.status === 'idle' || p.status === 'error') {
             delete nextStreams[targetSid];
           }
+          const nextSessions = s.sessions.map((sess) =>
+            sess.id === targetSid ? { ...sess, status: p.status } : sess
+          );
           return {
-            sessions: s.sessions.map((sess) =>
-              sess.id === targetSid ? { ...sess, status: p.status } : sess
-            ),
+            sessions: nextSessions,
+            hostSnapshots: patchHostSnapshot(s.hostSnapshots, activeHostId, {
+              sessions: nextSessions,
+            }),
             sessionStatusById: { ...s.sessionStatusById, [targetSid]: p.status },
             streamingBuffers: nextStreams,
           };
@@ -1064,7 +1369,12 @@ export const useOwlStore = create<OwlState>((set, get) => ({
                   item.id === updatedSess.id ? { ...item, ...updatedSess } : item
                 )
               : [updatedSess, ...s.sessions];
-            return { sessions: nextSessions };
+            return {
+              sessions: nextSessions,
+              hostSnapshots: patchHostSnapshot(s.hostSnapshots, activeHostId, {
+                sessions: nextSessions,
+              }),
+            };
           });
         } else {
           void get().refreshSessions();
@@ -1365,9 +1675,14 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   refreshRuntimes: async () => {
+    const hostId = get().activeHostId;
     try {
-      const agentRuntimes = await owlApi.listRuntimes();
-      set({ agentRuntimes });
+      const agentRuntimes = await owlApi.listRuntimes(hostId);
+      set((s) => {
+        const nextSnapshots = patchHostSnapshot(s.hostSnapshots, hostId, { agentRuntimes });
+        if (s.activeHostId !== hostId) return { hostSnapshots: nextSnapshots };
+        return { agentRuntimes, hostSnapshots: nextSnapshots };
+      });
     } catch {
       // ignore transient error
     }
@@ -1402,9 +1717,14 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   refreshLANRooms: async () => {
+    const hostId = get().activeHostId;
     try {
-      const lanRooms = await owlApi.listLANRooms();
-      set({ lanRooms });
+      const lanRooms = await owlApi.listLANRooms(hostId);
+      set((s) => {
+        const nextSnapshots = patchHostSnapshot(s.hostSnapshots, hostId, { lanRooms });
+        if (s.activeHostId !== hostId) return { hostSnapshots: nextSnapshots };
+        return { lanRooms, hostSnapshots: nextSnapshots };
+      });
     } catch {
       // ignore transient error
     }
@@ -1522,16 +1842,22 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       try {
         const { force: _force, ...payload } = input;
         const sess = await owlApi.createSession(payload);
-        set((s) => ({
-          sessions: [sess, ...s.sessions.filter((item) => item.id !== sess.id)],
-          activeSessionId: sess.id,
-          eventsBySession: {
-            ...s.eventsBySession,
-            [sess.id]: s.eventsBySession[sess.id] ?? [],
-          },
-          activeAppView: 'workbench',
-          activePluginAppId: null,
-        }));
+        set((s) => {
+          const nextSessions = [sess, ...s.sessions.filter((item) => item.id !== sess.id)];
+          return {
+            sessions: nextSessions,
+            hostSnapshots: patchHostSnapshot(s.hostSnapshots, s.activeHostId, {
+              sessions: nextSessions,
+            }),
+            activeSessionId: sess.id,
+            eventsBySession: {
+              ...s.eventsBySession,
+              [sess.id]: s.eventsBySession[sess.id] ?? [],
+            },
+            activeAppView: 'workbench',
+            activePluginAppId: null,
+          };
+        });
         void get().refreshSessionStats(sess.id);
         return sess;
       } catch (err) {
@@ -1788,45 +2114,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   deleteSession: async (sessionId) => {
-    try {
-      await owlApi.deleteSession(sessionId);
-      set((s) => {
-        const nextSessions = s.sessions.filter((item) => item.id !== sessionId);
-        const nextEvents = { ...s.eventsBySession };
-        delete nextEvents[sessionId];
-        const nextStats = { ...s.sessionStatsById };
-        delete nextStats[sessionId];
-        const nextDrafts = { ...s.composerDrafts };
-        for (const k of [`session:${sessionId}`, `lan:${sessionId}`]) {
-          const old = nextDrafts[k];
-          if (old) {
-            for (const f of old.pendingDraftFiles) {
-              if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-            }
-            delete nextDrafts[k];
-          }
-        }
-        const nextActive =
-          s.activeSessionId === sessionId ? nextSessions[0]?.id ?? null : s.activeSessionId;
-        return {
-          sessions: nextSessions,
-          eventsBySession: nextEvents,
-          sessionStatsById: nextStats,
-          composerDrafts: nextDrafts,
-          activeSessionId: nextActive,
-        };
-      });
-      const nextActive = get().activeSessionId;
-      if (nextActive) {
-        void get().selectSession(nextActive);
-      }
-    } catch (err) {
-      get().pushToast({
-        level: 'error',
-        title: i18n.t('toasts.deleteSessionFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
-    }
+    await get().deleteHostSession(get().activeHostId, sessionId);
   },
 
   sendMessage: async (sessionId, content) => {
@@ -2157,7 +2445,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     persistThemePreference(applied.effectiveThemeId, applied.effectiveBase);
     set({ activeThemeId: applied.effectiveThemeId, theme: applied.effectiveBase });
     if (persist) {
-      void get().patchConfigLive({ runtime: { ui_theme_id: applied.effectiveThemeId } });
+      void owlApi.patchLocalConfig({ runtime: { ui_theme_id: applied.effectiveThemeId } }).catch(() => {});
     }
   },
 
@@ -2172,10 +2460,18 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     persistCustomThemeCSS(css);
     set({ customThemeCSS: css });
     if (persist) {
-      void get().patchConfigLive(
-        { runtime: { custom_theme_css: css } },
-        i18n.t('settings.runtime.themeCssSaved')
-      );
+      void owlApi
+        .patchLocalConfig({ runtime: { custom_theme_css: css } })
+        .then(() => {
+          get().pushToast({ level: 'success', title: i18n.t('settings.runtime.themeCssSaved') });
+        })
+        .catch((err) => {
+          get().pushToast({
+            level: 'error',
+            title: i18n.t('toasts.configFailed'),
+            description: err instanceof Error ? err.message : String(err),
+          });
+        });
     }
   },
 
@@ -2183,7 +2479,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     applyFontScaleToDom(scale);
     set({ fontScale: scale });
     if (persist) {
-      void get().patchConfigLive({ runtime: { ui_font_scale: scale } });
+      void owlApi.patchLocalConfig({ runtime: { ui_font_scale: scale } }).catch(() => {});
     }
   },
 
@@ -2191,7 +2487,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     setAppLanguage(lang);
     set({ language: lang });
     if (persist) {
-      void get().patchConfigLive({ runtime: { ui_language: lang } });
+      void owlApi.patchLocalConfig({ runtime: { ui_language: lang } }).catch(() => {});
     }
   },
 
@@ -2362,4 +2658,468 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       });
     }
   },
+
+  // ---- Phase 6: LAN Multi-Device Fleet Control Actions ----
+
+  refreshRemoteHosts: async () => {
+    try {
+      const [remoteHosts, localServerStatus] = await Promise.all([
+        owlApi.listRemoteHosts(),
+        owlApi.getLocalRemoteServer().catch(() => get().localServerStatus),
+      ]);
+      const validIds = new Set<string>([LOCAL_HOST_ID, ...remoteHosts.map((h) => h.id)]);
+      const activeGone = !validIds.has(get().activeHostId);
+      set((s) => {
+        const nextSnapshots: Record<string, HostSidebarSnapshot> = {};
+        for (const [hid, snap] of Object.entries(s.hostSnapshots)) {
+          if (validIds.has(hid)) nextSnapshots[hid] = snap;
+        }
+        return {
+          remoteHosts,
+          localServerStatus,
+          hostSnapshots: nextSnapshots,
+        };
+      });
+      if (activeGone) {
+        await get().switchActiveHost(LOCAL_HOST_ID);
+      }
+      void get().refreshAllHostSnapshots();
+    } catch {
+      // ignore transient errors
+    }
+  },
+
+  refreshLocalServerStatus: async () => {
+    try {
+      const localServerStatus = await owlApi.getLocalRemoteServer();
+      set({ localServerStatus });
+    } catch {
+      // ignore
+    }
+  },
+
+  updateLocalServerConfig: async (cfg) => {
+    try {
+      const status = await owlApi.updateLocalRemoteServer(cfg);
+      set({ localServerStatus: status });
+      return status;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('hosts.serverUpdateFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
+  rotateLocalServerToken: async () => {
+    try {
+      const status = await owlApi.rotateLocalRemoteToken();
+      set({ localServerStatus: status });
+      get().pushToast({
+        level: 'success',
+        title: i18n.t('hosts.tokenRotated'),
+      });
+      return status;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('hosts.serverUpdateFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
+  refreshHostSnapshot: async (hostId: string) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    set((s) => ({
+      hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, { loading: true }),
+    }));
+    try {
+      const [workspaces, sessions, agentRuntimes, approvals, lanRooms] = await Promise.all([
+        owlApi.listWorkspaces(target),
+        owlApi.listSessions(undefined, target),
+        owlApi.listRuntimes(target).catch(() => [] as AgentRuntimeView[]),
+        owlApi.listApprovals(undefined, target).catch(() => [] as ApprovalRecord[]),
+        owlApi.listLANRooms(target).catch(() => [] as LANRoomRecord[]),
+      ]);
+      const pendingApprovals = approvals.filter((a) => a.status === 'pending');
+      const snap: HostSidebarSnapshot = {
+        hostId: target,
+        workspaces,
+        sessions,
+        agentRuntimes,
+        pendingApprovals,
+        lanRooms,
+        loadedAt: Date.now(),
+        loading: false,
+        error: null,
+      };
+      set((s) => {
+        const nextSnapshots = { ...s.hostSnapshots, [target]: snap };
+        if (s.activeHostId === target) {
+          return {
+            hostSnapshots: nextSnapshots,
+            workspaces,
+            sessions,
+            agentRuntimes,
+            pendingApprovals,
+            lanRooms,
+          };
+        }
+        return { hostSnapshots: nextSnapshots };
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set((s) => ({
+        hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, {
+          loading: false,
+          error: msg,
+        }),
+      }));
+    }
+  },
+
+  refreshAllHostSnapshots: async () => {
+    const hosts = get().remoteHosts.filter((h) => h.enabled && h.status !== 'refused');
+    await Promise.all([
+      get().refreshHostSnapshot(LOCAL_HOST_ID),
+      ...hosts.map((h) => get().refreshHostSnapshot(h.id)),
+    ]);
+  },
+
+  switchActiveHost: async (hostId: string) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    const prevHost = get().activeHostId;
+    if (prevHost === target) return;
+
+    const epoch = ++hostSwitchEpoch;
+    pendingStreamDeltas.clear();
+    pendingJobLogChunks.clear();
+    inFlightCreateSessions.clear();
+
+    // Persist outgoing host's latest sidebar arrays before switching.
+    const outgoing = get();
+    const savedSnapshots = patchHostSnapshot(outgoing.hostSnapshots, prevHost, {
+      workspaces: outgoing.workspaces,
+      sessions: outgoing.sessions,
+      agentRuntimes: outgoing.agentRuntimes,
+      pendingApprovals: outgoing.pendingApprovals,
+      lanRooms: outgoing.lanRooms,
+      loadedAt: outgoing.hostSnapshots[prevHost]?.loadedAt || Date.now(),
+    });
+
+    setActiveApiHost(target);
+    const cached = savedSnapshots[target] ?? makeEmptyHostSnapshot(target);
+
+    set({
+      activeHostId: target,
+      hostSnapshots: savedSnapshots,
+      workspaces: cached.workspaces,
+      sessions: cached.sessions,
+      agentRuntimes: cached.agentRuntimes,
+      pendingApprovals: cached.pendingApprovals,
+      lanRooms: cached.lanRooms,
+      activeSessionId: null,
+      draftWorkspaceId: null,
+      draftMode: 'chat',
+      draftModelOverride: undefined,
+      draftRuntimeId: 'owl-native',
+      eventsBySession: {},
+      loadingSessionEvents: {},
+      sessionStatusById: {},
+      sessionStatsById: {},
+      streamingBuffers: {},
+      pendingJobPromotions: [],
+      jobsBySession: {},
+      jobLogsById: {},
+      terminals: [],
+      terminalOutputById: {},
+      activeTerminalId: null,
+      lanRoomDetailBySession: {},
+      promptPreview: null,
+      promptPreviewLoading: false,
+      providerModelsById: {},
+      fetchingProviderModels: {},
+      commandNoticesBySession: {},
+      compactingBySession: {},
+      memoryCandidates: [],
+      selectedJobId: null,
+    });
+
+    try {
+      const [
+        appInfo,
+        config,
+        workspaces,
+        sessions,
+        approvals,
+        agentRuntimes,
+        lanRooms,
+        candidates,
+        terminals,
+      ] = await Promise.all([
+        owlApi.getAppInfo(target).catch(() => null as AppInfo | null),
+        owlApi.getConfig(target).catch(() => null as EffectiveConfig | null),
+        owlApi.listWorkspaces(target),
+        owlApi.listSessions(undefined, target),
+        owlApi.listApprovals(undefined, target).catch(() => [] as ApprovalRecord[]),
+        owlApi.listRuntimes(target).catch(() => [] as AgentRuntimeView[]),
+        owlApi.listLANRooms(target).catch(() => [] as LANRoomRecord[]),
+        owlApi.listMemoryCandidates('pending').catch(() => [] as MemoryCandidate[]),
+        owlApi.listTerminals(true).catch(() => [] as TerminalSessionMeta[]),
+      ]);
+      if (hostSwitchEpoch !== epoch) return;
+
+      const pendingApprovals = approvals.filter((a) => a.status === 'pending');
+      const termOutputs: Record<string, string> = {};
+      for (const t of terminals) {
+        if (t.output) termOutputs[t.id] = t.output;
+      }
+
+      set((s) => ({
+        appInfo: appInfo ?? s.appInfo,
+        config: config ?? s.config,
+        workspaces,
+        sessions,
+        pendingApprovals,
+        agentRuntimes,
+        lanRooms,
+        memoryCandidates: candidates,
+        terminals,
+        terminalOutputById: termOutputs,
+        activeTerminalId: terminals[0]?.id ?? null,
+        hostSnapshots: {
+          ...s.hostSnapshots,
+          [target]: {
+            hostId: target,
+            workspaces,
+            sessions,
+            agentRuntimes,
+            pendingApprovals,
+            lanRooms,
+            loadedAt: Date.now(),
+            loading: false,
+            error: null,
+          },
+        },
+      }));
+      void get().refreshJobs();
+    } catch (err) {
+      if (hostSwitchEpoch !== epoch) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      set((s) => ({
+        hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, {
+          loading: false,
+          error: msg,
+        }),
+      }));
+    }
+  },
+
+  selectHostSession: async (hostId: string, sessionId: string) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    if (get().activeHostId !== target) {
+      await get().switchActiveHost(target);
+      if (get().activeHostId !== target) return;
+    }
+    await get().selectSession(sessionId);
+  },
+
+  startHostDraftSession: async (hostId: string, opts) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    if (get().activeHostId !== target) {
+      await get().switchActiveHost(target);
+      if (get().activeHostId !== target) return;
+    }
+    get().startDraftSession(opts);
+  },
+
+  reorderHostWorkspaces: async (hostId: string, workspaceIds: string[]) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    const snap = get().hostSnapshots[target];
+    const prev = target === get().activeHostId ? get().workspaces : (snap?.workspaces ?? []);
+    const byId = new Map(prev.map((w) => [w.id, w]));
+    const next: Workspace[] = [];
+    const seen = new Set<string>();
+    for (const id of workspaceIds) {
+      const ws = byId.get(id);
+      if (ws && !seen.has(id)) {
+        seen.add(id);
+        next.push(ws);
+      }
+    }
+    for (const ws of prev) {
+      if (!seen.has(ws.id)) {
+        seen.add(ws.id);
+        next.push(ws);
+      }
+    }
+    set((s) => ({
+      workspaces: s.activeHostId === target ? next : s.workspaces,
+      hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, { workspaces: next }),
+    }));
+    try {
+      const persisted = await owlApi.reorderWorkspaces(
+        next.map((w) => w.id),
+        target
+      );
+      if (persisted.length > 0) {
+        set((s) => ({
+          workspaces: s.activeHostId === target ? persisted : s.workspaces,
+          hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, { workspaces: persisted }),
+        }));
+      }
+    } catch {
+      set((s) => ({
+        workspaces: s.activeHostId === target ? prev : s.workspaces,
+        hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, { workspaces: prev }),
+      }));
+      void get().refreshHostSnapshot(target);
+    }
+  },
+
+  renameHostSession: async (hostId: string, sessionId: string, title: string) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      const updated = await owlApi.renameSession(sessionId, trimmed, target);
+      set((s) => {
+        const snap = s.hostSnapshots[target] ?? makeEmptyHostSnapshot(target);
+        const nextSnapSessions = snap.sessions.map((item) =>
+          item.id === sessionId ? updated : item
+        );
+        return {
+          sessions:
+            s.activeHostId === target
+              ? s.sessions.map((item) => (item.id === sessionId ? updated : item))
+              : s.sessions,
+          hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, {
+            sessions: nextSnapSessions,
+          }),
+        };
+      });
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('toasts.renameFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  toggleHostSessionPinned: async (hostId: string, sessionId: string, pinned: boolean) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    try {
+      const updated = await owlApi.setSessionPinned(sessionId, pinned, target);
+      set((s) => {
+        const snap = s.hostSnapshots[target] ?? makeEmptyHostSnapshot(target);
+        const nextSnapSessions = snap.sessions.map((item) =>
+          item.id === sessionId ? { ...item, ...updated } : item
+        );
+        return {
+          sessions:
+            s.activeHostId === target
+              ? s.sessions.map((item) => (item.id === sessionId ? { ...item, ...updated } : item))
+              : s.sessions,
+          hostSnapshots: patchHostSnapshot(s.hostSnapshots, target, {
+            sessions: nextSnapSessions,
+          }),
+        };
+      });
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('toasts.configFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  deleteHostSession: async (hostId: string, sessionId: string) => {
+    const target = hostId?.trim() || LOCAL_HOST_ID;
+    try {
+      await owlApi.deleteSession(sessionId, target);
+      set((s) => {
+        const snap = s.hostSnapshots[target] ?? makeEmptyHostSnapshot(target);
+        const nextSnapSessions = snap.sessions.filter((item) => item.id !== sessionId);
+        const nextDrafts = { ...s.composerDrafts };
+        for (const k of [
+          `${target}:session:${sessionId}`,
+          `${target}:lan:${sessionId}`,
+          `session:${sessionId}`,
+          `lan:${sessionId}`,
+        ]) {
+          const old = nextDrafts[k];
+          if (old) {
+            for (const f of old.pendingDraftFiles) {
+              if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+            }
+            delete nextDrafts[k];
+          }
+        }
+        const nextSnapshots = patchHostSnapshot(s.hostSnapshots, target, {
+          sessions: nextSnapSessions,
+        });
+        if (s.activeHostId !== target) {
+          return { hostSnapshots: nextSnapshots, composerDrafts: nextDrafts };
+        }
+        const nextSessions = s.sessions.filter((item) => item.id !== sessionId);
+        const nextEvents = { ...s.eventsBySession };
+        delete nextEvents[sessionId];
+        const nextStats = { ...s.sessionStatsById };
+        delete nextStats[sessionId];
+        const nextActive =
+          s.activeSessionId === sessionId ? nextSessions[0]?.id ?? null : s.activeSessionId;
+        return {
+          sessions: nextSessions,
+          hostSnapshots: nextSnapshots,
+          eventsBySession: nextEvents,
+          sessionStatsById: nextStats,
+          composerDrafts: nextDrafts,
+          activeSessionId: nextActive,
+        };
+      });
+      if (get().activeHostId === target) {
+        const nextActive = get().activeSessionId;
+        if (nextActive) {
+          void get().selectSession(nextActive);
+        }
+      }
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('toasts.deleteSessionFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  probeRemoteHost: async (hostId: string) => {
+    try {
+      const updated = await owlApi.probeRemoteHost(hostId);
+      set((s) => ({
+        remoteHosts: s.remoteHosts.map((h) => (h.id === hostId ? updated : h)),
+      }));
+      if (updated.status === 'live') {
+        void get().refreshHostSnapshot(hostId);
+      }
+      return updated;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: i18n.t('hosts.probeFailed'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
+  openRemoteHostModal: (tab = 'add') =>
+    set({ remoteHostModalOpen: true, remoteHostModalTab: tab }),
+
+  closeRemoteHostModal: () => set({ remoteHostModalOpen: false }),
 }));

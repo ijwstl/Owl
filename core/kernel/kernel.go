@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/owl-agent/owl/core/channel"
 	"github.com/owl-agent/owl/core/config"
 	"github.com/owl-agent/owl/core/hook"
+	"github.com/owl-agent/owl/core/hosts"
 	"github.com/owl-agent/owl/core/jobs"
 	"github.com/owl-agent/owl/core/lanroom"
 	"github.com/owl-agent/owl/core/logging"
@@ -62,6 +64,9 @@ type Options struct {
 	IdentityTokenVerifier sdk.IdentityTokenVerifier
 	AppVersion            string
 	PluginsDir            string
+	RemoteEnable          bool
+	RemotePort            int
+	RemoteListenHost      string
 }
 
 // Kernel owns and wires all pure-Go Owl microkernel subsystems.
@@ -88,6 +93,7 @@ type Kernel struct {
 	Runtimes       *owlruntime.Registry
 	LANRooms       *lanroom.Manager
 	LANRoomAdapter *channellanroom.Adapter
+	Hosts          *hosts.Manager
 	Schedules      *schedule.Manager
 	Subagents      *subagent.Orchestrator
 	Gateway        *channel.Gateway
@@ -770,6 +776,34 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 	scheduleMgr.Start(kernelCtx)
 	lanRoomMgr.StartAll(kernelCtx)
 
+	// 14. LAN Multi-Device Fleet Control Manager (local controlled server + remote host proxy/SSE relay).
+	hostMgr := hosts.NewManager(hosts.ManagerDeps{
+		AppCtx:     kernelCtx,
+		DB:         db,
+		Secrets:    secrets,
+		Logger:     logMgr.ForContext(kernelCtx, "hosts"),
+		AppVersion: appVersion,
+		ListenHost: opts.RemoteListenHost,
+		HandlerFactory: func() http.Handler {
+			return NewHTTPMiddleware(k)(nil)
+		},
+		OnStatusChanged: func(view hosts.RemoteHostView) {
+			bus.Publish(session.BusEvent{
+				Type:    session.BusEventHostStatusChanged,
+				Payload: view,
+			})
+		},
+		OnRemoteEvent: func(ev hosts.RemoteEventRelay) {
+			bus.Publish(session.BusEvent{
+				Type:      session.BusEventHostEvent,
+				SessionID: ev.SessionID,
+				Payload:   ev,
+			})
+		},
+	})
+	k.Hosts = hostMgr
+	hostMgr.Start(kernelCtx, opts.RemoteEnable, opts.RemotePort)
+
 	logMgr.ForContext(ctx, "kernel").Info("owl microkernel started",
 		slog.String("app_name", effCfg.AppName),
 		slog.String("app_version", appVersion),
@@ -830,6 +864,9 @@ func (k *Kernel) Close() error {
 		}
 		if k.Runtimes != nil {
 			k.Runtimes.CloseAll(closeCtx)
+		}
+		if k.Hosts != nil {
+			recordErr(k.Hosts.Close())
 		}
 		if k.LANRoomAdapter != nil {
 			_ = k.LANRoomAdapter.Stop(closeCtx)
