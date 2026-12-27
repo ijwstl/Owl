@@ -1091,8 +1091,13 @@ export const ChatWorkspace: React.FC = () => {
   };
 
   // Consume native OS drag-and-drop file paths pushed by Wails desktop window (or attached from File Tree).
+  // Skip when the active session is a group chat so GroupChatComposer consumes them instead.
   useEffect(() => {
-    if (activeAppView !== 'workbench' || pendingDroppedFiles.length === 0) {
+    if (
+      activeAppView !== 'workbench' ||
+      pendingDroppedFiles.length === 0 ||
+      activeSession?.session_kind === 'lan_group'
+    ) {
       return;
     }
     const items = consumePendingDroppedFiles();
@@ -1106,7 +1111,13 @@ export const ChatWorkspace: React.FC = () => {
         isImage: it.is_image,
       }))
     );
-  }, [activeAppView, pendingDroppedFiles, consumePendingDroppedFiles, appendAttachmentItems]);
+  }, [
+    activeAppView,
+    activeSession?.session_kind,
+    pendingDroppedFiles,
+    consumePendingDroppedFiles,
+    appendAttachmentItems,
+  ]);
 
   const readFileAsBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {

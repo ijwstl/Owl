@@ -195,6 +195,30 @@ func (m *Manager) EvaluateToolCall(ctx context.Context, execCtx sdk.ToolExecCont
 		}
 	}
 
+	// Hard kernel-level read-only seat guard (cannot be bypassed by allow_all or L2 grants).
+	if execCtx.ReadOnlySeat {
+		switch toolName {
+		case "fs_write", "fs_edit", "fs_delete", "memory_propose", "skill_save":
+			return sdk.RiskL3Always, sdk.DecisionDeny, summary, nil
+		case "spawn_subagent":
+			var subArgs struct {
+				Role string `json:"role"`
+			}
+			if json.Unmarshal(args, &subArgs) != nil || !strings.EqualFold(strings.TrimSpace(subArgs.Role), "research") {
+				return sdk.RiskL3Always, sdk.DecisionDeny, summary, nil
+			}
+		case "shell_exec":
+			if !isSafeReadOnlyShell(summary) {
+				return sdk.RiskL3Always, sdk.DecisionDeny, summary, nil
+			}
+			return sdk.RiskL1Auto, sdk.DecisionAllow, summary, nil
+		default:
+			if risk != sdk.RiskL1Auto {
+				return risk, sdk.DecisionDeny, summary, nil
+			}
+		}
+	}
+
 	if m.customPolicy != nil {
 		call := sdk.ToolCall{
 			Name:      toolName,
@@ -248,6 +272,12 @@ func (m *Manager) EvaluateToolCall(ctx context.Context, execCtx sdk.ToolExecCont
 	default:
 		return "", "", summary, fmt.Errorf("approval: invalid risk level %q for tool %q", risk, toolName)
 	}
+}
+
+// IsSafeReadOnlyShell checks whether a shell_exec summary contains only benign read-only
+// inspection commands (no redirects, subshells, deletion, privilege escalation, or writes).
+func IsSafeReadOnlyShell(summary json.RawMessage) bool {
+	return isSafeReadOnlyShell(summary)
 }
 
 // isSafeReadOnlyShell checks whether a shell_exec summary contains only benign read-only

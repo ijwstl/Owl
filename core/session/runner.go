@@ -35,6 +35,7 @@ const (
 type runPolicyOverride struct {
 	approvalPolicy      sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk bool
+	readOnlySeat        bool
 	extraSystemPrompt   string
 	promptOverride      string
 }
@@ -48,6 +49,7 @@ type workItem struct {
 	jobCallback            *JobCallbackPayload
 	approvalPolicyOverride sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk    bool
+	readOnlySeat           bool
 	extraSystemPrompt      string
 	promptOverride         string
 	resultCh               chan *RunOutcome
@@ -241,6 +243,7 @@ func (r *sessionRunner) executeItem(runCtx context.Context, item *workItem) *Run
 		return r.runRuntimeTurn(runCtx, item.runID, item.sourceChannel, false, nil, runPolicyOverride{
 			approvalPolicy:      item.approvalPolicyOverride,
 			unattendedDenyOnAsk: item.unattendedDenyOnAsk,
+			readOnlySeat:        item.readOnlySeat,
 			extraSystemPrompt:   item.extraSystemPrompt,
 			promptOverride:      item.promptOverride,
 		})
@@ -403,12 +406,14 @@ func (r *sessionRunner) runNativeTurn(
 	}
 
 	sink := r.newNativeStreamSink(runID)
+	readOnlySeat := policyOverride.readOnlySeat || r.scheduler.IsSessionReadOnly(r.sessionID)
 	res, err := rt.RunTurn(runCtx, sdk.RuntimeTurnRequest{
 		SessionID:           r.sessionID,
 		RunID:               runID,
 		SourceChannel:       sourceChannel,
 		ApprovalPolicy:      policyOverride.approvalPolicy,
 		UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
+		ReadOnlySeat:        readOnlySeat,
 		StartFromPending:    startFromPending,
 		TrailingContext:     trailingCtx,
 	}, sink)
@@ -470,7 +475,15 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	}
 
 	prevExternalSessionID := strings.TrimSpace(sess.ExternalSessionID)
+	readOnlySeat := policyOverride.readOnlySeat || s.IsSessionReadOnly(r.sessionID)
 	spec := s.buildRuntimeSessionSpec(runCtx, sess, ws, effectivePolicy, policyOverride.unattendedDenyOnAsk)
+	if readOnlySeat {
+		spec.ReadOnlySeat = true
+		spec.PrimaryReadOnly = true
+		for i := range spec.AdditionalDirs {
+			spec.AdditionalDirs[i].ReadOnly = true
+		}
+	}
 
 	extSessID, err := rt.EnsureSession(runCtx, spec)
 	if err != nil {
@@ -745,6 +758,7 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		SessionSpec:         spec,
 		ApprovalPolicy:      effectivePolicy,
 		UnattendedDenyOnAsk: policyOverride.unattendedDenyOnAsk,
+		ReadOnlySeat:        readOnlySeat,
 	}, sink)
 
 	mu.Lock()
@@ -999,6 +1013,7 @@ func (s *Scheduler) buildRuntimeSessionSpec(
 		ModelOverride:       sess.ModelOverride,
 		ApprovalPolicy:      effectivePolicy,
 		UnattendedDenyOnAsk: unattendedDenyOnAsk,
+		ReadOnlySeat:        s.IsSessionReadOnly(sess.ID),
 	}
 
 	if ws != nil {
@@ -1207,10 +1222,17 @@ func (h *nativeSessionHost) LookupTool(sess *sdk.Session, name string) (sdk.Tool
 	if _, allowedInScope := h.s.toolReg.GetForSession(name, sess.Mode, wsScopeID); !allowedInScope {
 		return nil, fmt.Sprintf("Tool %q is disabled or outside this session's workspace scope.", name)
 	}
+	if h.s.IsSessionReadOnly(sess.ID) && isReadOnlyDisallowedTool(name) {
+		return nil, fmt.Sprintf("Tool %q is blocked: this group seat is read-only.", name)
+	}
 	if filter := h.s.toolFilterFor(sess.ID); filter != nil && !filter(tool, sess) {
 		return nil, fmt.Sprintf("Tool %q is not permitted in this session.", name)
 	}
 	return tool, ""
+}
+
+func (h *nativeSessionHost) IsReadOnlySeat(sessionID string) bool {
+	return h.s.IsSessionReadOnly(sessionID)
 }
 
 func (h *nativeSessionHost) MarkLLMSeenSeq(sessionID string, seq int64) {

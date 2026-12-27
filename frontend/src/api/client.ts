@@ -23,9 +23,15 @@ import type {
   JobPromoteAction,
   JoinLANRoomInput,
   LANApprovalPolicy,
+  LANBoardCategory,
+  LANBoardMutateInput,
+  LANBoardSyncResponse,
+  LANManagedHostInviteSpec,
   LANRoomAttachment,
   LANRoomDetailView,
   LANRoomRecord,
+  LANSeatCreateSpec,
+  LANSeatUpdateInput,
   LocalRemoteServerConfig,
   LocalRemoteServerStatus,
   LogEntry,
@@ -1140,14 +1146,16 @@ export const owlApi = {
 
   resolveApproval(
     id: string,
-    input: { approved: boolean; allow_session?: boolean; reject_reason?: string }
+    input: { approved: boolean; allow_session?: boolean; reject_reason?: string },
+    hostId?: string
   ): Promise<ApprovalRecord> {
     return requestJson<ApprovalRecord>(
       `/api/v1/approvals/${encodeURIComponent(id)}/resolve`,
       {
         method: 'POST',
         body: JSON.stringify(input),
-      }
+      },
+      hostId ? { hostId } : undefined
     );
   },
 
@@ -2262,6 +2270,133 @@ export const owlApi = {
     );
   },
 
+  upgradeLANRoomToLAN(roomId: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/upgrade-lan`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+
+  attachManagedHostToLANRoom(
+    roomId: string,
+    spec: LANManagedHostInviteSpec
+  ): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/managed-hosts`,
+      { method: 'POST', body: JSON.stringify(spec) }
+    );
+  },
+
+  setManagedFleetPolicy(
+    roomId: string,
+    approvalPolicy: LANApprovalPolicy
+  ): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/managed-hosts/policy`,
+      { method: 'PUT', body: JSON.stringify({ approval_policy: approvalPolicy }) }
+    );
+  },
+
+  addLANRoomSeat(roomId: string, spec: LANSeatCreateSpec): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/seats`,
+      { method: 'POST', body: JSON.stringify(spec) }
+    );
+  },
+
+  updateLANRoomSeat(
+    roomId: string,
+    seatId: string,
+    input: LANSeatUpdateInput
+  ): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/seats/${encodeURIComponent(seatId)}`,
+      { method: 'PATCH', body: JSON.stringify(input) }
+    );
+  },
+
+  removeLANRoomSeat(roomId: string, seatId: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/seats/${encodeURIComponent(seatId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  stopLANRoomSeat(roomId: string, seatId: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/seats/${encodeURIComponent(seatId)}/stop`,
+      { method: 'POST' }
+    );
+  },
+
+  async getLANRoomSeatTrace(roomId: string, seatId: string): Promise<SessionEvent[]> {
+    const res = await requestJson<{ events?: SessionEvent[] }>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/seats/${encodeURIComponent(seatId)}/trace`
+    );
+    return Array.isArray(res?.events) ? res.events : [];
+  },
+
+  async mutateLANRoomBoard(
+    roomId: string,
+    req: LANBoardMutateInput
+  ): Promise<{ sync: LANBoardSyncResponse; conflict: boolean }> {
+    const url = hostApiUrl(`/api/v1/lan-rooms/${encodeURIComponent(roomId)}/board`);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    const data = (await resp.json().catch(() => ({}))) as LANBoardSyncResponse;
+    if (resp.status === 409) {
+      return { sync: { ...data, conflict: true }, conflict: true };
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return { sync: data, conflict: false };
+  },
+
+  async pinMessageToLANRoomBoard(
+    roomId: string,
+    body: { seq: number; category?: LANBoardCategory; title?: string; expected_board_rev?: number }
+  ): Promise<{ sync: LANBoardSyncResponse; conflict: boolean }> {
+    const url = hostApiUrl(`/api/v1/lan-rooms/${encodeURIComponent(roomId)}/board/pin`);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = (await resp.json().catch(() => ({}))) as LANBoardSyncResponse;
+    if (resp.status === 409) {
+      return { sync: { ...data, conflict: true }, conflict: true };
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return { sync: data, conflict: false };
+  },
+
+  createLANRoomTopic(roomId: string, title: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/topics`,
+      { method: 'POST', body: JSON.stringify({ title }) }
+    );
+  },
+
+  restoreLANRoomTopic(roomId: string, targetTopicId?: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/topics/restore`,
+      { method: 'POST', body: JSON.stringify({ target_topic_id: targetTopicId || '' }) }
+    );
+  },
+
+  setLANRoomAutoHopsPaused(roomId: string, paused: boolean): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/auto-hops-paused`,
+      { method: 'PUT', body: JSON.stringify({ paused }) }
+    );
+  },
+
   // ---- Phase 6: LAN Multi-Device Fleet Control (always routed to local kernel) ----
 
   getLocalRemoteServer(): Promise<LocalRemoteServerStatus> {
@@ -2369,6 +2504,9 @@ const SSE_NAMED_EVENTS = [
   'lan_room.updated',
   'lan_room.peer_updated',
   'lan_room.draft_pending',
+  'lan_room.board_updated',
+  'lan_room.topic_changed',
+  'lan_room.message_added',
   'host.status_changed',
   'host.event',
   'config.updated',

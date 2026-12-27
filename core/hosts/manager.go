@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/owl-agent/owl/core/storage"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
@@ -571,6 +573,141 @@ func (m *Manager) ProxyHTTP(w http.ResponseWriter, r *http.Request, hostID strin
 	}
 
 	proxy.ServeHTTP(w, r)
+}
+
+// DoHostJSON executes a single-hop Bearer-authenticated JSON HTTP call against a paired remote Owl host.
+func (m *Manager) DoHostJSON(ctx context.Context, hostID, method, subPath string, reqBody any, respOut any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rec, err := m.getRecord(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	if !rec.Enabled {
+		return fmt.Errorf("%w: host %s is disabled", ErrHostUnreachable, rec.Name)
+	}
+	token, err := m.loadPeerToken(rec.ID)
+	if err != nil || token == "" {
+		m.markHostState(rec, StatusRefused, "missing access token")
+		return ErrHostUnauthorized
+	}
+
+	cleanSub := strings.TrimSpace(subPath)
+	if !strings.HasPrefix(cleanSub, "/") {
+		cleanSub = "/" + cleanSub
+	}
+	if !strings.HasPrefix(cleanSub, "/api/v1/") {
+		cleanSub = "/api/v1" + cleanSub
+	}
+	targetURL := strings.TrimRight(rec.BaseURL, "/") + cleanSub
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, mErr := json.Marshal(reqBody)
+		if mErr != nil {
+			return mErr
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, method, targetURL, bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(ProxyHopHeader, "1")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	client := &http.Client{Transport: m.proxyTransp}
+	resp, err := client.Do(req)
+	if err != nil {
+		m.markHostState(rec, StatusUnverifiable, err.Error())
+		return fmt.Errorf("%w: %v", ErrHostUnreachable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		m.markHostState(rec, StatusRefused, fmt.Sprintf("HTTP %d from remote host", resp.StatusCode))
+		return ErrHostUnauthorized
+	}
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(rawResp, &errPayload) == nil && strings.TrimSpace(errPayload.Error) != "" {
+			return fmt.Errorf("remote host %s (%d): %s", rec.Name, resp.StatusCode, errPayload.Error)
+		}
+		return fmt.Errorf("remote host %s returned HTTP %d", rec.Name, resp.StatusCode)
+	}
+	if respOut != nil && len(bytes.TrimSpace(rawResp)) > 0 {
+		if err := json.Unmarshal(rawResp, respOut); err != nil {
+			return fmt.Errorf("decode remote host %s response: %w", rec.Name, err)
+		}
+	}
+	return nil
+}
+
+// DialHostWS opens a single-hop Bearer-authenticated WebSocket connection to a paired remote Owl host
+// (used for Phase 6 WS tunnel fallback when the controller host's firewall blocks inbound LAN dials).
+func (m *Manager) DialHostWS(ctx context.Context, hostID, subPath string) (*websocket.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rec, err := m.getRecord(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.Enabled {
+		return nil, fmt.Errorf("%w: host %s is disabled", ErrHostUnreachable, rec.Name)
+	}
+	token, err := m.loadPeerToken(rec.ID)
+	if err != nil || token == "" {
+		m.markHostState(rec, StatusRefused, "missing access token")
+		return nil, ErrHostUnauthorized
+	}
+
+	u, err := url.Parse(rec.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		u.Scheme = "wss"
+	default:
+		u.Scheme = "ws"
+	}
+	cleanSub := strings.TrimSpace(subPath)
+	if !strings.HasPrefix(cleanSub, "/") {
+		cleanSub = "/" + cleanSub
+	}
+	if !strings.HasPrefix(cleanSub, "/api/v1/") {
+		cleanSub = "/api/v1" + cleanSub
+	}
+	u.Path = cleanSub
+
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+token)
+	headers.Set(ProxyHopHeader, "1")
+
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{
+		HTTPHeader: headers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("dial remote host %s ws tunnel: %w", rec.Name, err)
+	}
+	return conn, nil
 }
 
 // ---------------------------------------------------------------------------

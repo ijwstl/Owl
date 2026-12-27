@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owl-agent/owl/core/hosts"
+	"github.com/owl-agent/owl/core/lanroom"
 	"github.com/owl-agent/owl/core/session"
 	"github.com/owl-agent/owl/core/storage"
 )
@@ -201,5 +202,240 @@ func TestTwoKernelLANMultiHostEndToEnd(t *testing.T) {
 	_ = directListResp.Body.Close()
 	if directListResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 when remote caller lists remote's paired hosts, got %d", directListResp.StatusCode)
+	}
+}
+
+func TestTwoKernelManagedFleetGroupRoomAndPolicyPropagation(t *testing.T) {
+	ctx := context.Background()
+
+	// Boot Remote Kernel (managed device) with loopback remote server enabled.
+	remoteKernel, err := New(ctx, Options{
+		AppCtx:           ctx,
+		DataDir:          t.TempDir(),
+		SecretStore:      storage.NewMemorySecretStore(),
+		AppVersion:       "0.6.0-remote",
+		RemoteListenHost: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("boot remote kernel: %v", err)
+	}
+	defer func() { _ = remoteKernel.Close() }()
+
+	remoteSt, err := remoteKernel.Hosts.UpdateLocalServer(ctx, hosts.LocalServerConfig{
+		Enabled:     true,
+		Port:        0,
+		DisplayName: "Remote-GPU-Box",
+	})
+	if err != nil {
+		t.Fatalf("enable remote server: %v", err)
+	}
+
+	// Boot Controller Kernel + HTTP middleware.
+	ctrlKernel, err := New(ctx, Options{
+		AppCtx:           ctx,
+		DataDir:          t.TempDir(),
+		SecretStore:      storage.NewMemorySecretStore(),
+		AppVersion:       "0.6.0-ctrl",
+		RemoteListenHost: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("boot controller kernel: %v", err)
+	}
+	defer func() { _ = ctrlKernel.Close() }()
+
+	ctrlHTTP := NewHTTPMiddleware(ctrlKernel)(nil)
+
+	// 1. Pair remote host via Phase 6.
+	pairBody, _ := json.Marshal(map[string]any{"pairing_uri": remoteSt.PairingURI})
+	pairRec := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(pairRec, httptest.NewRequest(http.MethodPost, "/api/v1/hosts", bytes.NewReader(pairBody)))
+	if pairRec.Code != http.StatusCreated {
+		t.Fatalf("pair host expected 201, got %d: %s", pairRec.Code, pairRec.Body.String())
+	}
+	var hostView hosts.RemoteHostView
+	if err := json.Unmarshal(pairRec.Body.Bytes(), &hostView); err != nil {
+		t.Fatalf("decode hostView: %v", err)
+	}
+
+	// 2. Create one local project on controller and one remote project on remote.
+	ctrlProjDir := filepath.Join(t.TempDir(), "ctrl-app")
+	remoteProjDir := filepath.Join(t.TempDir(), "remote-worker")
+	_ = os.MkdirAll(ctrlProjDir, 0o755)
+	_ = os.MkdirAll(remoteProjDir, 0o755)
+
+	ctrlWS, err := ctrlKernel.Workspaces.Create(ctx, "Ctrl App", "", []string{ctrlProjDir})
+	if err != nil {
+		t.Fatalf("create ctrl workspace: %v", err)
+	}
+	remoteWS, err := remoteKernel.Workspaces.Create(ctx, "Remote Worker", "", []string{remoteProjDir})
+	if err != nil {
+		t.Fatalf("create remote workspace: %v", err)
+	}
+
+	// 3. Create a local zero-port group room on controller with 1 local seat.
+	createBody, _ := json.Marshal(map[string]any{
+		"room_name":    "Fleet Collaboration Room",
+		"workspace_id": ctrlWS.ID,
+		"scope":        "local",
+		"seats": []map[string]any{
+			{
+				"agent_handle":    "ctrl_arch",
+				"access_mode":     "readonly",
+				"approval_policy": "smart_deny",
+			},
+		},
+	})
+	createRec := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/lan-rooms", bytes.NewReader(createBody)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create local room expected 201, got %d: %s", createRec.Code, createRec.Body.String())
+	}
+	var created lanroom.RoomDetailView
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created room: %v", err)
+	}
+	if created.Room.Scope != lanroom.ScopeLocal || created.Room.HubURL != "" {
+		t.Fatalf("expected zero-port local room initially, got scope=%q hub=%q", created.Room.Scope, created.Room.HubURL)
+	}
+
+	// 4. Attach Phase 6 managed remote host via REST (auto-upgrades room to LAN + executes managed-join).
+	attachBody, _ := json.Marshal(map[string]any{
+		"host_id":      hostView.ID,
+		"workspace_id": remoteWS.ID,
+		"seats": []map[string]any{
+			{
+				"agent_handle":    "gpu_coder",
+				"access_mode":     "readwrite",
+				"approval_policy": "smart_deny",
+			},
+		},
+	})
+	attachRec := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(attachRec, httptest.NewRequest(http.MethodPost, "/api/v1/lan-rooms/"+created.Room.RoomID+"/managed-hosts", bytes.NewReader(attachBody)))
+	if attachRec.Code != http.StatusOK {
+		t.Fatalf("attach managed host expected 200, got %d: %s", attachRec.Code, attachRec.Body.String())
+	}
+	var afterAttach lanroom.RoomDetailView
+	if err := json.Unmarshal(attachRec.Body.Bytes(), &afterAttach); err != nil {
+		t.Fatalf("decode afterAttach: %v", err)
+	}
+	if afterAttach.Room.Scope != lanroom.ScopeLAN || afterAttach.Room.HubURL == "" {
+		t.Fatalf("expected room auto-upgraded to LAN on attach, got scope=%q hub=%q", afterAttach.Room.Scope, afterAttach.Room.HubURL)
+	}
+
+	// Verify managed_fleet seat metadata & remote_session_id mapping on controller.
+	var fleetSeat *lanroom.SeatRecord
+	for i := range afterAttach.Seats {
+		if afterAttach.Seats[i].AgentHandle == "gpu_coder" {
+			fleetSeat = &afterAttach.Seats[i]
+			break
+		}
+	}
+	if fleetSeat == nil {
+		t.Fatalf("expected managed_fleet seat 'gpu_coder' on controller, got %+v", afterAttach.Seats)
+	}
+	if fleetSeat.TrustMode != lanroom.TrustManagedFleet || fleetSeat.HostID != hostView.ID {
+		t.Fatalf("expected trust_mode=managed_fleet host_id=%q, got %+v", hostView.ID, fleetSeat)
+	}
+	remoteRoom, err := remoteKernel.LANRooms.GetRoom(ctx, created.Room.RoomID)
+	if err != nil {
+		t.Fatalf("expected remote kernel to persist joined room: %v", err)
+	}
+	if fleetSeat.RemoteSessionID != remoteRoom.AnchorSessionID {
+		t.Fatalf("expected controller remote_session_id=%q to match remote AnchorSessionID=%q", fleetSeat.RemoteSessionID, remoteRoom.AnchorSessionID)
+	}
+
+	// 5. One-click fleet policy switch to allow_all propagates to BOTH controller and remote host!
+	polBody, _ := json.Marshal(map[string]any{"approval_policy": "allow_all"})
+	polRec := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(polRec, httptest.NewRequest(http.MethodPut, "/api/v1/lan-rooms/"+created.Room.RoomID+"/managed-hosts/policy", bytes.NewReader(polBody)))
+	if polRec.Code != http.StatusOK {
+		t.Fatalf("set managed fleet policy expected 200, got %d: %s", polRec.Code, polRec.Body.String())
+	}
+	// Give async Hub broadcast a moment to settle and confirm upsertSeat preserves managed_fleet policy!
+	time.Sleep(150 * time.Millisecond)
+
+	ctrlDetail, err := ctrlKernel.LANRooms.GetRoomDetail(ctx, created.Room.RoomID)
+	if err != nil {
+		t.Fatalf("get controller detail: %v", err)
+	}
+	for _, s := range ctrlDetail.Seats {
+		if s.AgentHandle == "gpu_coder" && s.ApprovalPolicy != lanroom.PolicyAllowAll {
+			t.Fatalf("expected controller managed_fleet seat approval_policy=allow_all, got %q", s.ApprovalPolicy)
+		}
+	}
+	remoteSeats, err := remoteKernel.LANRooms.ListSeats(ctx, created.Room.RoomID)
+	if err != nil {
+		t.Fatalf("list remote seats: %v", err)
+	}
+	foundRemoteAllowAll := false
+	for _, s := range remoteSeats {
+		if s.AgentHandle == "gpu_coder" && s.TrustMode == lanroom.TrustLocal && s.ApprovalPolicy == lanroom.PolicyAllowAll {
+			foundRemoteAllowAll = true
+		}
+	}
+	if !foundRemoteAllowAll {
+		t.Fatalf("expected remote host seat 'gpu_coder' to switch to allow_all, got %+v", remoteSeats)
+	}
+
+	// 6. Verify Pinned Board optimistic lock (409 Conflict on stale expected_board_rev) + Topic Switch & Lossless Restore REST APIs!
+	boardOKBody, _ := json.Marshal(map[string]any{
+		"action":             "create",
+		"expected_board_rev": afterAttach.Room.BoardRev,
+		"item": map[string]any{
+			"category": "contract",
+			"title":    "Order API v2",
+			"content":  "POST /api/v2/orders returns {id, status}",
+		},
+	})
+	boardRec1 := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(boardRec1, httptest.NewRequest(http.MethodPost, "/api/v1/lan-rooms/"+created.Room.RoomID+"/board", bytes.NewReader(boardOKBody)))
+	if boardRec1.Code != http.StatusOK {
+		t.Fatalf("board mutate rev=%d expected 200, got %d: %s", afterAttach.Room.BoardRev, boardRec1.Code, boardRec1.Body.String())
+	}
+
+	// Replay stale expected_board_rev -> MUST return 409 Conflict!
+	boardRec2 := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(boardRec2, httptest.NewRequest(http.MethodPost, "/api/v1/lan-rooms/"+created.Room.RoomID+"/board", bytes.NewReader(boardOKBody)))
+	if boardRec2.Code != http.StatusConflict {
+		t.Fatalf("stale board mutate expected 409 Conflict, got %d: %s", boardRec2.Code, boardRec2.Body.String())
+	}
+
+	// Create new Topic and verify Restore back to initial topic!
+	origTopicID := created.Room.ActiveTopicID
+	topicBody, _ := json.Marshal(map[string]any{"title": "Payment Callback"})
+	topicRec := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(topicRec, httptest.NewRequest(http.MethodPost, "/api/v1/lan-rooms/"+created.Room.RoomID+"/topics", bytes.NewReader(topicBody)))
+	if topicRec.Code != http.StatusCreated {
+		t.Fatalf("create topic expected 201, got %d: %s", topicRec.Code, topicRec.Body.String())
+	}
+	var afterTopic lanroom.RoomDetailView
+	_ = json.Unmarshal(topicRec.Body.Bytes(), &afterTopic)
+	if afterTopic.Room.ActiveTopicID == origTopicID {
+		t.Fatalf("expected ActiveTopicID to change after creating new topic")
+	}
+
+	restoreBody, _ := json.Marshal(map[string]any{"target_topic_id": origTopicID})
+	restoreRec := httptest.NewRecorder()
+	ctrlHTTP.ServeHTTP(restoreRec, httptest.NewRequest(http.MethodPost, "/api/v1/lan-rooms/"+created.Room.RoomID+"/topics/restore", bytes.NewReader(restoreBody)))
+	if restoreRec.Code != http.StatusOK {
+		t.Fatalf("restore topic expected 200, got %d: %s", restoreRec.Code, restoreRec.Body.String())
+	}
+	var afterRestore lanroom.RoomDetailView
+	_ = json.Unmarshal(restoreRec.Body.Bytes(), &afterRestore)
+	if afterRestore.Room.ActiveTopicID != origTopicID {
+		t.Fatalf("expected ActiveTopicID restored to %q, got %q", origTopicID, afterRestore.Room.ActiveTopicID)
+	}
+	// Verify remote host also received the board & topic restore sync!
+	time.Sleep(150 * time.Millisecond)
+	remoteAfter, err := remoteKernel.LANRooms.GetRoomDetail(ctx, created.Room.RoomID)
+	if err != nil {
+		t.Fatalf("remote GetRoomDetail: %v", err)
+	}
+	if remoteAfter.Room.ActiveTopicID != origTopicID {
+		t.Fatalf("expected remote host ActiveTopicID synced to %q, got %q", origTopicID, remoteAfter.Room.ActiveTopicID)
+	}
+	if len(remoteAfter.BoardItems) != 1 || remoteAfter.BoardItems[0].Title != "Order API v2" {
+		t.Fatalf("expected remote host to receive Pinned Board item, got %+v", remoteAfter.BoardItems)
 	}
 }

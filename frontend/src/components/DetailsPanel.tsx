@@ -39,6 +39,7 @@ import {
   Pencil,
   Puzzle,
   Search,
+  Users,
 } from 'lucide-react';
 import { LOCAL_HOST_ID, owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
@@ -60,6 +61,7 @@ import {
 } from './WorkspaceVCSPanels';
 import { WorkspaceVCSDiffModal } from './WorkspaceVCSDiffModal';
 import { RemoteDirPicker } from './RemoteDirPicker';
+import { GroupRosterPanel } from './lanroom/GroupRosterPanel';
 
 type ProjectPaneId = 'settings' | 'files' | 'changes' | 'history';
 
@@ -139,6 +141,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   const terminals = useOwlStore((s) => s.terminals);
   const promptPreview = useOwlStore((s) => s.promptPreview);
   const promptPreviewLoading = useOwlStore((s) => s.promptPreviewLoading);
+  const lanRoomDetailBySession = useOwlStore((s) => s.lanRoomDetailBySession);
 
   const loadJobLog = useOwlStore((s) => s.loadJobLog);
   const setJobNotifyMode = useOwlStore((s) => s.setJobNotifyMode);
@@ -466,6 +469,16 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
     }
   }, [activeSessionId]);
 
+  const isGroupSession = activeSession?.session_kind === 'lan_group';
+  const activeGroupDetail =
+    isGroupSession && activeSessionId ? lanRoomDetailBySession[activeSessionId] : undefined;
+
+  useEffect(() => {
+    if (!isGroupSession && rightPanelTab === 'roster') {
+      setRightPanelTab('workspace');
+    }
+  }, [isGroupSession, rightPanelTab, setRightPanelTab]);
+
   useEffect(() => {
     if (rightPanelOpen && rightPanelTab === 'capabilities' && activeSessionId) {
       void loadCapabilities();
@@ -492,6 +505,16 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
   };
 
   const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ReactNode; badge?: number }> = [
+    ...(isGroupSession
+      ? [
+          {
+            id: 'roster' as RightPanelTab,
+            label: t('lanRoom.tabRoster'),
+            icon: <Users className="h-3.5 w-3.5" />,
+            badge: activeGroupDetail?.seats.length || undefined,
+          },
+        ]
+      : []),
     {
       id: 'jobs',
       label: t('details.tabJobs'),
@@ -737,6 +760,19 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({ width = 380 }) => {
 
       {/* Keep-Alive Tab Body */}
       <div className="flex-1 min-h-0 overflow-hidden relative">
+        {/* TAB 0 (Group Chat Only): Multi-Agent Seat Roster & Participants */}
+        {isGroupSession && activeSessionId && (
+          <div
+            className={
+              rightPanelTab === 'roster'
+                ? 'owl-view-enter flex h-full flex-col overflow-hidden'
+                : 'hidden'
+            }
+          >
+            <GroupRosterPanel sessionId={activeSessionId} />
+          </div>
+        )}
+
         {/* TAB 1: Background Jobs */}
         <div
           className={

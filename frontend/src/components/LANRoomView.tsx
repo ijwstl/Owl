@@ -3,468 +3,269 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   Archive,
-  AtSign,
   Bot,
   Check,
+  CheckSquare,
   ChevronDown,
-  ChevronRight,
   Copy,
-  FolderGit2,
+  Eye,
+  Folder,
+  FolderOpen,
+  Globe,
+  Laptop,
+  Layers,
   Loader2,
-  Lock,
   LogOut,
+  PanelRightClose,
+  PanelRightOpen,
+  Pause,
+  Pin,
+  Play,
+  Plus,
   Send,
   ShieldAlert,
-  Sparkles,
-  Trash2,
+  Terminal,
+  Undo2,
+  Upload,
   User,
   Users,
-  Wrench,
   X,
 } from 'lucide-react';
-import { owlApi } from '../api/client';
+import { isWailsRuntime, LOCAL_HOST_ID, owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
 import type {
-  AssistantMessagePayload,
-  LANApprovalPolicy,
-  LANMessageMeta,
-  LANPeerCard,
+  ApprovalRecord,
+  LANBoardCategory,
+  LANBoardItem,
   LANPendingDraft,
   LANPendingTask,
+  LANRoomMessage,
+  LANSeatRecord,
+  LANTopicRecord,
   Session,
-  SessionEvent,
-  SystemNoticePayload,
-  ToolCallPayload,
-  ToolResultPayload,
-  UserMessagePayload,
 } from '../types/owl';
 import { formatTime, parseJsonSafe } from '../utils/format';
 import { ApprovalCard } from './ApprovalCard';
+import { FileTypeIcon } from './FileTypeIcon';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { ModelSwitcherPopover } from './ModelSwitcherPopover';
-import { RuntimeSwitcherPopover } from './RuntimeSwitcherPopover';
-import { AITool } from './ai/tool';
+import { ImageLightboxModal, type LightboxImageTarget } from './composer/AttachmentStrip';
+import { GroupChatComposer } from './lanroom/GroupChatComposer';
+import { SeatTraceModal } from './lanroom/SeatTraceModal';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from './ui/dialog';
+import { Input } from './ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { SimpleSelect } from './ui/select';
 
 interface LANRoomViewProps {
   session: Session;
 }
 
-const EMPTY_EVENTS: SessionEvent[] = [];
-const EMPTY_PEERS: LANPeerCard[] = [];
+const EMPTY_SEATS: LANSeatRecord[] = [];
+const EMPTY_TOPICS: LANTopicRecord[] = [];
+const EMPTY_BOARD: LANBoardItem[] = [];
+const EMPTY_MSGS: LANRoomMessage[] = [];
 const EMPTY_DRAFTS: LANPendingDraft[] = [];
 const EMPTY_TASKS: LANPendingTask[] = [];
 
-type LocalTraceStep =
-  | {
-      kind: 'thought';
-      id: string;
-      reasoning?: string;
-      text?: string;
-      createdAt: number;
-    }
-  | {
-      kind: 'tool';
-      id: string;
-      call: ToolCallPayload;
-      result?: ToolResultPayload;
-      createdAt: number;
-    };
-
-type LANTimelineItem =
-  | {
-      kind: 'notice';
-      id: string;
-      message: string;
-      createdAt: number;
-    }
-  | {
-      kind: 'message';
-      id: string;
-      event: SessionEvent;
-      body: string;
-      isAgent: boolean;
-      meta?: LANMessageMeta;
-    }
-  | {
-      kind: 'local_trace';
-      id: string;
-      runId: string;
-      steps: LocalTraceStep[];
-      toolCount: number;
-      thoughtCount: number;
-      createdAt: number;
-    };
-
-function stripProjectedPrefix(raw: string, meta?: LANMessageMeta): string {
-  if (!meta) return raw;
-  const idx = raw.indexOf(']: ');
-  if (raw.startsWith('[') && idx > 0 && idx < 160) {
-    return raw.slice(idx + 3);
-  }
-  return raw;
+interface TopicMetaPayload {
+  action?: 'create' | 'restore';
+  topic_id?: string;
+  topic_index?: number;
+  title?: string;
+  prev_topic_id?: string;
 }
-
-function buildLANTimeline(events: SessionEvent[]): LANTimelineItem[] {
-  // Index tool_results by tool_call_id so paired tool calls collapse cleanly inside local traces.
-  const toolResultMap = new Map<string, ToolResultPayload>();
-  for (const ev of events) {
-    if (ev.event_type === 'tool_result') {
-      const p = parseJsonSafe<ToolResultPayload>(ev.payload);
-      if (p?.tool_call_id) {
-        toolResultMap.set(p.tool_call_id, p);
-      }
-    }
-  }
-
-  const items: LANTimelineItem[] = [];
-  let activeTrace: Extract<LANTimelineItem, { kind: 'local_trace' }> | null = null;
-  const consumedToolResults = new Set<string>();
-
-  const flushTrace = () => {
-    if (activeTrace && activeTrace.steps.length > 0) {
-      items.push(activeTrace);
-    }
-    activeTrace = null;
-  };
-
-  const ensureTrace = (ev: SessionEvent) => {
-    const key = ev.run_id || ev.id;
-    if (!activeTrace || (ev.run_id && activeTrace.runId && activeTrace.runId !== key)) {
-      flushTrace();
-      activeTrace = {
-        kind: 'local_trace',
-        id: `trace-${ev.id}`,
-        runId: key,
-        steps: [],
-        toolCount: 0,
-        thoughtCount: 0,
-        createdAt: ev.created_at,
-      };
-    }
-    return activeTrace;
-  };
-
-  for (const ev of events) {
-    switch (ev.event_type) {
-      case 'system_notice': {
-        const p = parseJsonSafe<SystemNoticePayload>(ev.payload);
-        if (!p?.message) break;
-        flushTrace();
-        items.push({
-          kind: 'notice',
-          id: ev.id,
-          message: p.message,
-          createdAt: ev.created_at,
-        });
-        break;
-      }
-
-      case 'user_message': {
-        const up = parseJsonSafe<UserMessagePayload>(ev.payload);
-        if (!up?.content?.trim()) break;
-        flushTrace();
-        items.push({
-          kind: 'message',
-          id: ev.id,
-          event: ev,
-          body: stripProjectedPrefix(up.content, up.lan_meta),
-          isAgent: up.lan_meta?.sender_kind === 'agent',
-          meta: up.lan_meta,
-        });
-        break;
-      }
-
-      case 'assistant_message': {
-        const ap = parseJsonSafe<AssistantMessagePayload>(ev.payload);
-        if (!ap) break;
-        // Official room-broadcast agent replies always carry lan_meta -> render as group chat bubbles.
-        if (ap.lan_meta) {
-          if (!ap.content?.trim()) break;
-          flushTrace();
-          items.push({
-            kind: 'message',
-            id: ev.id,
-            event: ev,
-            body: stripProjectedPrefix(ap.content, ap.lan_meta),
-            isAgent: true,
-            meta: ap.lan_meta,
-          });
-          break;
-        }
-        // Local intermediate ReAct steps / reasoning / pre-broadcast draft generation -> fold into local trace!
-        if (ap.reasoning?.trim() || ap.content?.trim()) {
-          const trace = ensureTrace(ev);
-          trace.thoughtCount += 1;
-          trace.steps.push({
-            kind: 'thought',
-            id: ev.id,
-            reasoning: ap.reasoning?.trim() || undefined,
-            text: ap.content?.trim() || undefined,
-            createdAt: ev.created_at,
-          });
-        }
-        break;
-      }
-
-      case 'tool_call': {
-        const call = parseJsonSafe<ToolCallPayload>(ev.payload);
-        if (!call) break;
-        consumedToolResults.add(call.tool_call_id);
-        const trace = ensureTrace(ev);
-        trace.toolCount += 1;
-        trace.steps.push({
-          kind: 'tool',
-          id: ev.id,
-          call,
-          result: toolResultMap.get(call.tool_call_id),
-          createdAt: ev.created_at,
-        });
-        break;
-      }
-
-      case 'tool_result': {
-        const res = parseJsonSafe<ToolResultPayload>(ev.payload);
-        if (!res || consumedToolResults.has(res.tool_call_id)) break;
-        const trace = ensureTrace(ev);
-        trace.toolCount += 1;
-        trace.steps.push({
-          kind: 'tool',
-          id: ev.id,
-          call: { tool_call_id: res.tool_call_id, tool_name: res.tool_name, arguments: {} },
-          result: res,
-          createdAt: ev.created_at,
-        });
-        break;
-      }
-    }
-  }
-
-  flushTrace();
-  return items;
-}
-
-const LocalExecutionTraceCard: React.FC<{
-  trace: Extract<LANTimelineItem, { kind: 'local_trace' }>;
-}> = React.memo(({ trace }) => {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className="mx-auto max-w-3xl">
-      <Collapsible
-        open={open}
-        onOpenChange={setOpen}
-        className="rounded-xl border border-hairline bg-panel/50 overflow-hidden"
-      >
-        <CollapsibleTrigger asChild>
-          <button
-            type="button"
-            className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-ink-secondary hover:bg-hover transition-colors"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              {open ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-              )}
-              <Wrench className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-              <span className="font-medium text-ink truncate">
-                {t('lanRoom.localTraceTitle', {
-                  steps: trace.steps.length,
-                  tools: trace.toolCount,
-                })}
-              </span>
-              <span className="rounded-md border border-hairline bg-elevated px-1.5 py-0.5 text-[10px] text-ink-muted shrink-0">
-                {t('lanRoom.localOnlyBadge')}
-              </span>
-            </div>
-            <span className="text-[11px] font-mono text-ink-faint shrink-0">
-              {formatTime(trace.createdAt)}
-            </span>
-          </button>
-        </CollapsibleTrigger>
-
-        <CollapsibleContent className="border-t border-hairline bg-canvas/60 px-3.5 py-2.5 space-y-2">
-          {trace.steps.map((step) => {
-            if (step.kind === 'tool') {
-              return (
-                <AITool
-                  key={step.id}
-                  call={step.call}
-                  result={step.result}
-                  timestamp={step.createdAt}
-                  compact
-                />
-              );
-            }
-            return (
-              <div
-                key={step.id}
-                className="rounded-lg border border-hairline bg-panel/70 px-3 py-2 text-xs space-y-1.5"
-              >
-                {step.reasoning && (
-                  <div className="text-[11px] text-ink-muted whitespace-pre-wrap leading-relaxed">
-                    {step.reasoning}
-                  </div>
-                )}
-                {step.text && (
-                  <div className="text-xs text-ink-secondary">
-                    <MarkdownRenderer content={step.text} />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </CollapsibleContent>
-      </Collapsible>
-    </div>
-  );
-});
-LocalExecutionTraceCard.displayName = 'LocalExecutionTraceCard';
 
 export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
   const { t } = useTranslation();
   const detail = useOwlStore((s) => s.lanRoomDetailBySession[session.id]);
   const loadLANRoomBySession = useOwlStore((s) => s.loadLANRoomBySession);
-  const events = useOwlStore((s) => s.eventsBySession[session.id]) ?? EMPTY_EVENTS;
-  const streamingBuf = useOwlStore((s) => s.streamingBuffers[session.id]);
+  const refreshLANRooms = useOwlStore((s) => s.refreshLANRooms);
+  const refreshApprovals = useOwlStore((s) => s.refreshApprovals);
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
-  const resolveApproval = useOwlStore((s) => s.resolveApproval);
-  const pushToast = useOwlStore((s) => s.pushToast);
+  const hostSnapshots = useOwlStore((s) => s.hostSnapshots);
+  const remoteHosts = useOwlStore((s) => s.remoteHosts);
+  const workspaces = useOwlStore((s) => s.workspaces);
   const activeHostId = useOwlStore((s) => s.activeHostId);
-  const saveComposerDraft = useOwlStore((s) => s.saveComposerDraft);
-  const clearComposerDraft = useOwlStore((s) => s.clearComposerDraft);
+  const rightPanelOpen = useOwlStore((s) => s.rightPanelOpen);
+  const rightPanelTab = useOwlStore((s) => s.rightPanelTab);
+  const setRightPanelOpen = useOwlStore((s) => s.setRightPanelOpen);
+  const setRightPanelTab = useOwlStore((s) => s.setRightPanelTab);
+  const openLANRoomSeatTrace = useOwlStore((s) => s.openLANRoomSeatTrace);
+  const openFilePreview = useOwlStore((s) => s.openFilePreview);
+  const pushToast = useOwlStore((s) => s.pushToast);
 
-  const lanDraftKey = `${activeHostId}:lan:${session.id}`;
-  const [rosterOpen, setRosterOpen] = useState(true);
-  const [policyOpen, setPolicyOpen] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(true);
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [input, setInput] = useState(
-    () => useOwlStore.getState().composerDrafts[lanDraftKey]?.input ?? ''
-  );
-  const [sending, setSending] = useState(false);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
-  const [busyAction, setBusyAction] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const lanDraftKeyRef = useRef(lanDraftKey);
-  const lanInputRef = useRef(input);
-  lanInputRef.current = input;
+  // Drag-and-drop overlay state (matches standard ChatWorkspace)
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const dropUploadFnRef = useRef<((files: File[]) => Promise<void>) | null>(null);
 
-  useEffect(() => {
-    const prevKey = lanDraftKeyRef.current;
-    if (prevKey !== lanDraftKey) {
-      saveComposerDraft(prevKey, {
-        input: lanInputRef.current,
-        attachedPaths: [],
-        selectedSkills: [],
-        pendingDraftFiles: [],
-      });
-      lanDraftKeyRef.current = lanDraftKey;
-      const saved = useOwlStore.getState().composerDrafts[lanDraftKey];
-      setInput(saved?.input ?? '');
-    }
-  }, [lanDraftKey, saveComposerDraft]);
+  // Topic Switch Strong Reminder Dialog
+  const [newTopicOpen, setNewTopicOpen] = useState(false);
+  const [newTopicTitle, setNewTopicTitle] = useState('');
+  const [topicSubmitting, setTopicSubmitting] = useState(false);
 
-  useEffect(() => {
-    return () => {
-      saveComposerDraft(lanDraftKeyRef.current, {
-        input: lanInputRef.current,
-        attachedPaths: [],
-        selectedSkills: [],
-        pendingDraftFiles: [],
-      });
-    };
-  }, [saveComposerDraft]);
+  // Pin to Board Dialog & inline board editor
+  const [pinTarget, setPinTarget] = useState<{
+    seq: number;
+    title: string;
+    category: LANBoardCategory;
+    preview: string;
+  } | null>(null);
+  const [newBoardItemOpen, setNewBoardItemOpen] = useState(false);
+  const [newBoardCat, setNewBoardCat] = useState<LANBoardCategory>('contract');
+  const [newBoardTitle, setNewBoardTitle] = useState('');
+  const [newBoardContent, setNewBoardContent] = useState('');
+
+  const listEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void loadLANRoomBySession(session.id);
   }, [session.id, loadLANRoomBySession]);
 
-  const timeline = useMemo(() => buildLANTimeline(events), [events]);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [timeline.length, streamingBuf?.content?.length, streamingBuf?.reasoning?.length]);
-
   const room = detail?.room;
-  const peers = Array.isArray(detail?.peers) ? detail.peers : EMPTY_PEERS;
-  const pendingDrafts = Array.isArray(detail?.pending_drafts)
-    ? detail.pending_drafts
-    : EMPTY_DRAFTS;
-  const pendingTasks = Array.isArray(detail?.pending_tasks) ? detail.pending_tasks : EMPTY_TASKS;
-  const isEnded = room?.status === 'ended';
-  const isLocalRunning = session.status === 'running' || Boolean(streamingBuf);
+  const seats = detail?.seats ?? EMPTY_SEATS;
+  const topics = detail?.topics ?? EMPTY_TOPICS;
+  const boardItems = detail?.board_items ?? EMPTY_BOARD;
+  const messages = detail?.messages ?? EMPTY_MSGS;
+  const pendingDrafts = detail?.pending_drafts ?? EMPTY_DRAFTS;
+  const pendingTasks = detail?.pending_tasks ?? EMPTY_TASKS;
 
-  const sessionApprovals = useMemo(
-    () =>
-      pendingApprovals.filter(
-        (a) =>
-          a.status === 'pending' &&
-          (a.session_id === session.id || a.origin_session_id === session.id)
-      ),
-    [pendingApprovals, session.id]
+  const isEnded = room?.status === 'ended';
+  const isHost = room?.role === 'host';
+
+  const boundWorkspace = useMemo(() => {
+    const wsId = room?.workspace_id || session.workspace_id;
+    if (!wsId) return null;
+    return workspaces.find((w) => w.id === wsId) ?? null;
+  }, [workspaces, room?.workspace_id, session.workspace_id]);
+
+  const activeTopic = useMemo(
+    () => topics.find((tp) => tp.topic_id === room?.active_topic_id) || topics[topics.length - 1],
+    [topics, room?.active_topic_id]
   );
 
-  // @mention autocomplete detection
-  const mentionQuery = useMemo(() => {
-    const match = input.match(/(?:^|\s)@([a-zA-Z0-9._-]*)$/);
-    return match ? match[1].toLowerCase() : null;
-  }, [input]);
-
-  const mentionCandidates = useMemo(() => {
-    if (mentionQuery === null) return [];
-    const list: Array<{ handle: string; label: string; project: string }> = [
-      { handle: 'all', label: t('lanRoom.mentionAll'), project: '' },
-      ...peers.map((p) => ({
-        handle: p.agent_handle,
-        label:
-          p.user?.user_name && p.user.user_name !== p.user?.display_name
-            ? `${p.user?.display_name ?? ''} (${p.user.user_name})`
-            : p.user?.display_name || p.user?.user_id || p.agent_handle,
-        project: p.project_name || '',
-      })),
-    ];
-    return list.filter(
-      (item) =>
-        item.handle.toLowerCase().includes(mentionQuery) ||
-        item.label.toLowerCase().includes(mentionQuery)
-    );
-  }, [mentionQuery, peers, t]);
-
-  const insertMention = (handle: string) => {
-    if (mentionQuery !== null) {
-      setInput((prev) => prev.replace(/@[a-zA-Z0-9._-]*$/, `@${handle} `));
-    } else {
-      setInput((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}@${handle} `);
+  // Aggregate BOTH local bubbled approvals AND Phase 6 managed_fleet remote host approvals!
+  const roomApprovals = useMemo(() => {
+    const out: Array<{
+      approval: ApprovalRecord;
+      hostId?: string;
+      hostName?: string;
+      seatHandle?: string;
+    }> = [];
+    const seatByExec = new Map<string, LANSeatRecord>();
+    for (const s of seats) {
+      if (s.exec_session_id) seatByExec.set(s.exec_session_id, s);
     }
-    inputRef.current?.focus();
+
+    for (const ap of pendingApprovals) {
+      if (ap.status === 'pending' && ap.session_id === session.id) {
+        const originSeat = ap.origin_session_id ? seatByExec.get(ap.origin_session_id) : undefined;
+        out.push({ approval: ap, seatHandle: originSeat?.agent_handle });
+      }
+    }
+
+    const hostNameMap = new Map(remoteHosts.map((h) => [h.id, h.name]));
+    const seenIds = new Set(out.map((x) => x.approval.id));
+    for (const s of seats) {
+      if (s.trust_mode !== 'managed_fleet' || !s.host_id || !s.remote_session_id) continue;
+      const snap = hostSnapshots[s.host_id];
+      if (!snap?.pendingApprovals) continue;
+      for (const ap of snap.pendingApprovals) {
+        if (
+          ap.status === 'pending' &&
+          !seenIds.has(ap.id) &&
+          (ap.session_id === s.remote_session_id || ap.origin_session_id === s.remote_session_id)
+        ) {
+          seenIds.add(ap.id);
+          out.push({
+            approval: ap,
+            hostId: s.host_id,
+            hostName: hostNameMap.get(s.host_id) || s.host_id,
+            seatHandle: s.agent_handle,
+          });
+        }
+      }
+    }
+    return out;
+  }, [pendingApprovals, session.id, seats, hostSnapshots, remoteHosts]);
+
+  const boardCatOptions = useMemo(
+    () => [
+      { value: 'architecture', label: t('lanRoom.boardCatArch') },
+      { value: 'contract', label: t('lanRoom.boardCatContract') },
+      { value: 'todo', label: t('lanRoom.boardCatTodo') },
+    ],
+    [t]
+  );
+
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, roomApprovals.length, pendingDrafts.length]);
+
+  const hasDragFiles = (dt: DataTransfer | null | undefined): boolean => {
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    const types = Array.from(dt.types ?? []);
+    return types.includes('Files') || types.includes('public.file-url');
   };
 
-  const handleSend = async () => {
-    if (!room || isEnded || !input.trim() || sending) return;
-    const text = input.trim();
-    setSending(true);
-    try {
-      await owlApi.postLANRoomMessage(room.room_id, text);
-      lanInputRef.current = '';
-      clearComposerDraft(lanDraftKeyRef.current, false);
-      setInput('');
-    } catch (err) {
-      pushToast({
-        level: 'error',
-        title: t('lanRoom.sendFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setSending(false);
+  const handleDragEnter = (e: React.DragEvent<HTMLElement>) => {
+    if (isEnded || !hasDragFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
+    if (isEnded || !hasDragFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
+    if (!hasDragFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
+    if (isEnded || !hasDragFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (isWailsRuntime() && activeHostId === LOCAL_HOST_ID) {
+      return;
+    }
+    const dropped: File[] = [];
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      dropped.push(...Array.from(e.dataTransfer.files));
+    } else if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      for (const item of Array.from(e.dataTransfer.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) dropped.push(f);
+        }
+      }
+    }
+    if (dropped.length > 0) {
+      void dropUploadFnRef.current?.(dropped);
     }
   };
 
@@ -473,627 +274,1123 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
     try {
       await navigator.clipboard.writeText(room.invite_link);
       setCopiedInvite(true);
-      pushToast({ level: 'success', title: t('lanRoom.inviteCopied') });
       setTimeout(() => setCopiedInvite(false), 1800);
     } catch {
       // ignore
     }
   };
 
-  const handlePolicyChange = async (policy: LANApprovalPolicy) => {
+  const handleUpgradeToLAN = async () => {
     if (!room) return;
-    setPolicyOpen(false);
     try {
-      await owlApi.updateLANRoomPolicy(room.room_id, policy);
+      await owlApi.upgradeLANRoomToLAN(room.room_id);
+      await loadLANRoomBySession(session.id);
+      pushToast({ level: 'success', title: t('lanRoom.upgradedToLAN') });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleTogglePauseHops = async () => {
+    if (!room) return;
+    try {
+      await owlApi.setLANRoomAutoHopsPaused(room.room_id, !room.auto_hops_paused);
       await loadLANRoomBySession(session.id);
     } catch (err) {
       pushToast({
         level: 'error',
-        title: t('toasts.configFailed'),
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleCreateTopicConfirm = async () => {
+    if (!room || topicSubmitting) return;
+    setTopicSubmitting(true);
+    try {
+      await owlApi.createLANRoomTopic(room.room_id, newTopicTitle.trim());
+      setNewTopicOpen(false);
+      setNewTopicTitle('');
+      await loadLANRoomBySession(session.id);
+      pushToast({ level: 'success', title: t('lanRoom.topicSwitchedToast') });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTopicSubmitting(false);
+    }
+  };
+
+  const handleRestoreTopic = async (targetTopicId?: string) => {
+    if (!room) return;
+    try {
+      await owlApi.restoreLANRoomTopic(room.room_id, targetTopicId);
+      await loadLANRoomBySession(session.id);
+      pushToast({ level: 'success', title: t('lanRoom.topicRestoredToast') });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handlePinConfirm = async () => {
+    if (!room || !pinTarget) return;
+    try {
+      const res = await owlApi.pinMessageToLANRoomBoard(room.room_id, {
+        seq: pinTarget.seq,
+        category: pinTarget.category,
+        title: pinTarget.title.trim(),
+        expected_board_rev: room.board_rev,
+      });
+      if (res.conflict) {
+        pushToast({ level: 'warn', title: t('lanRoom.boardConflictToast') });
+      } else {
+        pushToast({ level: 'success', title: t('lanRoom.pinnedToBoardSuccess') });
+        setPinTarget(null);
+        setBoardOpen(true);
+      }
+      await loadLANRoomBySession(session.id);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleAddBoardItem = async () => {
+    if (!room || (!newBoardTitle.trim() && !newBoardContent.trim())) return;
+    try {
+      const res = await owlApi.mutateLANRoomBoard(room.room_id, {
+        expected_board_rev: room.board_rev,
+        action: 'create',
+        item: {
+          category: newBoardCat,
+          title: newBoardTitle.trim(),
+          content: newBoardContent.trim(),
+        },
+      });
+      if (res.conflict) {
+        pushToast({ level: 'warn', title: t('lanRoom.boardConflictToast') });
+      } else {
+        setNewBoardTitle('');
+        setNewBoardContent('');
+        setNewBoardItemOpen(false);
+      }
+      await loadLANRoomBySession(session.id);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleToggleBoardTodo = async (item: LANBoardItem) => {
+    if (!room) return;
+    try {
+      const res = await owlApi.mutateLANRoomBoard(room.room_id, {
+        expected_board_rev: room.board_rev,
+        action: 'toggle_done',
+        item_id: item.item_id,
+        done: !item.done,
+      });
+      if (res.conflict) {
+        pushToast({ level: 'warn', title: t('lanRoom.boardConflictToast') });
+      }
+      await loadLANRoomBySession(session.id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteBoardItem = async (itemId: string) => {
+    if (!room) return;
+    try {
+      const res = await owlApi.mutateLANRoomBoard(room.room_id, {
+        expected_board_rev: room.board_rev,
+        action: 'delete',
+        item_id: itemId,
+      });
+      if (res.conflict) {
+        pushToast({ level: 'warn', title: t('lanRoom.boardConflictToast') });
+      }
+      await loadLANRoomBySession(session.id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResolveRoomApproval = async (
+    ap: ApprovalRecord,
+    approved: boolean,
+    hostId?: string,
+    allowSession?: boolean,
+    rejectReason?: string
+  ) => {
+    try {
+      await owlApi.resolveApproval(
+        ap.id,
+        { approved, allow_session: allowSession, reject_reason: rejectReason },
+        hostId
+      );
+      await refreshApprovals(session.id);
+      await loadLANRoomBySession(session.id);
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
         description: err instanceof Error ? err.message : String(err),
       });
     }
   };
 
   const handleDissolveOrLeave = async () => {
-    if (!room || busyAction) return;
-    setBusyAction(true);
+    if (!room) return;
     try {
-      if (room.role === 'host') {
+      if (isHost) {
         await owlApi.dissolveLANRoom(room.room_id);
-        pushToast({ level: 'info', title: t('lanRoom.dissolvedToast') });
       } else {
         await owlApi.leaveLANRoom(room.room_id);
-        pushToast({ level: 'info', title: t('lanRoom.leftToast') });
       }
-      await loadLANRoomBySession(session.id);
+      await Promise.all([loadLANRoomBySession(session.id), refreshLANRooms()]);
     } catch (err) {
       pushToast({
         level: 'error',
-        title: t('lanRoom.actionFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleSendDraft = async (draftId: string, original: string) => {
-    if (!room) return;
-    const content = draftEdits[draftId] ?? original;
-    try {
-      await owlApi.sendLANRoomDraft(room.room_id, draftId, content);
-      await loadLANRoomBySession(session.id);
-    } catch (err) {
-      pushToast({
-        level: 'error',
-        title: t('lanRoom.actionFailed'),
+        title: t('common.error'),
         description: err instanceof Error ? err.message : String(err),
       });
     }
   };
 
-  const handleDiscardDraft = async (draftId: string) => {
-    if (!room) return;
-    try {
-      await owlApi.discardLANRoomDraft(room.room_id, draftId);
-      await loadLANRoomBySession(session.id);
-    } catch (err) {
-      pushToast({
-        level: 'error',
-        title: t('lanRoom.actionFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
+  const handleToggleRosterTab = () => {
+    if (rightPanelOpen && rightPanelTab === 'roster') {
+      setRightPanelOpen(false);
+    } else {
+      setRightPanelTab('roster');
+      setRightPanelOpen(true);
     }
   };
 
-  const handleDecideTask = async (taskId: string, approve: boolean) => {
-    if (!room) return;
-    try {
-      await owlApi.decideLANRoomTask(room.room_id, taskId, approve);
-      await loadLANRoomBySession(session.id);
-    } catch (err) {
-      pushToast({
-        level: 'error',
-        title: t('lanRoom.actionFailed'),
-        description: err instanceof Error ? err.message : String(err),
-      });
+  const handleToggleDetailsSidebar = () => {
+    if (rightPanelOpen) {
+      setRightPanelOpen(false);
+    } else {
+      setRightPanelOpen(true);
     }
   };
 
-  const policyOptions: Array<{
-    value: LANApprovalPolicy;
-    label: string;
-    desc: string;
-    icon: React.ReactNode;
-    tone?: string;
-  }> = [
-    {
-      value: 'ask',
-      label: t('lanRoom.policyAsk'),
-      desc: t('lanRoom.policyAskDesc'),
-      icon: <Lock className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
-      value: 'smart_deny',
-      label: t('lanRoom.policySmart'),
-      desc: t('lanRoom.policySmartDesc'),
-      icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-      tone: 'owl-text-success',
-    },
-    {
-      value: 'allow_all',
-      label: t('lanRoom.policyAllowAll'),
-      desc: t('lanRoom.policyAllowAllDesc'),
-      icon: <ShieldAlert className="h-3.5 w-3.5 shrink-0" />,
-      tone: 'owl-text-warning',
-    },
-  ];
-
-  const activePolicyOpt =
-    policyOptions.find((o) => o.value === (room?.approval_policy ?? 'smart_deny')) ??
-    policyOptions[1];
-
-  const peerStateBadge = (peer: LANPeerCard) => {
-    switch (peer.state) {
-      case 'online':
-        return { label: t('lanRoom.stateOnline'), cls: 'bg-emerald-500/15 owl-text-success border-emerald-500/30' };
-      case 'thinking':
-        return { label: t('lanRoom.stateThinking'), cls: 'bg-amber-500/15 owl-text-warning border-amber-500/30' };
-      case 'waiting_approval':
-        return { label: t('lanRoom.stateWaitingApproval'), cls: 'bg-rose-500/15 owl-text-danger border-rose-500/30' };
-      case 'draft_pending':
-        return { label: t('lanRoom.stateDraftPending'), cls: 'bg-amber-500/15 owl-text-warning border-amber-500/30' };
-      default:
-        return { label: t('lanRoom.stateOffline'), cls: 'bg-elevated text-ink-muted border-hairline' };
-    }
+  const parseTopicMeta = (msg: LANRoomMessage): TopicMetaPayload | null => {
+    const att = msg.attachments?.find((a) => a.kind === 'topic_meta');
+    if (!att?.content) return null;
+    return parseJsonSafe<TopicMetaPayload>(att.content);
   };
+
+  const resolvePreviewPath = (relPath?: string, localPath?: string): string | null => {
+    if (localPath && localPath.trim()) return localPath.trim();
+    if (relPath && boundWorkspace?.paths?.length) {
+      const root = boundWorkspace.paths[0].path.replace(/\/+$/, '');
+      return `${root}/${relPath.replace(/^\/+/, '')}`;
+    }
+    return null;
+  };
+
+  if (!room) {
+    return (
+      <div className="flex h-full items-center justify-center text-[13px] text-ink-muted">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        {t('common.loading')}
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-canvas">
-      {/* Top Room Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-panel/70 px-4 py-2.5 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-500">
-            <Users className="h-4 w-4" />
+    <div
+      data-file-drop-target="true"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative flex h-full min-h-0 flex-col bg-canvas"
+    >
+      {/* Unified Drag-and-Drop Overlay (matches standard ChatWorkspace) */}
+      <div
+        data-drag-active={isDragOver ? 'true' : 'false'}
+        className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-blue-500/60 bg-canvas/90 backdrop-blur-sm select-none"
+      >
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/35 bg-blue-500/12 text-blue-600 dark:text-blue-400">
+          <Upload className="h-6 w-6" />
+        </div>
+        <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
+        <p className="text-xs text-ink-muted">{t('chat.dropFilesHint')}</p>
+      </div>
+
+      {/* Unified Minimal Breadcrumb Header (aligned with standard ChatWorkspace h-12 header) */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline px-5 select-none">
+        <div className="flex min-w-0 items-center gap-2 text-sm">
+          {boundWorkspace && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setRightPanelTab('workspace');
+                  setRightPanelOpen(true);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 text-ink-secondary hover:text-ink transition-colors"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-ink-muted" />
+                <span className="font-medium max-w-[130px] truncate">{boundWorkspace.name}</span>
+              </button>
+              <span className="text-ink-muted">/</span>
+            </>
+          )}
+
+          <div className="flex min-w-0 items-center gap-1.5">
+            {room.scope === 'local' ? (
+              <Laptop className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+            ) : (
+              <Globe className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+            )}
+            <span className="truncate font-medium text-ink">{room.room_name}</span>
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-ink truncate">
-                {room?.room_name || session.title}
-              </h2>
-              <Badge variant={isEnded ? 'secondary' : room?.connected ? 'success' : 'warning'}>
-                {isEnded
-                  ? t('lanRoom.statusEnded')
-                  : room?.connected
-                  ? t('lanRoom.statusConnected')
-                  : t('lanRoom.statusReconnecting')}
-              </Badge>
-              {room && (
-                <span className="text-xs text-ink-muted font-mono">
-                  @{room.local_agent_handle}
+
+          <Badge variant="secondary" className="hidden text-[10px] sm:inline-flex shrink-0">
+            {room.scope === 'local' ? t('lanRoom.scopeLocalShort') : t('lanRoom.scopeLANShort')}
+          </Badge>
+
+          {/* Reversible Topic Switcher Popover */}
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                disabled={isEnded}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-hairline bg-elevated px-2 py-1 text-[11.5px] font-medium text-ink-secondary hover:border-blue-500/50 hover:text-ink disabled:opacity-50 transition-colors"
+              >
+                <Layers className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                <span className="max-w-[120px] truncate">
+                  #{activeTopic?.topic_index || 1} {activeTopic?.title || t('lanRoom.defaultTopic')}
                 </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 text-[11px] text-ink-muted">
-              <span className="inline-flex items-center gap-1">
-                <FolderGit2 className="h-3 w-3" />
-                {room?.workspace_name || session.workspace_id}
-              </span>
-              <span>·</span>
-              <span>{t('lanRoom.memberCount', { count: peers.length })}</span>
-            </div>
-          </div>
+                <ChevronDown className="h-3 w-3 text-ink-muted" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-72 p-2">
+              <div className="mb-1.5 flex items-center justify-between px-1.5">
+                <span className="text-[11px] font-semibold text-ink-muted">
+                  {t('lanRoom.topicsListTitle')}
+                </span>
+                {!isEnded && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewTopicTitle('');
+                      setNewTopicOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {t('lanRoom.newTopicAction')}
+                  </button>
+                )}
+              </div>
+              <div className="max-h-56 space-y-1 overflow-y-auto">
+                {topics.map((tp) => {
+                  const isAct = tp.topic_id === room.active_topic_id;
+                  return (
+                    <div
+                      key={tp.topic_id}
+                      className={`flex items-center justify-between rounded-lg px-2 py-1.5 text-[12px] ${
+                        isAct
+                          ? 'bg-blue-500/10 text-ink font-medium'
+                          : 'hover:bg-hover text-ink-secondary'
+                      }`}
+                    >
+                      <span className="truncate">
+                        #{tp.topic_index} {tp.title}
+                      </span>
+                      {isAct ? (
+                        <Badge className="bg-emerald-500/15 text-[10px] text-emerald-600 dark:text-emerald-400">
+                          {t('lanRoom.topicActive')}
+                        </Badge>
+                      ) : (
+                        !isEnded && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRestoreTopic(tp.topic_id)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
+                          >
+                            <Undo2 className="h-3 w-3" />
+                            {t('lanRoom.restoreTopicBtn')}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Local Three-Tier Policy Switcher */}
-          {room && !isEnded && (
-            <Popover open={policyOpen} onOpenChange={setPolicyOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated/70 px-2.5 py-1.5 text-xs hover:bg-hover transition-colors ${
-                    activePolicyOpt.tone ?? 'text-ink-secondary'
-                  }`}
-                >
-                  {activePolicyOpt.icon}
-                  <span className="font-medium">{activePolicyOpt.label}</span>
-                  <ChevronDown className="h-3 w-3 opacity-70" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent side="bottom" align="end" className="w-[300px] p-1.5">
-                <div className="space-y-0.5">
-                  {policyOptions.map((opt) => {
-                    const selected = opt.value === room.approval_policy;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => void handlePolicyChange(opt.value)}
-                        className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                          selected
-                            ? 'bg-active text-ink'
-                            : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                        }`}
-                      >
-                        <span className={`mt-0.5 ${opt.tone ?? 'text-ink-muted'}`}>{opt.icon}</span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-medium text-ink">{opt.label}</span>
-                            {selected && <Check className="h-3.5 w-3.5 text-ink" />}
-                          </div>
-                          <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">{opt.desc}</p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </PopoverContent>
-            </Popover>
+        {/* Right Header Actions: Group Controls + Unified Right Sidebar Controls */}
+        <div className="flex shrink-0 items-center gap-1">
+          {/* Pinned Board Toggle */}
+          <button
+            type="button"
+            onClick={() => setBoardOpen((v) => !v)}
+            className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition-colors ${
+              boardOpen
+                ? 'border-blue-500/50 bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                : 'border-hairline bg-elevated text-ink-secondary hover:text-ink'
+            }`}
+          >
+            <Pin className="h-3 w-3" />
+            <span className="hidden md:inline">
+              {t('lanRoom.pinnedBoardBtn', { count: boardItems.length, rev: room.board_rev })}
+            </span>
+          </button>
+
+          {/* Global Freeze Auto-Hops Switch */}
+          {!isEnded && (
+            <button
+              type="button"
+              onClick={() => void handleTogglePauseHops()}
+              title={t('lanRoom.pauseAutoHopsTooltip')}
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition-colors ${
+                room.auto_hops_paused
+                  ? 'border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                  : 'border-hairline bg-elevated text-ink-secondary hover:text-ink'
+              }`}
+            >
+              {room.auto_hops_paused ? (
+                <>
+                  <Play className="h-3 w-3" />
+                  <span className="hidden lg:inline">{t('lanRoom.resumeAutoHops')}</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3" />
+                  <span className="hidden lg:inline">{t('lanRoom.pauseAutoHops')}</span>
+                </>
+              )}
+            </button>
           )}
 
-          {room?.role === 'host' && !isEnded && room.invite_link && (
-            <Button variant="secondary" size="sm" onClick={() => void handleCopyInvite()}>
-              {copiedInvite ? <Check className="h-3.5 w-3.5 owl-text-success" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{t('lanRoom.copyInviteBtn')}</span>
+          {/* Upgrade local -> LAN */}
+          {!isEnded && isHost && room.scope === 'local' && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 gap-1 px-2 text-[11.5px]"
+              onClick={handleUpgradeToLAN}
+            >
+              <Globe className="h-3 w-3" />
+              <span className="hidden xl:inline">{t('lanRoom.upgradeToLAN')}</span>
             </Button>
           )}
 
+          {/* Copy Invite Link */}
+          {!isEnded && isHost && room.scope === 'lan' && room.invite_link && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 gap-1 px-2 text-[11.5px]"
+              onClick={handleCopyInvite}
+              title={t('lanRoom.copyInvite')}
+            >
+              {copiedInvite ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              <span className="hidden xl:inline">
+                {copiedInvite ? t('common.copied') : t('lanRoom.copyInvite')}
+              </span>
+            </Button>
+          )}
+
+          {/* Dissolve / Leave */}
+          {!isEnded && (
+            <Button
+              size="sm"
+              variant="ghost"
+              title={isHost ? t('lanRoom.dissolve') : t('lanRoom.leave')}
+              className="h-7 gap-1 px-2 text-[11.5px] text-red-500 hover:bg-red-500/10 hover:text-red-600"
+              onClick={handleDissolveOrLeave}
+            >
+              <LogOut className="h-3 w-3" />
+              <span className="hidden xl:inline">
+                {isHost ? t('lanRoom.dissolve') : t('lanRoom.leave')}
+              </span>
+            </Button>
+          )}
+
+          <div className="mx-0.5 h-4 w-px bg-hairline" />
+
+          {/* Unified Right Sidebar Quick Buttons (Terminal + Seats Roster Tab + DetailsPanel Toggle) */}
           <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setRosterOpen((v) => !v)}
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              setRightPanelTab('terminal');
+              setRightPanelOpen(true);
+            }}
+            title={t('details.tabTerminal')}
+            aria-label={t('details.tabTerminal')}
+            className="h-7 w-7 text-ink-muted hover:text-ink"
           >
-            <Users className="h-3.5 w-3.5" />
-            <span>{peers.length}</span>
+            <Terminal className="h-4 w-4" />
           </Button>
 
-          {room && !isEnded && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busyAction}
-              onClick={() => void handleDissolveOrLeave()}
-              className="owl-text-danger"
-              title={room.role === 'host' ? t('lanRoom.dissolveBtn') : t('lanRoom.leaveBtn')}
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>{room.role === 'host' ? t('lanRoom.dissolveBtn') : t('lanRoom.leaveBtn')}</span>
-            </Button>
-          )}
+          <button
+            type="button"
+            onClick={handleToggleRosterTab}
+            title={t('lanRoom.seatsRosterTitle')}
+            className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition-colors ${
+              rightPanelOpen && rightPanelTab === 'roster'
+                ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                : 'text-ink-muted hover:bg-hover hover:text-ink'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>{seats.length}</span>
+          </button>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleToggleDetailsSidebar}
+            title={t('chat.toggleDetailsPanel')}
+            aria-label={t('chat.toggleDetailsPanel')}
+            className={`h-7 w-7 ${
+              rightPanelOpen ? 'bg-active text-ink' : 'text-ink-muted hover:text-ink'
+            }`}
+          >
+            {rightPanelOpen ? (
+              <PanelRightClose className="h-4 w-4" />
+            ) : (
+              <PanelRightOpen className="h-4 w-4" />
+            )}
+          </Button>
         </div>
       </header>
 
-      {/* Read-only Dissolved Archive Banner */}
+      {/* Ended Archive Banner */}
       {isEnded && (
-        <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/[0.08] px-4 py-2 text-xs text-amber-700 dark:text-amber-300 shrink-0">
-          <Archive className="h-3.5 w-3.5 shrink-0" />
-          <span>{t('lanRoom.endedArchiveBanner')}</span>
+        <div className="flex items-center gap-2 border-b border-hairline bg-panel px-4 py-2 text-[12px] text-ink-muted">
+          <Archive className="h-3.5 w-3.5" />
+          {t('lanRoom.endedArchiveBanner')}
         </div>
       )}
 
-      {/* Main Content + Right Peer Roster Drawer */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Chat Stream & Composer */}
-        <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-          <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-            {timeline.length === 0 && !isLocalRunning ? (
-              <div className="mx-auto max-w-md py-12 text-center space-y-2">
-                <Users className="mx-auto h-8 w-8 text-amber-500/70" />
-                <p className="text-sm font-medium text-ink">{t('lanRoom.emptyTitle')}</p>
-                <p className="text-xs text-ink-muted">{t('lanRoom.emptyDesc')}</p>
+      {/* Paused Auto-Hops Banner */}
+      {!isEnded && room.auto_hops_paused && (
+        <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-[12px] text-amber-700 dark:text-amber-300">
+          <span className="flex items-center gap-1.5">
+            <Pause className="h-3.5 w-3.5" />
+            {t('lanRoom.autoHopsPausedBanner')}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleTogglePauseHops()}
+            className="font-medium underline"
+          >
+            {t('lanRoom.resumeAutoHops')}
+          </button>
+        </div>
+      )}
+
+      {/* Collapsible Pinned Board (SSOT - never subject to /compact loss) */}
+      {boardOpen && (
+        <div className="border-b border-hairline bg-panel/85 px-4 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Pin className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="text-[12px] font-semibold text-ink">
+                {t('lanRoom.pinnedBoardTitle')} (v{room.board_rev})
+              </span>
+              <span className="hidden text-[11px] text-ink-muted md:inline">
+                {t('lanRoom.pinnedBoardNoCompactHint')}
+              </span>
+            </div>
+            {!isEnded && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-6 gap-1 px-2 text-[11px]"
+                onClick={() => setNewBoardItemOpen((v) => !v)}
+              >
+                <Plus className="h-3 w-3" />
+                {t('lanRoom.addBoardItem')}
+              </Button>
+            )}
+          </div>
+
+          {newBoardItemOpen && !isEnded && (
+            <div className="mt-2 space-y-2 rounded-lg border border-hairline bg-canvas p-2.5">
+              <div className="grid grid-cols-3 gap-2">
+                <SimpleSelect
+                  value={newBoardCat}
+                  onValueChange={(v) => setNewBoardCat(v as LANBoardCategory)}
+                  options={boardCatOptions}
+                />
+                <Input
+                  value={newBoardTitle}
+                  onChange={(e) => setNewBoardTitle(e.target.value)}
+                  placeholder={t('lanRoom.boardItemTitlePlaceholder')}
+                  className="col-span-2 h-8 text-[12px]"
+                />
+              </div>
+              <textarea
+                value={newBoardContent}
+                onChange={(e) => setNewBoardContent(e.target.value)}
+                placeholder={t('lanRoom.boardItemContentPlaceholder')}
+                rows={2}
+                className="w-full rounded-lg border border-hairline bg-elevated px-2.5 py-1.5 text-[12px] text-ink outline-none focus:border-blue-500/60"
+              />
+              <div className="flex justify-end gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-[11.5px]"
+                  onClick={() => setNewBoardItemOpen(false)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button size="sm" className="h-7 text-[11.5px]" onClick={handleAddBoardItem}>
+                  {t('common.save')}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {boardItems.length === 0 ? (
+            <div className="mt-1.5 text-[11.5px] text-ink-muted">{t('lanRoom.pinnedBoardEmpty')}</div>
+          ) : (
+            <div className="mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto md:grid-cols-2">
+              {boardItems.map((it) => (
+                <div
+                  key={it.item_id}
+                  className="group flex items-start justify-between gap-2 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5 text-[11.5px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      {it.category === 'todo' && (
+                        <button
+                          type="button"
+                          disabled={isEnded}
+                          onClick={() => void handleToggleBoardTodo(it)}
+                          className={it.done ? 'text-emerald-500' : 'text-ink-muted hover:text-ink'}
+                        >
+                          <CheckSquare className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <span className="rounded bg-blue-500/12 px-1 py-0.2 text-[10px] font-medium text-blue-700 dark:text-blue-300">
+                        {it.category === 'architecture'
+                          ? t('lanRoom.boardCatArch')
+                          : it.category === 'todo'
+                          ? t('lanRoom.boardCatTodo')
+                          : t('lanRoom.boardCatContract')}
+                      </span>
+                      <span
+                        className={`truncate font-medium ${
+                          it.done ? 'line-through text-ink-muted' : 'text-ink'
+                        }`}
+                      >
+                        {it.title}
+                      </span>
+                    </div>
+                    {it.content && (
+                      <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-[11px] text-ink-secondary">
+                        {it.content}
+                      </p>
+                    )}
+                  </div>
+                  {!isEnded && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteBoardItem(it.item_id)}
+                      className="opacity-0 transition-opacity group-hover:opacity-100 text-ink-muted hover:text-red-500"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main Message Stream + Approvals + Unified Componentized Composer */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4">
+          <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col space-y-3 owl-chat-column">
+            {messages.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center text-center text-ink-muted">
+                <Users className="mb-2 h-8 w-8 text-blue-500/60" />
+                <p className="text-[13px] font-medium text-ink">{t('lanRoom.emptyTitle')}</p>
+                <p className="mt-1 max-w-md text-[12px]">{t('lanRoom.emptyHintV2')}</p>
               </div>
             ) : (
-              timeline.map((item) => {
-                if (item.kind === 'notice') {
+              messages.map((msg) => {
+                // 1. Topic Divider with 1-click Undo / Restore button
+                if (msg.msg_kind === 'topic_divider') {
+                  const meta = parseTopicMeta(msg);
+                  const canUndo =
+                    !isEnded &&
+                    meta?.action === 'create' &&
+                    Boolean(meta.prev_topic_id) &&
+                    meta.topic_id === room.active_topic_id;
                   return (
-                    <div
-                      key={item.id}
-                      className="mx-auto max-w-2xl rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3.5 py-2 text-xs text-ink-secondary flex items-start gap-2"
-                    >
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 owl-text-warning" />
-                      <span>{item.message}</span>
+                    <div key={msg.seq} className="my-3 flex items-center gap-2">
+                      <div className="h-px flex-1 bg-hairline" />
+                      <div className="flex flex-wrap items-center gap-2 rounded-full border border-blue-500/30 bg-blue-500/10 px-3 py-1 text-[11.5px] text-blue-700 dark:text-blue-300">
+                        <Layers className="h-3 w-3" />
+                        <span>{msg.content}</span>
+                        {canUndo && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRestoreTopic(meta?.prev_topic_id)}
+                            className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[11px] font-medium text-ink shadow-sm hover:bg-hover"
+                          >
+                            <Undo2 className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                            {t('lanRoom.undoTopicSwitch')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="h-px flex-1 bg-hairline" />
                     </div>
                   );
                 }
 
-                if (item.kind === 'local_trace') {
-                  return <LocalExecutionTraceCard key={item.id} trace={item} />;
+                // 2. Pinned Board Audit Trail / System Notice
+                if (msg.msg_kind === 'board_notice' || msg.msg_kind === 'system_notice') {
+                  const diffAtt = msg.attachments?.find((a) => a.kind === 'board_diff');
+                  return (
+                    <div
+                      key={msg.seq}
+                      className="mx-auto w-full max-w-2xl rounded-lg border border-hairline bg-panel px-3 py-1.5 text-[11.5px] text-ink-secondary"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {msg.msg_kind === 'board_notice' ? (
+                          <Pin className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                        ) : (
+                          <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
+                        )}
+                        <span className="flex-1">{msg.content}</span>
+                        <span className="text-[10.5px] text-ink-muted">
+                          {formatTime(msg.timestamp)}
+                        </span>
+                      </div>
+                      {diffAtt?.content && (
+                        <pre className="mt-1.5 overflow-x-auto rounded bg-[#14161a] p-2 font-mono text-[11px] text-zinc-200">
+                          {diffAtt.content}
+                        </pre>
+                      )}
+                    </div>
+                  );
                 }
 
-                const { event: ev, body, isAgent, meta } = item;
-                const isSelf = Boolean(
-                  meta?.local_self ||
-                    (room && meta?.sender_peer_id === room.local_peer_id && !isAgent)
+                // 3. Regular Human / Agent Chat Bubble
+                const isAgent = msg.sender_kind === 'agent';
+                const senderSeat = msg.sender_seat_id
+                  ? seats.find((s) => s.seat_id === msg.sender_seat_id)
+                  : undefined;
+                const canInspectTrace =
+                  isAgent &&
+                  senderSeat &&
+                  (senderSeat.trust_mode === 'local' || senderSeat.trust_mode === 'managed_fleet');
+
+                const imageAtts = (msg.attachments ?? []).filter(
+                  (a) => a.kind === 'image' && Boolean(a.content)
                 );
-                const senderName = meta
-                  ? meta.sender_user_name && meta.sender_user_name !== meta.sender_display_name
-                    ? `${meta.sender_display_name} (${meta.sender_user_name})`
-                    : meta.sender_display_name || meta.sender_user_id
-                  : isAgent
-                  ? `@${room?.local_agent_handle || 'owl'}`
-                  : t('lanRoom.localUserFallback');
+                const fileAtts = (msg.attachments ?? []).filter(
+                  (a) => a.kind === 'file' || a.kind === 'folder'
+                );
 
                 return (
-                  <div
-                    key={item.id}
-                    className={`mx-auto max-w-3xl rounded-xl border p-3.5 space-y-2 ${
-                      isAgent
-                        ? 'border-amber-500/25 bg-panel'
-                        : isSelf
-                        ? 'border-hairline-strong bg-elevated/70'
-                        : 'border-hairline bg-panel/60'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        {isAgent ? (
-                          <Bot className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                        ) : (
-                          <User className="h-3.5 w-3.5 text-ink-muted shrink-0" />
-                        )}
-                        <span className="font-semibold text-ink">{senderName}</span>
-                        {isAgent && meta?.sender_agent_handle && (
-                          <Badge variant="warning">@{meta.sender_agent_handle}</Badge>
-                        )}
-                        {meta?.sender_project_name && (
-                          <span className="rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                            {meta.sender_project_name}
-                          </span>
-                        )}
-                        <Badge variant={isAgent ? 'default' : 'secondary'}>
-                          {isAgent ? 'Agent' : 'Human'}
+                  <div key={msg.seq} className="group flex flex-col gap-1">
+                    <div className="flex items-center gap-2 text-[11.5px]">
+                      {isAgent ? (
+                        <span className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400">
+                          <Bot className="h-3.5 w-3.5" />@{msg.sender_agent_handle || 'agent'}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 font-semibold text-ink">
+                          <User className="h-3.5 w-3.5 text-emerald-500" />
+                          {msg.sender_display_name || msg.sender_user_name}
+                        </span>
+                      )}
+                      {msg.sender_user_name && (
+                        <span className="text-ink-muted">({msg.sender_user_name})</span>
+                      )}
+                      {isAgent && msg.sender_project_name && (
+                        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                          {msg.sender_project_name}
                         </Badge>
-                      </div>
-                      <span className="text-[11px] text-ink-faint font-mono">
-                        {meta?.room_seq ? `#${meta.room_seq} · ` : ''}
-                        {formatTime(ev.created_at)}
+                      )}
+                      {senderSeat?.access_mode === 'readonly' && (
+                        <Badge
+                          variant="secondary"
+                          className="h-4 border-blue-500/35 px-1.5 text-[10px] text-blue-700 dark:text-blue-300"
+                        >
+                          {t('lanRoom.accessReadOnly')}
+                        </Badge>
+                      )}
+                      <span className="text-[10.5px] text-ink-muted">
+                        #{msg.seq} · {formatTime(msg.timestamp)}
                       </span>
+
+                      <div className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                        {!isEnded && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPinTarget({
+                                seq: msg.seq,
+                                title: msg.content.split('\n')[0].slice(0, 48),
+                                category:
+                                  isAgent && senderSeat?.access_mode === 'readonly'
+                                    ? 'architecture'
+                                    : 'contract',
+                                preview: msg.content,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-blue-500/12 hover:text-blue-600 dark:hover:text-blue-400"
+                          >
+                            <Pin className="h-3 w-3" />
+                            {t('lanRoom.pinToBoardBtn')}
+                          </button>
+                        )}
+                        {canInspectTrace && senderSeat && (
+                          <button
+                            type="button"
+                            onClick={() => openLANRoomSeatTrace(room.room_id, senderSeat, msg.timestamp)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-hover hover:text-ink"
+                          >
+                            <Eye className="h-3 w-3" />
+                            {t('lanRoom.viewSeatTrace')}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-sm text-ink leading-relaxed">
-                      <MarkdownRenderer content={body} />
+
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-[13px] space-y-2 ${
+                        isAgent
+                          ? 'border-hairline bg-panel'
+                          : 'border-emerald-500/20 bg-emerald-500/[0.05]'
+                      }`}
+                    >
+                      {imageAtts.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {imageAtts.map((att, idx) => {
+                            const mime = att.mime_type || 'image/png';
+                            const url = `data:${mime};base64,${att.content}`;
+                            const label = att.name || `image_${idx + 1}`;
+                            return (
+                              <button
+                                key={`${msg.seq}_img_${idx}`}
+                                type="button"
+                                title={label}
+                                onClick={() => setLightboxImage({ url, name: label })}
+                                className="group relative overflow-hidden rounded-xl border border-hairline bg-elevated hover:border-hairline-strong transition-colors"
+                              >
+                                <img
+                                  src={url}
+                                  alt={label}
+                                  loading="lazy"
+                                  className="max-h-48 max-w-[260px] object-cover block"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {fileAtts.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {fileAtts.map((att, idx) => {
+                            const isDir = att.kind === 'folder' || Boolean(att.is_dir);
+                            const display = att.rel_path || att.name || (isDir ? 'folder' : 'file');
+                            const previewPath = !isDir
+                              ? resolvePreviewPath(att.rel_path, att.local_path)
+                              : null;
+                            if (previewPath) {
+                              return (
+                                <button
+                                  key={`${msg.seq}_att_${idx}`}
+                                  type="button"
+                                  title={display}
+                                  onClick={() => openFilePreview({ path: previewPath })}
+                                  className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono text-[11.5px] text-ink hover:border-blue-500/45 hover:text-blue-600 dark:hover:text-blue-400 transition-colors max-w-[260px]"
+                                >
+                                  <FileTypeIcon filename={display} className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="truncate">{display}</span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <span
+                                key={`${msg.seq}_att_${idx}`}
+                                title={display}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono text-[11.5px] text-ink-secondary max-w-[260px]"
+                              >
+                                {isDir ? (
+                                  <Folder className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                                ) : (
+                                  <FileTypeIcon filename={display} className="h-3.5 w-3.5 shrink-0" />
+                                )}
+                                <span className="truncate">{display}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {msg.content && <MarkdownRenderer content={msg.content} />}
                     </div>
                   </div>
                 );
               })
             )}
-
-            {/* Live compact local running indicator (only visible on this machine) */}
-            {isLocalRunning && (
-              <div className="mx-auto max-w-3xl rounded-xl border border-amber-500/30 bg-amber-500/[0.05] px-3.5 py-2 text-xs text-ink-secondary flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 shrink-0" />
-                <span className="truncate">
-                  {t('lanRoom.localRunningHint')}
-                </span>
-              </div>
-            )}
-
-            {/* Local-only HITL Approval Cards */}
-            {sessionApprovals.map((app) => (
-              <div key={app.id} className="mx-auto max-w-3xl">
-                <ApprovalCard approval={app} onResolve={resolveApproval} />
-              </div>
-            ))}
-          </div>
-
-          {/* Pending `ask` mode inbound task confirmation bars */}
-          {pendingTasks.length > 0 && !isEnded && (
-            <div className="border-t border-amber-500/30 bg-amber-500/[0.06] px-4 py-3 space-y-2 shrink-0">
-              {pendingTasks.map((task) => (
-                <div
-                  key={task.id}
-                  className="mx-auto max-w-3xl flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-panel p-3"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="text-xs font-semibold owl-text-warning">
-                      {t('lanRoom.pendingTaskTitle', {
-                        sender: task.message.sender_display_name || task.message.sender_user_name,
-                      })}
-                    </div>
-                    <p className="text-xs text-ink-secondary line-clamp-2">
-                      {task.message.content}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => void handleDecideTask(task.id, false)}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      <span>{t('lanRoom.taskIgnoreBtn')}</span>
-                    </Button>
-                    <Button size="sm" onClick={() => void handleDecideTask(task.id, true)}>
-                      <Check className="h-3.5 w-3.5" />
-                      <span>{t('lanRoom.taskApproveBtn')}</span>
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Editable Outbound Draft Confirmation Bar (`draft_pending`) */}
-          {pendingDrafts.length > 0 && !isEnded && (
-            <div className="border-t border-amber-500/35 bg-amber-500/[0.08] px-4 py-3 space-y-2.5 shrink-0 max-h-[42vh] overflow-y-auto">
-              {pendingDrafts.map((draft) => {
-                const value = draftEdits[draft.id] ?? draft.content;
-                const hasMentions = Array.isArray(draft.mentions) && draft.mentions.length > 0;
-                return (
-                  <div
-                    key={draft.id}
-                    className="mx-auto max-w-3xl rounded-xl border border-amber-500/40 bg-panel p-3.5 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold owl-text-warning">
-                          {draft.mutated_local
-                            ? t('lanRoom.draftMutatedTitle')
-                            : t('lanRoom.draftPendingTitle')}
-                        </span>
-                        {hasMentions ? (
-                          <Badge variant="warning">
-                            {t('lanRoom.draftTriggersTargets', {
-                              targets: draft.mentions!.map((m) => `@${m}`).join(' '),
-                            })}
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary">{t('lanRoom.draftHumanOnly')}</Badge>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-ink-muted">
-                        {t('lanRoom.draftHint')}
-                      </span>
-                    </div>
-                    <textarea
-                      rows={3}
-                      value={value}
-                      onChange={(e) =>
-                        setDraftEdits((prev) => ({ ...prev, [draft.id]: e.target.value }))
-                      }
-                      className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-xs text-ink focus:outline-none focus:border-amber-500/60"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => void handleDiscardDraft(draft.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>{t('lanRoom.draftDiscardBtn')}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => void handleSendDraft(draft.id, draft.content)}
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>{t('lanRoom.draftSendBtn')}</span>
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Composer with @handle Autocomplete + Runtime & Model Switchers */}
-          <div className="border-t border-hairline bg-panel/60 px-4 py-3 shrink-0">
-            <div className="relative mx-auto max-w-3xl space-y-2">
-              {mentionCandidates.length > 0 && !isEnded && (
-                <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-hairline-strong bg-panel p-1.5 shadow-xl z-20">
-                  {mentionCandidates.map((cand) => (
-                    <button
-                      key={cand.handle}
-                      type="button"
-                      onClick={() => insertMention(cand.handle)}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-hover transition-colors"
-                    >
-                      <span className="font-mono font-medium text-amber-600 dark:text-amber-400">
-                        @{cand.handle}
-                      </span>
-                      <span className="text-ink-muted truncate">
-                        {cand.label}
-                        {cand.project ? ` · ${cand.project}` : ''}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="rounded-xl border border-hairline bg-canvas px-3 py-2 focus-within:border-amber-500/50 space-y-2">
-                <textarea
-                  ref={inputRef}
-                  rows={2}
-                  disabled={isEnded || sending}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void handleSend();
-                    }
-                  }}
-                  placeholder={
-                    isEnded
-                      ? t('lanRoom.endedInputPlaceholder')
-                      : t('lanRoom.inputPlaceholder')
-                  }
-                  className="w-full resize-none bg-transparent text-sm text-ink placeholder:text-ink-faint focus:outline-none disabled:opacity-50"
-                />
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-hairline/70">
-                  <div className="flex items-center gap-1 min-w-0">
-                    {!isEnded && (
-                      <>
-                        <RuntimeSwitcherPopover
-                          sessionId={session.id}
-                          runtimeId={session.runtime_id}
-                          side="top"
-                        />
-                        <ModelSwitcherPopover
-                          sessionId={session.id}
-                          runtimeId={session.runtime_id}
-                          sessionModelOverride={session.model_override}
-                          side="top"
-                        />
-                      </>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={isEnded || sending || !input.trim()}
-                    onClick={() => void handleSend()}
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>{t('chat.send')}</span>
-                  </Button>
-                </div>
-              </div>
-            </div>
+            <div ref={listEndRef} />
           </div>
         </div>
 
-        {/* Right Peer Roster Drawer */}
-        {rosterOpen && (
-          <aside className="w-72 shrink-0 border-l border-hairline bg-sidebar/70 flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between border-b border-hairline px-3.5 py-2.5">
-              <span className="text-xs font-semibold text-ink">
-                {t('lanRoom.rosterTitle')} ({peers.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => setRosterOpen(false)}
-                className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
+        {/* Aggregated Local & Phase 6 Managed Fleet Approvals + Pending Tasks + Pending Drafts */}
+        {(roomApprovals.length > 0 || pendingTasks.length > 0 || pendingDrafts.length > 0) && (
+          <div className="max-h-64 space-y-2 overflow-y-auto border-t border-hairline bg-panel/90 px-4 py-2.5">
+            {roomApprovals.map(({ approval, hostId, hostName, seatHandle }) => (
+              <div key={approval.id} className="mx-auto max-w-[820px] space-y-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  {hostId ? (
+                    <span>
+                      {t('lanRoom.remoteApprovalBadge', {
+                        host: hostName || hostId,
+                        handle: seatHandle || 'agent',
+                      })}
+                    </span>
+                  ) : (
+                    <span>
+                      {t('lanRoom.localApprovalBadge', { handle: seatHandle || 'agent' })}
+                    </span>
+                  )}
+                </div>
+                <ApprovalCard
+                  approval={approval}
+                  onResolve={(_id, decision) =>
+                    handleResolveRoomApproval(
+                      approval,
+                      decision.approved,
+                      hostId,
+                      decision.allow_session,
+                      decision.reject_reason
+                    )
+                  }
+                />
+              </div>
+            ))}
+
+            {pendingTasks.map((task) => (
+              <div
+                key={task.id}
+                className="mx-auto flex max-w-[820px] items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px]"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-              {peers.map((peer) => {
-                const badge = peerStateBadge(peer);
-                const isLocalPeer = room?.local_peer_id === peer.peer_id;
-                const displayLabel =
-                  peer.user?.user_name && peer.user.user_name !== peer.user?.display_name
-                    ? `${peer.user?.display_name ?? ''} (${peer.user.user_name})`
-                    : peer.user?.display_name || peer.user?.user_id || peer.agent_handle;
-
-                return (
-                  <div
-                    key={peer.peer_id}
-                    className="rounded-xl border border-hairline bg-panel/80 p-2.5 space-y-1.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-ink truncate">
-                          {displayLabel}
-                          {isLocalPeer && (
-                            <span className="ml-1 text-[10px] text-amber-500">
-                              ({t('lanRoom.youBadge')})
-                            </span>
-                          )}
-                        </div>
-                        {peer.user?.department && (
-                          <div className="text-[11px] text-ink-faint truncate">
-                            {peer.user.department}
-                          </div>
-                        )}
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <button
-                        type="button"
-                        disabled={isEnded}
-                        onClick={() => insertMention(peer.agent_handle)}
-                        className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/10 px-1.5 py-0.5 font-mono text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
-                        title={t('lanRoom.clickToMention')}
-                      >
-                        <AtSign className="h-2.5 w-2.5" />
-                        <span>{peer.agent_handle}</span>
-                      </button>
-                      <span className="rounded-md bg-elevated px-1.5 py-0.5 text-ink-secondary truncate max-w-[140px]">
-                        {peer.project_name}
-                      </span>
-                    </div>
-
-                    {peer.runtime_label && (
-                      <div className="text-[10px] font-mono text-ink-muted truncate">
-                        {peer.runtime_label}
-                      </div>
-                    )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-amber-700 dark:text-amber-300">
+                    {t('lanRoom.pendingTaskTitle', {
+                      sender: task.message.sender_display_name || task.message.sender_user_name,
+                      handle: task.agent_handle,
+                    })}
                   </div>
-                );
-              })}
-            </div>
-          </aside>
+                  <p className="truncate text-ink-secondary">{task.message.content}</p>
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2 text-[11.5px]"
+                    onClick={() => void owlApi.decideLANRoomTask(room.room_id, task.id, false)}
+                  >
+                    {t('common.reject')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="h-7 px-2 text-[11.5px]"
+                    onClick={() => void owlApi.decideLANRoomTask(room.room_id, task.id, true)}
+                  >
+                    {t('lanRoom.acceptTask')}
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {pendingDrafts.map((draft) => {
+              const draftVal = draftEdits[draft.id] ?? draft.content;
+              return (
+                <div
+                  key={draft.id}
+                  className="mx-auto max-w-[820px] space-y-2 rounded-xl border border-amber-500/40 bg-canvas p-2.5 text-[12px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-amber-600 dark:text-amber-400">
+                      @{draft.agent_handle} · {t('lanRoom.draftPendingTitle')}
+                    </span>
+                    <span className="text-[11px] text-ink-muted">
+                      {draft.reason === 'cross_human_mutated'
+                        ? t('lanRoom.draftReasonCrossMutated')
+                        : t('lanRoom.draftReasonAsk')}
+                    </span>
+                  </div>
+                  <textarea
+                    value={draftVal}
+                    onChange={(e) =>
+                      setDraftEdits((prev) => ({ ...prev, [draft.id]: e.target.value }))
+                    }
+                    rows={3}
+                    className="w-full rounded-lg border border-hairline bg-elevated p-2 text-[12px] text-ink outline-none focus:border-blue-500/60"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-[11.5px] text-red-500"
+                      onClick={() => void owlApi.discardLANRoomDraft(room.room_id, draft.id)}
+                    >
+                      {t('lanRoom.discardDraft')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="h-7 gap-1 text-[11.5px]"
+                      onClick={() =>
+                        void owlApi.sendLANRoomDraft(room.room_id, draft.id, draftVal)
+                      }
+                    >
+                      <Send className="h-3 w-3" />
+                      {t('lanRoom.confirmSendDraft')}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
+
+        {/* Unified Componentized Group Composer */}
+        <GroupChatComposer
+          roomId={room.room_id}
+          sessionId={session.id}
+          workspace={boundWorkspace}
+          seats={seats}
+          disabled={isEnded}
+          onPreviewImage={setLightboxImage}
+          onRegisterDropHandler={(fn) => {
+            dropUploadFnRef.current = fn;
+          }}
+        />
       </div>
+
+      {/* Strong Reminder Confirmation Dialog for New Topic Switch */}
+      <Dialog open={newTopicOpen} onOpenChange={setNewTopicOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              {t('lanRoom.newTopicDialogTitle')}
+            </DialogTitle>
+            <DialogDescription className="space-y-2 pt-1 text-[12.5px]">
+              <span className="block rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-300">
+                {t('lanRoom.newTopicReminderWarning')}
+              </span>
+              <span className="block text-ink-secondary">{t('lanRoom.newTopicUndoAssurance')}</span>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2">
+            <Input
+              value={newTopicTitle}
+              onChange={(e) => setNewTopicTitle(e.target.value)}
+              placeholder={t('lanRoom.newTopicTitlePlaceholder')}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  void handleCreateTopicConfirm();
+                }
+              }}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setNewTopicOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button disabled={topicSubmitting} onClick={handleCreateTopicConfirm} className="gap-1.5">
+              {topicSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {t('lanRoom.confirmSwitchTopic')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Pin Message to Board Dialog */}
+      <Dialog open={Boolean(pinTarget)} onOpenChange={(o) => !o && setPinTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Pin className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              {t('lanRoom.pinToBoardBtn')}
+            </DialogTitle>
+          </DialogHeader>
+          {pinTarget && (
+            <div className="space-y-3 py-1">
+              <SimpleSelect
+                value={pinTarget.category}
+                onValueChange={(v) =>
+                  setPinTarget((prev) =>
+                    prev ? { ...prev, category: v as LANBoardCategory } : null
+                  )
+                }
+                options={boardCatOptions}
+              />
+              <Input
+                value={pinTarget.title}
+                onChange={(e) =>
+                  setPinTarget((prev) => (prev ? { ...prev, title: e.target.value } : null))
+                }
+                placeholder={t('lanRoom.boardItemTitlePlaceholder')}
+              />
+              <div className="max-h-36 overflow-y-auto rounded-lg border border-hairline bg-canvas p-2.5 text-[12px] text-ink-secondary whitespace-pre-wrap">
+                {pinTarget.preview}
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPinTarget(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button onClick={handlePinConfirm}>{t('lanRoom.confirmPinToBoard')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Shared Private Seat Execution Trace Dialog */}
+      <SeatTraceModal />
+
+      {/* Reusable Image Lightbox Modal */}
+      <ImageLightboxModal image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 };

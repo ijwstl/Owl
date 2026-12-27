@@ -44,6 +44,7 @@ type SendMessageInput struct {
 	SourceChannel          string                    `json:"source_channel,omitempty"`
 	ApprovalPolicyOverride sdk.SessionApprovalPolicy `json:"approval_policy_override,omitempty"`
 	UnattendedDenyOnAsk    bool                      `json:"unattended_deny_on_ask,omitempty"`
+	ReadOnlySeat           bool                      `json:"readonly_seat,omitempty"`
 	SkipAppendUserEvent    bool                      `json:"-"`
 	ExtraSystemPrompt      string                    `json:"-"`
 	PromptOverride         string                    `json:"-"`
@@ -138,6 +139,7 @@ type Scheduler struct {
 	mu              sync.Mutex
 	runners         map[string]*sessionRunner
 	toolFilters     map[string]ToolFilter
+	readOnlySeats   map[string]bool
 	autoTitling     map[string]struct{}
 	compacting      map[string]struct{}
 	approvalWaiters map[string]chan *approval.ApprovalRecord
@@ -182,6 +184,7 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 		appCtx:            appCtx,
 		runners:           make(map[string]*sessionRunner),
 		toolFilters:       make(map[string]ToolFilter),
+		readOnlySeats:     make(map[string]bool),
 		autoTitling:       make(map[string]struct{}),
 		compacting:        make(map[string]struct{}),
 		approvalWaiters:   make(map[string]chan *approval.ApprovalRecord),
@@ -434,6 +437,65 @@ func (s *Scheduler) toolFilterFor(sessionID string) ToolFilter {
 	return fn
 }
 
+// SetSessionReadOnly marks or unmarks a session as a hard read-only group seat.
+func (s *Scheduler) SetSessionReadOnly(sessionID string, readonly bool) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.readOnlySeats == nil {
+		s.readOnlySeats = make(map[string]bool)
+	}
+	if readonly {
+		s.readOnlySeats[sessionID] = true
+	} else {
+		delete(s.readOnlySeats, sessionID)
+	}
+	s.mu.Unlock()
+}
+
+// IsSessionReadOnly reports whether sessionID is restricted by a hard read-only seat policy.
+func (s *Scheduler) IsSessionReadOnly(sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false
+	}
+	s.mu.Lock()
+	ro := s.readOnlySeats[sessionID]
+	s.mu.Unlock()
+	return ro
+}
+
+// CloseSessionRuntime gracefully closes any external runtime subprocess bound to sessionID.
+func (s *Scheduler) CloseSessionRuntime(ctx context.Context, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || s.store == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, err := s.store.GetSession(ctx, sessionID)
+	if err != nil || sess == nil {
+		return nil
+	}
+	rt, err := s.resolveRuntime(ctx, sess.RuntimeID)
+	if err != nil || rt == nil {
+		return nil
+	}
+	return rt.Close(ctx, sessionID)
+}
+
+func isReadOnlyDisallowedTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "fs_write", "fs_edit", "fs_delete", "memory_propose", "skill_save":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Scheduler) getOrCreateRunner(sessionID string) *sessionRunner {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -548,6 +610,7 @@ func (s *Scheduler) enqueueUserMessage(ctx context.Context, in SendMessageInput,
 		triggerEventSeq:        triggerSeq,
 		approvalPolicyOverride: in.ApprovalPolicyOverride,
 		unattendedDenyOnAsk:    in.UnattendedDenyOnAsk,
+		readOnlySeat:           in.ReadOnlySeat,
 		extraSystemPrompt:      in.ExtraSystemPrompt,
 		promptOverride:         in.PromptOverride,
 		resultCh:               resultCh,
@@ -999,15 +1062,21 @@ func (s *Scheduler) toolSchemasForSession(sess *sdk.Session) []sdk.ToolSchema {
 		wsID = sess.WorkspaceID
 	}
 	filter := s.toolFilterFor(sess.ID)
+	ro := s.IsSessionReadOnly(sess.ID)
 	baseSchemas := s.toolReg.SchemasForSession(sess.Mode, wsID)
-	if filter == nil {
+	if filter == nil && !ro {
 		return baseSchemas
 	}
 	schemas := make([]sdk.ToolSchema, 0, len(baseSchemas))
 	for _, sc := range baseSchemas {
-		t, ok := s.toolReg.Get(sc.Name)
-		if !ok || !filter(t, sess) {
+		if ro && isReadOnlyDisallowedTool(sc.Name) {
 			continue
+		}
+		if filter != nil {
+			t, ok := s.toolReg.Get(sc.Name)
+			if !ok || !filter(t, sess) {
+				continue
+			}
 		}
 		schemas = append(schemas, sc)
 	}
@@ -1024,14 +1093,20 @@ func (s *Scheduler) activeToolDescriptorsForSession(sess *sdk.Session) []sdk.Too
 	}
 	base := s.toolReg.ListDescriptorsForSession(sess.Mode, wsID)
 	filter := s.toolFilterFor(sess.ID)
-	if filter == nil {
+	ro := s.IsSessionReadOnly(sess.ID)
+	if filter == nil && !ro {
 		return base
 	}
 	filtered := make([]sdk.ToolMetadata, 0, len(base))
 	for _, meta := range base {
-		t, ok := s.toolReg.Get(meta.Name)
-		if !ok || !filter(t, sess) {
+		if ro && isReadOnlyDisallowedTool(meta.Name) {
 			continue
+		}
+		if filter != nil {
+			t, ok := s.toolReg.Get(meta.Name)
+			if !ok || !filter(t, sess) {
+				continue
+			}
 		}
 		filtered = append(filtered, meta)
 	}

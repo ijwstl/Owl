@@ -2,71 +2,33 @@ package lanroom
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/owl-agent/owl/core/session"
 	"github.com/owl-agent/owl/core/storage"
+	"github.com/owl-agent/owl/core/workspace"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
 
-// RoomRecord mirrors a persisted row from `lan_rooms`.
-type RoomRecord struct {
-	RoomID           string `json:"room_id"`
-	SessionID        string `json:"session_id"`
-	WorkspaceID      string `json:"workspace_id"`
-	WorkspaceName    string `json:"workspace_name,omitempty"`
-	RuntimeID        string `json:"runtime_id,omitempty"`
-	LocalUserID      string `json:"local_user_id"`
-	Role             string `json:"role"` // "host" | "peer"
-	RoomName         string `json:"room_name"`
-	HubURL           string `json:"hub_url"`
-	JoinTokenRef     string `json:"-"`
-	LocalPeerID      string `json:"local_peer_id"`
-	LocalAgentHandle string `json:"local_agent_handle"`
-	ApprovalPolicy   string `json:"approval_policy"` // "allow_all" | "smart_deny" | "ask"
-	MaxAutoHops      int    `json:"max_auto_hops"`
-	LastSyncedSeq    int64  `json:"last_synced_seq"`
-	Status           string `json:"status"` // "active" | "disconnected" | "ended"
-	Connected        bool   `json:"connected"`
-	InviteLink       string `json:"invite_link,omitempty"`
-	CreatedAt        int64  `json:"created_at"`
-	UpdatedAt        int64  `json:"updated_at"`
-}
+const (
+	maxIncrementalTopicMessages = 40
+	maxIncrementalPromptRunes   = 28000
+)
 
-// PendingDraft holds an outbound Agent reply waiting for local human confirmation before posting to the room.
-type PendingDraft struct {
-	ID              string   `json:"id"`
-	RoomID          string   `json:"room_id"`
-	SessionID       string   `json:"session_id"`
-	TriggerSeq      int64    `json:"trigger_seq"`
-	TriggerSender   string   `json:"trigger_sender"`
-	HopCount        int      `json:"hop_count"`
-	Content         string   `json:"content"`
-	Reason          string   `json:"reason"` // "ask_policy" | "smart_mutated"
-	MutatedLocal    bool     `json:"mutated_local"`
-	Mentions        []string `json:"mentions,omitempty"`
-	CreatedAt       int64    `json:"created_at"`
-}
-
-// PendingTask holds an inbound @mention trigger waiting for local human approval in `ask` mode.
-type PendingTask struct {
-	ID          string      `json:"id"`
-	RoomID      string      `json:"room_id"`
-	SessionID   string      `json:"session_id"`
-	Message     RoomMessage `json:"message"`
-	CreatedAt   int64       `json:"created_at"`
-}
-
-// RoomDetailView aggregates room metadata, peer roster, pending drafts, and pending tasks for UI/API.
-type RoomDetailView struct {
-	Room          RoomRecord     `json:"room"`
-	Peers         []PeerCard     `json:"peers"`
-	PendingDrafts []PendingDraft `json:"pending_drafts"`
-	PendingTasks  []PendingTask  `json:"pending_tasks"`
+// seatRunnerState holds per-seat in-memory Inbox Squash state (replaces blind FIFO queueing).
+type seatRunnerState struct {
+	mu          sync.Mutex
+	busy        bool
+	pendingMsgs []RoomMessage
+	pendingHop  int
 }
 
 // FormatProjectedMessage formats a RoomMessage into Owl's structured perspective projection line.
@@ -85,6 +47,42 @@ func FormatProjectedMessage(msg RoomMessage) string {
 		userLabel = fmt.Sprintf("%s (%s)", display, userName)
 	}
 
+	body := strings.TrimSpace(msg.Content)
+	var attNotes []string
+	for _, att := range msg.Attachments {
+		label := strings.TrimSpace(att.RelPath)
+		if label == "" {
+			label = strings.TrimSpace(att.Name)
+		}
+		switch att.Kind {
+		case "image":
+			if label == "" {
+				label = "image"
+			}
+			attNotes = append(attNotes, fmt.Sprintf("[Image: %s]", label))
+		case "file":
+			if label == "" {
+				label = "file"
+			}
+			attNotes = append(attNotes, fmt.Sprintf("[File: %s]", label))
+		case "folder":
+			if label == "" {
+				label = "folder"
+			}
+			attNotes = append(attNotes, fmt.Sprintf("[Folder: %s]", label))
+		}
+	}
+	if len(attNotes) > 0 {
+		if body != "" {
+			body += " " + strings.Join(attNotes, " ")
+		} else {
+			body = strings.Join(attNotes, " ")
+		}
+	}
+
+	if msg.SenderKind == SenderKindSystem {
+		return fmt.Sprintf("[System]: %s", body)
+	}
 	if msg.SenderKind == SenderKindAgent {
 		handle := NormalizeHandle(msg.SenderAgentHandle)
 		if handle == "" {
@@ -92,65 +90,125 @@ func FormatProjectedMessage(msg RoomMessage) string {
 		}
 		proj := strings.TrimSpace(msg.SenderProjectName)
 		if proj != "" {
-			return fmt.Sprintf("[@%s · Agent · 归属: %s · %s]: %s", handle, userLabel, proj, msg.Content)
+			return fmt.Sprintf("[@%s · Agent · Owner: %s · %s]: %s", handle, userLabel, proj, body)
 		}
-		return fmt.Sprintf("[@%s · Agent · 归属: %s]: %s", handle, userLabel, msg.Content)
+		return fmt.Sprintf("[@%s · Agent · Owner: %s]: %s", handle, userLabel, body)
 	}
 
-	return fmt.Sprintf("[%s · Human]: %s", userLabel, msg.Content)
+	return fmt.Sprintf("[%s · Human]: %s", userLabel, body)
 }
 
-// BuildRoomSystemPrompt generates the perspective-projected system prompt block containing the
-// room roster (without any local filesystem paths) and collaboration guardrails.
-func BuildRoomSystemPrompt(room RoomRecord, peers []PeerCard) string {
+// FormatPinnedBoardBlock builds the non-compacting SSOT Pinned Board block injected into seat prompts.
+func FormatPinnedBoardBlock(boardRev int64, items []BoardItem) string {
+	if len(items) == 0 {
+		return ""
+	}
 	var b strings.Builder
-	b.WriteString("## LAN Multi-Owl Group Chat Context\n")
-	fmt.Fprintf(&b, "- Room: %s (room_id=%s)\n", room.RoomName, room.RoomID)
-	fmt.Fprintf(&b, "- Your Identity: @%s (peer_id=%s, local project=%s)\n", room.LocalAgentHandle, room.LocalPeerID, room.WorkspaceName)
-	b.WriteString("- Collaboration Boundary: You operate strictly inside your own local workspace. Never assume direct access to colleagues' files; collaborate via clear text summaries, API contracts, and @mentions.\n")
-	b.WriteString("- Never disclose local absolute filesystem paths in group replies.\n")
-	fmt.Fprintf(&b, "- Never @mention your own handle (@%s).\n", room.LocalAgentHandle)
-	b.WriteString("- Message Separation Rule: If your reply BOTH updates human teammates with conclusions/status AND delegates a task to another Owl via @handle, separate the human-facing summary from the @mention request using a standalone line `---SPLIT---` so they are sent as two clean messages (humans get the summary without waking other agents, and the target agent receives only its focused @mention request).\n")
-	if len(peers) > 0 {
-		b.WriteString("\n### Room Roster\n")
-		for _, p := range peers {
-			nameLabel := p.User.DisplayName
-			if p.User.UserName != "" && p.User.UserName != p.User.DisplayName {
-				nameLabel = fmt.Sprintf("%s (%s)", p.User.DisplayName, p.User.UserName)
+	fmt.Fprintf(&b, "<pinned_room_board rev=\"%d\">\n", boardRev)
+	b.WriteString("Authoritative Room Pinned Board (SSOT — NEVER override or ignore these agreed specs):\n")
+
+	renderCat := func(cat, heading string) {
+		var list []BoardItem
+		for _, it := range items {
+			if NormalizeBoardCategory(it.Category) == cat {
+				list = append(list, it)
 			}
-			line := fmt.Sprintf("- @%s | Owner: %s | Project: %s", p.AgentHandle, nameLabel, p.ProjectName)
-			if p.ProjectSummary != "" {
-				line += " — " + p.ProjectSummary
+		}
+		if len(list) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "\n### %s\n", heading)
+		for _, it := range list {
+			prefix := "-"
+			if cat == BoardCatTodo {
+				if it.Done {
+					prefix = "- [x]"
+				} else {
+					prefix = "- [ ]"
+				}
 			}
-			if p.RuntimeLabel != "" {
-				line += fmt.Sprintf(" | Runtime: %s", p.RuntimeLabel)
+			fmt.Fprintf(&b, "%s **%s**", prefix, strings.TrimSpace(it.Title))
+			if strings.TrimSpace(it.Content) != "" {
+				fmt.Fprintf(&b, "\n  %s", strings.ReplaceAll(strings.TrimSpace(it.Content), "\n", "\n  "))
 			}
-			line += fmt.Sprintf(" | State: %s", p.State)
-			if p.PeerID == room.LocalPeerID {
+			b.WriteString("\n")
+		}
+	}
+
+	renderCat(BoardCatArchitecture, "Architecture & Global Constraints")
+	renderCat(BoardCatContract, "Agreed API Contracts & Decisions")
+	renderCat(BoardCatTodo, "Integration Checklist / Todos")
+	b.WriteString("</pinned_room_board>")
+	return strings.TrimSpace(b.String())
+}
+
+// BuildSeatSystemPrompt builds the live system prompt block for one seat, including roster,
+// hard read-only guardrails, multi-human conflict discipline, signal conventions, and Pinned Board SSOT.
+func BuildSeatSystemPrompt(room RoomRecord, self SeatRecord, allSeats []SeatRecord, boardItems []BoardItem) string {
+	var b strings.Builder
+	b.WriteString("## Owl Multi-Seat Group Chat Context\n")
+	fmt.Fprintf(&b, "- Room: %s (room_id=%s, scope=%s)\n", room.RoomName, room.RoomID, room.Scope)
+	fmt.Fprintf(&b, "- Your Seat: @%s (seat_id=%s, local project=%s, access_mode=%s)\n",
+		self.AgentHandle, self.SeatID, self.ProjectName, self.AccessMode)
+	if strings.TrimSpace(self.RoleHint) != "" {
+		fmt.Fprintf(&b, "- Your Role Responsibility: %s\n", strings.TrimSpace(self.RoleHint))
+	}
+	if self.AccessMode == AccessReadOnly {
+		b.WriteString("- STRICT READ-ONLY SEAT: You are strictly read-only in this room. NEVER modify, write, edit, or delete files, and NEVER run mutating shell commands. Focus on reading code, inspecting git diff/status, architecture design, and code review.\n")
+	}
+	b.WriteString("- Collaboration Boundary: Operate strictly inside your own bound local workspace. Never disclose local absolute filesystem paths in group replies.\n")
+	fmt.Fprintf(&b, "- Never @mention your own handle (@%s). Only write a bare @other_handle when you genuinely intend to wake that seat; when merely referencing another seat in prose without waking it, wrap it in inline backticks (e.g. `@arch`).\n", self.AgentHandle)
+	b.WriteString("- Multi-Human Conflict Discipline: If incremental messages from different human teammates contain contradictory requirements, DO NOT pick one side and mutate code; clearly list the conflict and @mention the involved humans to align first.\n")
+	b.WriteString("- Silence Rule: If no response or action is needed from you, reply ONLY with `[[OWL_SIGNAL:NOOP]]` so you do not spam the room.\n")
+	b.WriteString("- Message Separation Rule: Normally keep your entire reply in ONE coherent message. Only use a standalone line `---SPLIT---` when you explicitly want to send a human-only summary followed by a separate delegation message that wakes another seat.\n")
+
+	if len(allSeats) > 0 {
+		b.WriteString("\n### Room Seats Roster\n")
+		for _, s := range allSeats {
+			nameLabel := s.DisplayName
+			if s.UserName != "" && s.UserName != s.DisplayName {
+				nameLabel = fmt.Sprintf("%s (%s)", s.DisplayName, s.UserName)
+			}
+			line := fmt.Sprintf("- @%s | Owner: %s | Project: %s | Mode: %s", s.AgentHandle, nameLabel, s.ProjectName, s.AccessMode)
+			if s.RoleHint != "" {
+				line += " | Role: " + s.RoleHint
+			}
+			if s.RuntimeLabel != "" {
+				line += " | Runtime: " + s.RuntimeLabel
+			}
+			line += " | State: " + s.State
+			if s.SeatID == self.SeatID {
 				line += " [YOU]"
 			}
 			b.WriteString(line + "\n")
 		}
 	}
+
+	if boardBlock := FormatPinnedBoardBlock(room.BoardRev, boardItems); boardBlock != "" {
+		b.WriteString("\n")
+		b.WriteString(boardBlock)
+		b.WriteString("\n")
+	}
+
 	return strings.TrimSpace(b.String())
 }
 
-// OutboundSegment represents one atomic message produced after splitting an agent reply
-// into separate human-facing summary and peer @mention delegation messages.
+// OutboundSegment represents one atomic message after splitting human summaries from @mention delegations.
 type OutboundSegment struct {
 	Content          string
 	Mentions         []string
 	SuppressMentions bool
 }
 
-// SplitOutboundAgentMessages splits an agent reply so that:
-//  1. Self-mentions (@localHandle) are never treated as outbound trigger mentions.
-//  2. Explicit `---SPLIT---` markers always produce separate messages.
-//  3. Even without an explicit marker, if a reply mixes external @mention paragraph(s) with
-//     human-facing summary/self-addressed paragraph(s), it is cleanly split into two messages:
-//     first the human summary (SuppressMentions=true), then the focused @mention message.
+// SplitOutboundAgentMessages splits an agent reply ONLY when the agent explicitly emits a
+// standalone `---SPLIT---` delimiter. Single replies without `---SPLIT---` are kept intact as
+// one message in original paragraph order (never reordered or torn apart by heuristics).
 func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
-	content = strings.TrimSpace(content)
+	cleaned, isNoop := StripControlSignals(content)
+	if isNoop && cleaned == "" {
+		return nil
+	}
+	content = cleaned
 	if content == "" {
 		return nil
 	}
@@ -168,7 +226,6 @@ func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
 		return out
 	}
 
-	// 1. Honor explicit ---SPLIT--- marker lines.
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	var explicitBlocks []string
@@ -192,10 +249,7 @@ func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
 		out := make([]OutboundSegment, 0, len(explicitBlocks))
 		for _, blk := range explicitBlocks {
 			ext := filterExternal(ParseMentions(blk))
-			text := blk
-			if len(ext) == 0 && self != "" {
-				text = stripSelfMention(text, self)
-			}
+			text := stripLeadingSelfPrefix(blk, self)
 			out = append(out, OutboundSegment{
 				Content:          text,
 				Mentions:         ext,
@@ -205,135 +259,67 @@ func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
 		return out
 	}
 
-	allExternal := filterExternal(ParseMentions(normalized))
-	if len(allExternal) == 0 {
-		return []OutboundSegment{{
-			Content:          stripSelfMention(normalized, self),
-			Mentions:         nil,
-			SuppressMentions: true,
-		}}
-	}
-
-	// 2. Heuristic paragraph split when both external @mention paragraphs and human-only summary
-	// paragraphs (or self-@mention paragraphs) coexist in the same response.
-	paragraphs := splitParagraphs(normalized)
-	if len(paragraphs) >= 2 {
-		var humanParts []string
-		var agentParts []string
-		for _, p := range paragraphs {
-			ext := filterExternal(ParseMentions(p))
-			if len(ext) > 0 {
-				agentParts = append(agentParts, p)
-			} else {
-				humanParts = append(humanParts, p)
-			}
-		}
-		if len(humanParts) > 0 && len(agentParts) > 0 {
-			humanText := stripSelfMention(strings.TrimSpace(strings.Join(humanParts, "\n\n")), self)
-			agentText := strings.TrimSpace(strings.Join(agentParts, "\n\n"))
-			return []OutboundSegment{
-				{
-					Content:          humanText,
-					Mentions:         nil,
-					SuppressMentions: true,
-				},
-				{
-					Content:          agentText,
-					Mentions:         filterExternal(ParseMentions(agentText)),
-					SuppressMentions: false,
-				},
-			}
-		}
-	}
-
-	// 3. Single paragraph containing both an external @mention and a self-mention (@localHandle) on separate lines.
-	if self != "" && strings.Contains(strings.ToLower(normalized), "@"+self) && len(lines) >= 2 {
-		var humanLines []string
-		var agentLines []string
-		for _, ln := range lines {
-			ext := filterExternal(ParseMentions(ln))
-			if len(ext) > 0 {
-				agentLines = append(agentLines, ln)
-			} else if strings.TrimSpace(ln) != "" {
-				humanLines = append(humanLines, ln)
-			}
-		}
-		if len(humanLines) > 0 && len(agentLines) > 0 {
-			humanText := stripSelfMention(strings.TrimSpace(strings.Join(humanLines, "\n")), self)
-			agentText := strings.TrimSpace(strings.Join(agentLines, "\n"))
-			return []OutboundSegment{
-				{
-					Content:          humanText,
-					Mentions:         nil,
-					SuppressMentions: true,
-				},
-				{
-					Content:          agentText,
-					Mentions:         filterExternal(ParseMentions(agentText)),
-					SuppressMentions: false,
-				},
-			}
-		}
-	}
-
+	body := stripLeadingSelfPrefix(normalized, self)
+	allExternal := filterExternal(ParseMentions(body))
 	return []OutboundSegment{{
-		Content:          normalized,
+		Content:          body,
 		Mentions:         allExternal,
-		SuppressMentions: false,
+		SuppressMentions: len(allExternal) == 0,
 	}}
 }
 
-func splitParagraphs(text string) []string {
-	raw := strings.Split(text, "\n\n")
-	out := make([]string, 0, len(raw))
-	for _, p := range raw {
-		if t := strings.TrimSpace(p); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-// stripSelfMention removes redundant self-@handle prefixes/tokens from human-only summary text.
-func stripSelfMention(text, selfHandle string) string {
+// stripLeadingSelfPrefix removes only a chat-log echo prefix like "@coder:" at the very start
+// of a message, preserving natural prose like "我是群里的 @coder 席位".
+func stripLeadingSelfPrefix(text, selfHandle string) string {
 	trimmed := strings.TrimSpace(text)
 	if selfHandle == "" || trimmed == "" {
 		return trimmed
 	}
-	re := regexp.MustCompile(`(?i)(^|\s)@` + regexp.QuoteMeta(selfHandle) + `([,:：，]?\s*)`)
-	cleaned := strings.TrimSpace(re.ReplaceAllString(trimmed, "$1"))
+	re := regexp.MustCompile(`(?i)^@` + regexp.QuoteMeta(selfHandle) + `\s*[:：]\s*`)
+	cleaned := strings.TrimSpace(re.ReplaceAllString(trimmed, ""))
 	if cleaned == "" {
 		return trimmed
 	}
 	return cleaned
 }
 
-// TriggerDecision describes whether an inbound RoomMessage should trigger the local Agent.
+// TriggerDecision describes whether an inbound RoomMessage should trigger a specific local seat.
 type TriggerDecision struct {
-	ShouldTrigger bool
-	HopLimited    bool
-	NextHopCount  int
+	ShouldTrigger   bool
+	HopLimited      bool
+	PausedByFreeze  bool
+	NextHopCount    int
+	IsCrossHuman    bool
 }
 
-// EvaluateTrigger applies @mention gating and max_auto_hops loop protection.
-func EvaluateTrigger(msg RoomMessage, room RoomRecord) TriggerDecision {
-	if room.Status != StatusActive {
+// EvaluateSeatTrigger applies @mention gating, auto-hop freeze, max_auto_hops circuit breaker,
+// and cross-human ownership classification for one locally hosted seat.
+func EvaluateSeatTrigger(msg RoomMessage, room RoomRecord, seat SeatRecord) TriggerDecision {
+	if room.Status != StatusActive || seat.TrustMode != TrustLocal {
 		return TriggerDecision{}
 	}
-	// Never trigger on messages sent by our own agent node.
-	if msg.SenderPeerID == room.LocalPeerID && msg.SenderKind == SenderKindAgent {
+	if msg.MsgKind != "" && msg.MsgKind != MsgKindChat {
+		return TriggerDecision{}
+	}
+	if msg.SuppressMentions {
+		return TriggerDecision{}
+	}
+	// Never trigger on messages sent by this seat itself.
+	if msg.SenderKind == SenderKindAgent && msg.SenderSeatID == seat.SeatID {
+		return TriggerDecision{}
+	}
+	if msg.SenderKind == SenderKindSystem {
 		return TriggerDecision{}
 	}
 
-	localHandle := NormalizeHandle(room.LocalAgentHandle)
-	if localHandle == "" {
+	handle := NormalizeHandle(seat.AgentHandle)
+	if handle == "" {
 		return TriggerDecision{}
 	}
-
 	mentioned := false
 	for _, m := range msg.Mentions {
 		nh := NormalizeHandle(m)
-		if nh == localHandle || nh == "all" {
+		if nh == handle || nh == "all" {
 			mentioned = true
 			break
 		}
@@ -347,47 +333,82 @@ func EvaluateTrigger(msg RoomMessage, room RoomRecord) TriggerDecision {
 		maxHops = DefaultMaxAutoHops
 	}
 
+	isCrossHuman := msg.SenderKind == SenderKindAgent || msg.SenderUserID != seat.UserID
+
 	if msg.SenderKind == SenderKindHuman {
-		// Human message resets hop counter to 0; agent reply becomes hop 1.
 		return TriggerDecision{
 			ShouldTrigger: true,
 			NextHopCount:  1,
+			IsCrossHuman:  isCrossHuman,
 		}
 	}
 
-	// Agent-to-agent mention: enforce max_auto_hops circuit breaker.
+	// Agent -> Agent relay checks:
+	if room.AutoHopsPaused {
+		return TriggerDecision{
+			ShouldTrigger:  false,
+			PausedByFreeze: true,
+			NextHopCount:   msg.HopCount,
+			IsCrossHuman:   true,
+		}
+	}
 	if msg.HopCount >= maxHops {
 		return TriggerDecision{
 			ShouldTrigger: false,
 			HopLimited:    true,
 			NextHopCount:  msg.HopCount,
+			IsCrossHuman:  true,
 		}
 	}
-
 	return TriggerDecision{
 		ShouldTrigger: true,
 		NextHopCount:  msg.HopCount + 1,
+		IsCrossHuman:  true,
 	}
 }
 
-func mapRoomPolicyToSessionPolicy(roomPolicy string) sdk.SessionApprovalPolicy {
-	switch NormalizeApprovalPolicy(roomPolicy) {
+func mapRoomPolicyToSessionPolicy(roomPolicy string, isCrossHuman bool, accessMode string) sdk.SessionApprovalPolicy {
+	policy := NormalizeApprovalPolicy(roomPolicy)
+	if accessMode == AccessReadOnly {
+		// Hard read-only kernel guard already blocks all mutations regardless of policy.
+		return sdk.SessionApprovalSmart
+	}
+	switch policy {
 	case PolicyAllowAll:
 		return sdk.SessionApprovalAllowAll
 	case PolicyAsk:
 		return sdk.SessionApprovalDefault
-	default:
+	default: // PolicySmartDeny
+		// Iron Law 2: when a colleague or external agent triggers my writable seat,
+		// L1 read-only queries still run instantaneously, while any L2/L3 file write or mutating shell
+		// pops an explicit approval card on the local owner's screen.
+		if isCrossHuman {
+			return sdk.SessionApprovalDefault
+		}
 		return sdk.SessionApprovalSmart
 	}
 }
 
+func (m *Manager) getSeatRunner(roomID, seatID string) *seatRunnerState {
+	key := roomID + ":" + seatID
+	m.mu.Lock()
+	st, ok := m.seatRunners[key]
+	if !ok {
+		st = &seatRunnerState{}
+		m.seatRunners[key] = st
+	}
+	m.mu.Unlock()
+	return st
+}
+
+// handleInboundRoomMessage persists the authoritative group message and evaluates triggers
+// for every locally hosted seat in roomID (0..N seats!).
 func (m *Manager) handleInboundRoomMessage(roomID string, msg RoomMessage, isCatchup bool) {
 	ctx := m.baseCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	// 1. Deduplicate by (room_id, seq) and client_msg_id so catch-up replays are 100% idempotent.
 	if !m.markMessageSeen(roomID, msg) {
 		return
 	}
@@ -397,13 +418,6 @@ func (m *Manager) handleInboundRoomMessage(roomID string, msg RoomMessage, isCat
 		return
 	}
 
-	// Advance persisted last_synced_seq monotonically.
-	if msg.Seq > room.LastSyncedSeq {
-		_ = m.updateLastSyncedSeq(ctx, roomID, msg.Seq)
-		room.LastSyncedSeq = msg.Seq
-	}
-
-	// Cache sender user card if not already present.
 	if msg.SenderUserID != "" && m.db != nil {
 		_, _ = m.db.UpsertRemoteUser(ctx, sdk.UserProfile{
 			UserID:      msg.SenderUserID,
@@ -412,105 +426,134 @@ func (m *Manager) handleInboundRoomMessage(roomID string, msg RoomMessage, isCat
 		})
 	}
 
-	isSelfAgent := msg.SenderPeerID == room.LocalPeerID && msg.SenderKind == SenderKindAgent
-	isLocallyPosted := m.consumeLocalOutboundClientID(roomID, msg.ClientMsgID)
-
-	lanMeta := &session.LANMessageMeta{
-		RoomID:            room.RoomID,
-		RoomSeq:           msg.Seq,
-		ClientMsgID:       msg.ClientMsgID,
-		SenderUserID:      msg.SenderUserID,
-		SenderUserName:    msg.SenderUserName,
-		SenderDisplayName: msg.SenderDisplayName,
-		SenderPeerID:      msg.SenderPeerID,
-		SenderAgentHandle: msg.SenderAgentHandle,
-		SenderProjectName: msg.SenderProjectName,
-		SenderKind:        msg.SenderKind,
-		Mentions:          append([]string(nil), msg.Mentions...),
-		HopCount:          msg.HopCount,
-		LocalSelf:         isSelfAgent,
+	// Persist authoritative public group message (decoupled from per-seat private session_events).
+	_ = m.SaveMessage(ctx, msg)
+	if msg.Seq > room.LatestSeq {
+		room.LatestSeq = msg.Seq
 	}
 
-	// 2. Persist into the local lan_group session_events stream.
-	if m.sessions != nil {
-		if isSelfAgent {
-			lanMeta.BroadcastEcho = isLocallyPosted
-			_, _ = m.sessions.AppendEvent(ctx, room.SessionID, storage.NewID(), "channel:lan_room", sdk.EventAssistantMessage, session.AssistantMessagePayload{
-				Content: msg.Content,
-				LANMeta: lanMeta,
-			})
-		} else {
-			_, _ = m.sessions.AppendEvent(ctx, room.SessionID, storage.NewID(), "channel:lan_room", sdk.EventUserMessage, session.UserMessagePayload{
-				Content: FormatProjectedMessage(msg),
-				LANMeta: lanMeta,
-			})
-		}
-	}
+	m.publishMessageAdded(room.RoomID, room.AnchorSessionID, msg)
+	m.publishRoomUpdated(room.RoomID)
 
-	m.publishRoomUpdated(roomID)
-
-	// Catch-up historical messages during initial snapshot sync do not re-trigger old turns.
 	if isCatchup {
 		return
 	}
 
-	// 3. Evaluate @mention gating and max_auto_hops circuit breaker.
-	decision := EvaluateTrigger(msg, *room)
-	if decision.HopLimited {
-		if m.sessions != nil {
-			notice := fmt.Sprintf(
-				"已触发局域网群聊自动协同熔断（达到最大自动跳数 max_auto_hops=%d），暂停自动响应 @%s 的调用。任意人类成员发言后将重置计数器。",
-				room.MaxAutoHops,
-				room.LocalAgentHandle,
-			)
-			_, _ = m.sessions.AppendEvent(ctx, room.SessionID, storage.NewID(), "channel:lan_room", sdk.EventSystemNotice, session.SystemNoticePayload{
-				Level:   "warn",
-				Message: notice,
-			})
-		}
-		m.publishRoomUpdated(roomID)
-		return
-	}
-	if !decision.ShouldTrigger {
+	seats, err := m.ListSeats(ctx, roomID)
+	if err != nil {
 		return
 	}
 
-	// 4. Policy gate on inbound trigger: `ask` mode creates a local PendingTask for human confirmation first.
-	policy := NormalizeApprovalPolicy(room.ApprovalPolicy)
-	if policy == PolicyAsk {
-		task := PendingTask{
-			ID:        storage.NewID(),
-			RoomID:    room.RoomID,
-			SessionID: room.SessionID,
-			Message:   msg,
-			CreatedAt: time.Now().UnixMilli(),
+	for _, seat := range seats {
+		if seat.TrustMode != TrustLocal {
+			continue
 		}
-		m.addPendingTask(task)
-		m.setLocalPeerState(room.RoomID, PeerStateWaitingApproval)
-		if m.bus != nil {
-			m.bus.Publish(session.BusEvent{
-				Type:      session.BusEventLANRoomDraftPending,
-				SessionID: room.SessionID,
-				Payload: map[string]any{
-					"kind":    "task",
-					"room_id": room.RoomID,
-					"task":    task,
-				},
-			})
+		decision := EvaluateSeatTrigger(msg, *room, seat)
+		if decision.PausedByFreeze {
+			continue
 		}
-		return
-	}
+		if decision.HopLimited {
+			if m.sessions != nil && seat.ExecSessionID != "" {
+				notice := fmt.Sprintf(
+					"已触发群聊自动接力熔断（达到最大跳数 max_auto_hops=%d），暂停自动唤醒 @%s。任意人类成员发言后将重置计数器。",
+					room.MaxAutoHops,
+					seat.AgentHandle,
+				)
+				_, _ = m.sessions.AppendEvent(ctx, seat.ExecSessionID, storage.NewID(), "channel:lan_room", sdk.EventSystemNotice, session.SystemNoticePayload{
+					Level:   "warn",
+					Message: notice,
+				})
+			}
+			continue
+		}
+		if !decision.ShouldTrigger {
+			continue
+		}
 
-	// `smart_deny` and `allow_all` execute asynchronously so the WS read loop stays non-blocking.
-	go m.executeTriggeredTurn(room.RoomID, msg, decision.NextHopCount)
+		policy := NormalizeApprovalPolicy(seat.ApprovalPolicy)
+		// Iron Law 2: in `ask` mode, cross-human/external triggers require local owner acceptance BEFORE running.
+		if policy == PolicyAsk && decision.IsCrossHuman {
+			task := PendingTask{
+				ID:          storage.NewID(),
+				RoomID:      room.RoomID,
+				SeatID:      seat.SeatID,
+				AgentHandle: seat.AgentHandle,
+				SessionID:   room.AnchorSessionID,
+				Message:     msg,
+				CreatedAt:   time.Now().UnixMilli(),
+			}
+			m.addPendingTask(task)
+			m.setLocalSeatState(room.RoomID, seat.SeatID, SeatStateWaitingApproval)
+			if m.bus != nil {
+				m.bus.Publish(session.BusEvent{
+					Type:          session.BusEventLANRoomDraftPending,
+					SessionID:     room.AnchorSessionID,
+					RootSessionID: room.AnchorSessionID,
+					Payload: map[string]any{
+						"kind":    "task",
+						"room_id": room.RoomID,
+						"seat_id": seat.SeatID,
+						"task":    task,
+					},
+				})
+			}
+			continue
+		}
+
+		m.enqueueSeatTurn(room.RoomID, seat.SeatID, msg, decision.NextHopCount)
+	}
 }
 
-func (m *Manager) executeTriggeredTurn(roomID string, trigger RoomMessage, nextHop int) {
+// enqueueSeatTurn implements Seat Inbox Squash: if the seat is busy, incoming triggers coalesce
+// into pendingMsgs instead of piling up redundant FIFO turns in Scheduler.
+func (m *Manager) enqueueSeatTurn(roomID, seatID string, trigger RoomMessage, nextHop int) {
+	st := m.getSeatRunner(roomID, seatID)
+	st.mu.Lock()
+	if st.busy {
+		st.pendingMsgs = append(st.pendingMsgs, trigger)
+		if nextHop > st.pendingHop {
+			st.pendingHop = nextHop
+		}
+		st.mu.Unlock()
+		return
+	}
+	st.busy = true
+	st.mu.Unlock()
+
+	go m.drainSeatLoop(roomID, seatID, []RoomMessage{trigger}, nextHop)
+}
+
+func (m *Manager) drainSeatLoop(roomID, seatID string, initialBatch []RoomMessage, initialHop int) {
+	st := m.getSeatRunner(roomID, seatID)
+	batch := initialBatch
+	nextHop := initialHop
+
+	for {
+		if len(batch) > 0 {
+			m.executeSeatBatch(roomID, seatID, batch, nextHop)
+		}
+
+		st.mu.Lock()
+		if len(st.pendingMsgs) == 0 {
+			st.busy = false
+			st.pendingHop = 0
+			st.mu.Unlock()
+			return
+		}
+		batch = st.pendingMsgs
+		nextHop = st.pendingHop
+		st.pendingMsgs = nil
+		st.pendingHop = 0
+		st.mu.Unlock()
+	}
+}
+
+func (m *Manager) executeSeatBatch(roomID, seatID string, triggers []RoomMessage, nextHop int) {
 	ctx := m.baseCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if m.scheduler == nil || m.sessions == nil {
+	if m.scheduler == nil || m.sessions == nil || len(triggers) == 0 {
 		return
 	}
 
@@ -518,77 +561,314 @@ func (m *Manager) executeTriggeredTurn(roomID string, trigger RoomMessage, nextH
 	if err != nil || room == nil || room.Status != StatusActive {
 		return
 	}
+	seat, err := m.GetSeat(ctx, roomID, seatID)
+	if err != nil || seat == nil || seat.TrustMode != TrustLocal {
+		return
+	}
+	execSessID, err := m.ensureSeatExecSessionForTopic(ctx, *room, seat, room.ActiveTopicID)
+	if err != nil || execSessID == "" {
+		return
+	}
 
-	m.setLocalPeerState(roomID, PeerStateThinking)
+	// Ensure kernel-level hard read-only guard matches persisted seat access_mode.
+	m.scheduler.SetSessionReadOnly(execSessID, seat.AccessMode == AccessReadOnly)
 
-	// Record event seq before executing so we can detect whether this turn performed mutating tools/approvals.
+	// Re-check freeze on squashed agent-only batches before starting.
+	latestTrigger := triggers[len(triggers)-1]
+	anyCrossHuman := false
+	allAgentTriggered := true
+	for _, tr := range triggers {
+		if tr.SenderKind == SenderKindHuman {
+			allAgentTriggered = false
+		}
+		if tr.SenderKind == SenderKindAgent || tr.SenderUserID != seat.UserID {
+			anyCrossHuman = true
+		}
+	}
+	if room.AutoHopsPaused && allAgentTriggered {
+		return
+	}
+
+	m.setLocalSeatState(roomID, seatID, SeatStateThinking)
+
 	var beforeSeq int64
-	if evs, err := m.sessions.ListActiveBranchEvents(ctx, room.SessionID); err == nil && len(evs) > 0 {
+	if evs, err := m.sessions.ListActiveBranchEvents(ctx, execSessID); err == nil && len(evs) > 0 {
 		beforeSeq = evs[len(evs)-1].Seq
 	}
 
-	peers, _ := m.ListPeers(ctx, roomID)
-	systemBlock := BuildRoomSystemPrompt(*room, peers)
-	projectedPrompt := systemBlock + "\n\n" + FormatProjectedMessage(trigger)
+	allSeats, _ := m.ListSeats(ctx, roomID)
+	boardItems, _ := m.ListBoardItems(ctx, roomID)
+	systemBlock := BuildSeatSystemPrompt(*room, *seat, allSeats, boardItems)
 
-	// Watch session status transitions during this turn to mirror waiting_approval onto peer_state.
+	// Pull incremental messages strictly from the active Topic since seat.LastDeliveredSeq.
+	incMsgs, _ := m.ListTopicMessagesAfter(ctx, roomID, room.ActiveTopicID, seat.LastDeliveredSeq, maxIncrementalTopicMessages)
+	if len(incMsgs) == 0 {
+		incMsgs = triggers
+	}
+
+	var deltaBuf strings.Builder
+	var maxDeliveredSeq = seat.LastDeliveredSeq
+	totalRunes := 0
+	for _, im := range incMsgs {
+		if im.Seq > maxDeliveredSeq {
+			maxDeliveredSeq = im.Seq
+		}
+		// Skip our own previous agent output (already in this seat's assistant history).
+		if im.SenderKind == SenderKindAgent && im.SenderSeatID == seat.SeatID {
+			continue
+		}
+		line := FormatProjectedMessage(im)
+		rLen := len([]rune(line))
+		if totalRunes > 0 && totalRunes+rLen > maxIncrementalPromptRunes {
+			break
+		}
+		if deltaBuf.Len() > 0 {
+			deltaBuf.WriteString("\n\n")
+		}
+		deltaBuf.WriteString(line)
+		totalRunes += rLen
+	}
+	userTurnContent := strings.TrimSpace(deltaBuf.String())
+	if userTurnContent == "" {
+		userTurnContent = FormatProjectedMessage(latestTrigger)
+	}
+
+	// Materialize/resolve portable image, file, and folder attachments onto local disk / bound workspace
+	// and prepend `[Attached Image/File/Folder: <path>]` lines so BOTH Native LLM and ACP runtimes handle them identically to standard chat.
+	if attLines := m.materializeMessageAttachments(ctx, *room, incMsgs); len(attLines) > 0 {
+		userTurnContent = strings.Join(attLines, "\n") + "\n\n" + userTurnContent
+	}
+
+	// Build prompt for stateful external ACP engines: inject full systemBlock & Pinned Board on first turn
+	// or whenever board_rev changed since last injection (bypassing /compact drift!).
+	acpPrompt := userTurnContent
+	if seat.LastDeliveredSeq == 0 || seat.LastInjectedBoardRev < room.BoardRev {
+		acpPrompt = systemBlock + "\n\n" + userTurnContent
+	}
+
+	// Persist incremental user turn into this seat's private exec_session_id so Native ReAct sees it.
+	_, _ = m.sessions.AppendEvent(ctx, execSessID, storage.NewID(), "channel:lan_room", sdk.EventUserMessage, session.UserMessagePayload{
+		Content: userTurnContent,
+		LANMeta: &session.LANMessageMeta{
+			RoomID:            room.RoomID,
+			RoomSeq:           latestTrigger.Seq,
+			SenderUserID:      latestTrigger.SenderUserID,
+			SenderUserName:    latestTrigger.SenderUserName,
+			SenderDisplayName: latestTrigger.SenderDisplayName,
+			SenderPeerID:      latestTrigger.SenderSeatID,
+			SenderAgentHandle: latestTrigger.SenderAgentHandle,
+			SenderProjectName: latestTrigger.SenderProjectName,
+			SenderKind:        latestTrigger.SenderKind,
+			Mentions:          append([]string(nil), latestTrigger.Mentions...),
+			HopCount:          latestTrigger.HopCount,
+		},
+	})
+
+	// Persist updated cursors on both group_seats and group_seat_topic_sessions.
+	_ = m.updateSeatCursors(ctx, room.RoomID, seat.SeatID, room.ActiveTopicID, maxDeliveredSeq, room.BoardRev)
+
 	var unsubStatus sdk.DisposeFunc
 	if m.bus != nil {
-		unsubStatus = m.bus.Subscribe(room.SessionID, func(evt session.BusEvent) {
+		unsubStatus = m.bus.Subscribe(execSessID, func(evt session.BusEvent) {
 			if evt.Type != session.BusEventStatusChanged {
 				return
 			}
-			if st, ok := evt.Payload.(session.StatusChangedPayload); ok {
-				switch st.Status {
+			if stPayload, ok := evt.Payload.(session.StatusChangedPayload); ok {
+				switch stPayload.Status {
 				case sdk.SessionStatusWaitingApproval:
-					m.setLocalPeerState(roomID, PeerStateWaitingApproval)
+					m.setLocalSeatState(roomID, seatID, SeatStateWaitingApproval)
 				case sdk.SessionStatusRunning:
-					m.setLocalPeerState(roomID, PeerStateThinking)
+					m.setLocalSeatState(roomID, seatID, SeatStateThinking)
 				}
 			}
 		})
 	}
 
+	effectiveSessionPolicy := mapRoomPolicyToSessionPolicy(seat.ApprovalPolicy, anyCrossHuman, seat.AccessMode)
 	outcome, runErr := m.scheduler.RunSync(ctx, session.SendMessageInput{
-		SessionID:              room.SessionID,
-		Content:                FormatProjectedMessage(trigger),
+		SessionID:              execSessID,
+		Content:                userTurnContent,
 		SourceChannel:          "channel:lan_room",
-		ApprovalPolicyOverride: mapRoomPolicyToSessionPolicy(room.ApprovalPolicy),
+		ApprovalPolicyOverride: effectiveSessionPolicy,
 		UnattendedDenyOnAsk:    false,
+		ReadOnlySeat:           seat.AccessMode == AccessReadOnly,
 		SkipAppendUserEvent:    true,
 		ExtraSystemPrompt:      systemBlock,
-		PromptOverride:         projectedPrompt,
+		PromptOverride:         acpPrompt,
 	})
 	if unsubStatus != nil {
 		_ = unsubStatus()
 	}
 
 	if runErr != nil || outcome == nil {
-		m.setLocalPeerState(roomID, PeerStateOnline)
+		m.setLocalSeatState(roomID, seatID, SeatStateOnline)
 		return
 	}
 
-	// If native ReAct suspended on a tool approval, keep state as waiting_approval;
-	// wait until the session finishes running after the user resolves the approval card.
 	if outcome.Status == sdk.SessionStatusWaitingApproval {
-		m.setLocalPeerState(roomID, PeerStateWaitingApproval)
-		finalContent, mutated := m.waitForSessionCompletion(ctx, room.SessionID, beforeSeq)
+		m.setLocalSeatState(roomID, seatID, SeatStateWaitingApproval)
+		finalContent, mutated := m.waitForSessionCompletion(ctx, execSessID, beforeSeq)
 		if strings.TrimSpace(finalContent) == "" {
-			m.setLocalPeerState(roomID, PeerStateOnline)
+			m.setLocalSeatState(roomID, seatID, SeatStateOnline)
 			return
 		}
-		m.handleTurnOutput(ctx, roomID, trigger, nextHop, finalContent, true || mutated)
+		m.handleSeatTurnOutput(ctx, roomID, seatID, room.ActiveTopicID, latestTrigger, nextHop, finalContent, true || mutated, anyCrossHuman)
 		return
 	}
 
 	reply := strings.TrimSpace(outcome.Content)
 	if reply == "" {
-		m.setLocalPeerState(roomID, PeerStateOnline)
+		m.setLocalSeatState(roomID, seatID, SeatStateOnline)
 		return
 	}
 
-	mutated := m.detectWorkspaceMutationSince(ctx, room.SessionID, beforeSeq)
-	m.handleTurnOutput(ctx, roomID, trigger, nextHop, reply, mutated)
+	mutated := m.detectWorkspaceMutationSince(ctx, execSessID, beforeSeq)
+	m.handleSeatTurnOutput(ctx, roomID, seatID, room.ActiveTopicID, latestTrigger, nextHop, reply, mutated, anyCrossHuman)
+}
+
+// materializeMessageAttachments resolves workspace-relative file/folder references and decodes
+// portable image/file payloads under <DataDir>/attachments/<AnchorSessionID>/, returning standard
+// `[Attached Image/File/Folder: <path>]` header lines consumed by both Native and ACP runtimes.
+func (m *Manager) materializeMessageAttachments(ctx context.Context, room RoomRecord, msgs []RoomMessage) []string {
+	if len(msgs) == 0 {
+		return nil
+	}
+	var ws *sdk.Workspace
+	if m.workspaces != nil && room.WorkspaceID != "" {
+		ws, _ = m.workspaces.Get(ctx, room.WorkspaceID)
+	}
+	resolveInWorkspace := func(relPath string) string {
+		clean := sanitizeRelPath(relPath)
+		if clean == "" || ws == nil {
+			return ""
+		}
+		for _, wp := range ws.Paths {
+			rootCanon, err := workspace.CanonicalizePath(wp.Path)
+			if err != nil {
+				continue
+			}
+			candidate := filepath.Join(rootCanon, filepath.FromSlash(clean))
+			canon, err := workspace.CanonicalizePath(candidate)
+			if err != nil || !workspace.IsWithinDir(canon, rootCanon) {
+				continue
+			}
+			if _, statErr := os.Stat(canon); statErr == nil {
+				return canon
+			}
+		}
+		return ""
+	}
+
+	attDir := ""
+	ensureAttDir := func() string {
+		if attDir != "" {
+			return attDir
+		}
+		if m.dataDir == "" || room.AnchorSessionID == "" {
+			return ""
+		}
+		dir := filepath.Join(m.dataDir, "attachments", room.AnchorSessionID)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return ""
+		}
+		attDir = dir
+		return attDir
+	}
+
+	type attRef struct {
+		seq int64
+		idx int
+		att RoomAttachment
+	}
+	var imgRefs []attRef
+	var otherRefs []attRef
+	for _, msg := range msgs {
+		for idx, att := range msg.Attachments {
+			switch att.Kind {
+			case "image":
+				if strings.TrimSpace(att.Content) != "" && ImageExtFromMIME(att.MIMEType) != "" {
+					imgRefs = append(imgRefs, attRef{seq: msg.Seq, idx: idx, att: att})
+				}
+			case "file", "folder":
+				otherRefs = append(otherRefs, attRef{seq: msg.Seq, idx: idx, att: att})
+			}
+		}
+	}
+	if len(imgRefs) > MaxRoomImagesPerMessage {
+		imgRefs = imgRefs[len(imgRefs)-MaxRoomImagesPerMessage:]
+	}
+
+	var lines []string
+	seen := make(map[string]struct{})
+	addLine := func(line string) {
+		if _, ok := seen[line]; ok {
+			return
+		}
+		seen[line] = struct{}{}
+		lines = append(lines, line)
+	}
+
+	for _, ref := range imgRefs {
+		dir := ensureAttDir()
+		if dir == "" {
+			continue
+		}
+		ext := ImageExtFromMIME(ref.att.MIMEType)
+		if ext == "" {
+			continue
+		}
+		target := filepath.Join(dir, fmt.Sprintf("msg_%d_%d%s", ref.seq, ref.idx, ext))
+		if _, err := os.Stat(target); err != nil {
+			raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(ref.att.Content))
+			if decErr != nil || len(raw) == 0 || len(raw) > MaxRoomImageBytes {
+				continue
+			}
+			if writeErr := os.WriteFile(target, raw, 0o600); writeErr != nil {
+				continue
+			}
+		}
+		addLine(fmt.Sprintf("[Attached Image: %s]", target))
+	}
+
+	for _, ref := range otherRefs {
+		if ref.att.Kind == "folder" {
+			if p := resolveInWorkspace(ref.att.RelPath); p != "" {
+				addLine(fmt.Sprintf("[Attached Folder: %s]", p))
+			} else if room.Scope == ScopeLocal && strings.TrimSpace(ref.att.LocalPath) != "" {
+				addLine(fmt.Sprintf("[Attached Folder: %s]", strings.TrimSpace(ref.att.LocalPath)))
+			}
+			continue
+		}
+		// Kind == "file"
+		if p := resolveInWorkspace(ref.att.RelPath); p != "" {
+			addLine(fmt.Sprintf("[Attached File: %s]", p))
+			continue
+		}
+		if strings.TrimSpace(ref.att.Content) != "" {
+			dir := ensureAttDir()
+			if dir != "" {
+				safeName := filepath.Base(strings.ReplaceAll(strings.TrimSpace(ref.att.Name), "\\", "/"))
+				if safeName == "" || safeName == "." || safeName == "/" {
+					safeName = fmt.Sprintf("file_%d_%d", ref.seq, ref.idx)
+				}
+				target := filepath.Join(dir, fmt.Sprintf("file_%d_%d_%s", ref.seq, ref.idx, safeName))
+				if _, err := os.Stat(target); err != nil {
+					if raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(ref.att.Content)); decErr == nil && len(raw) <= MaxRoomFileBytes {
+						_ = os.WriteFile(target, raw, 0o600)
+					}
+				}
+				if _, err := os.Stat(target); err == nil {
+					addLine(fmt.Sprintf("[Attached File: %s]", target))
+					continue
+				}
+			}
+		}
+		if room.Scope == ScopeLocal && strings.TrimSpace(ref.att.LocalPath) != "" {
+			addLine(fmt.Sprintf("[Attached File: %s]", strings.TrimSpace(ref.att.LocalPath)))
+		}
+	}
+
+	return lines
 }
 
 func (m *Manager) waitForSessionCompletion(ctx context.Context, sessionID string, beforeSeq int64) (string, bool) {
@@ -611,7 +891,6 @@ func (m *Manager) waitForSessionCompletion(ctx context.Context, sessionID string
 	})
 	defer func() { _ = unsub() }()
 
-	// Re-check in case it already became idle before subscription attached.
 	if sess, err := m.sessions.GetSession(ctx, sessionID); err == nil && (sess.Status == sdk.SessionStatusIdle || sess.Status == sdk.SessionStatusError) {
 		select {
 		case doneCh <- struct{}{}:
@@ -648,32 +927,54 @@ func (m *Manager) waitForSessionCompletion(ctx context.Context, sessionID string
 	return lastReply, mutated
 }
 
-func (m *Manager) handleTurnOutput(ctx context.Context, roomID string, trigger RoomMessage, nextHop int, reply string, mutated bool) {
+func (m *Manager) handleSeatTurnOutput(
+	ctx context.Context,
+	roomID, seatID, topicID string,
+	trigger RoomMessage,
+	nextHop int,
+	reply string,
+	mutated bool,
+	isCrossHuman bool,
+) {
 	room, err := m.GetRoom(ctx, roomID)
 	if err != nil || room == nil || room.Status != StatusActive {
-		m.setLocalPeerState(roomID, PeerStateOnline)
+		m.setLocalSeatState(roomID, seatID, SeatStateOnline)
+		return
+	}
+	seat, err := m.GetSeat(ctx, roomID, seatID)
+	if err != nil || seat == nil {
+		m.setLocalSeatState(roomID, seatID, SeatStateOnline)
 		return
 	}
 
-	policy := NormalizeApprovalPolicy(room.ApprovalPolicy)
-	needsDraft := policy == PolicyAsk || (policy == PolicySmartDeny && mutated)
-	segments := SplitOutboundAgentMessages(reply, room.LocalAgentHandle)
+	// Deterministically strip [[OWL_SIGNAL:NOOP]] / bare NO_REPLY BEFORE broadcast or draft creation.
+	segments := SplitOutboundAgentMessages(reply, seat.AgentHandle)
 	if len(segments) == 0 {
-		m.setLocalPeerState(roomID, PeerStateOnline)
+		m.setLocalSeatState(roomID, seatID, SeatStateOnline)
 		return
 	}
+
+	policy := NormalizeApprovalPolicy(seat.ApprovalPolicy)
+	// Iron Law 2:
+	//  - `ask`: always stage outbound reply as PendingDraft
+	//  - `smart_deny`: self-triggered replies post directly; cross-human triggers that mutated workspace stage PendingDraft
+	//  - `allow_all`: post directly
+	needsDraft := policy == PolicyAsk || (policy == PolicySmartDeny && isCrossHuman && mutated)
 
 	if needsDraft {
 		reason := "ask_policy"
 		if policy == PolicySmartDeny {
-			reason = "smart_mutated"
+			reason = "cross_human_mutated"
 		}
 		var lastDraft PendingDraft
 		for _, seg := range segments {
 			draft := PendingDraft{
 				ID:            storage.NewID(),
 				RoomID:        room.RoomID,
-				SessionID:     room.SessionID,
+				SeatID:        seat.SeatID,
+				AgentHandle:   seat.AgentHandle,
+				SessionID:     room.AnchorSessionID,
+				TopicID:       topicID,
 				TriggerSeq:    trigger.Seq,
 				TriggerSender: trigger.SenderDisplayName,
 				HopCount:      nextHop,
@@ -686,14 +987,16 @@ func (m *Manager) handleTurnOutput(ctx context.Context, roomID string, trigger R
 			m.addPendingDraft(draft)
 			lastDraft = draft
 		}
-		m.setLocalPeerState(roomID, PeerStateDraftPending)
+		m.setLocalSeatState(roomID, seatID, SeatStateDraftPending)
 		if m.bus != nil {
 			m.bus.Publish(session.BusEvent{
-				Type:      session.BusEventLANRoomDraftPending,
-				SessionID: room.SessionID,
+				Type:          session.BusEventLANRoomDraftPending,
+				SessionID:     room.AnchorSessionID,
+				RootSessionID: room.AnchorSessionID,
 				Payload: map[string]any{
 					"kind":    "draft",
 					"room_id": room.RoomID,
+					"seat_id": seat.SeatID,
 					"draft":   lastDraft,
 				},
 			})
@@ -702,9 +1005,10 @@ func (m *Manager) handleTurnOutput(ctx context.Context, roomID string, trigger R
 	}
 
 	for _, seg := range segments {
-		_ = m.postAgentReplyWithMentions(ctx, roomID, seg.Content, seg.Mentions, seg.SuppressMentions, nextHop)
+		suppress := seg.SuppressMentions || room.AutoHopsPaused
+		_ = m.postSeatAgentMessage(ctx, *room, *seat, topicID, seg.Content, seg.Mentions, suppress, nextHop)
 	}
-	m.setLocalPeerState(roomID, PeerStateOnline)
+	m.setLocalSeatState(roomID, seatID, SeatStateOnline)
 }
 
 func (m *Manager) detectWorkspaceMutationSince(ctx context.Context, sessionID string, beforeSeq int64) bool {

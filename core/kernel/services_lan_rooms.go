@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/coder/websocket"
 	"github.com/owl-agent/owl/core/lanroom"
 	"github.com/owl-agent/owl/pkg/sdk"
 )
@@ -45,7 +46,8 @@ func (s *UserService) UpdateProfile(ctx context.Context, profile sdk.UserProfile
 	return s.k.DB.UpsertLocalUser(ctx, profile)
 }
 
-// LANRoomService exposes Host/Peer LAN group chat room lifecycle, messaging, and draft confirmation APIs.
+// LANRoomService exposes v2 multi-seat group room lifecycle, seats, Pinned Board,
+// reversible Topics, controls, drafts/tasks, and Phase 6 managed fleet integration.
 type LANRoomService struct {
 	k *Kernel
 }
@@ -87,11 +89,116 @@ func (s *LANRoomService) Create(ctx context.Context, in lanroom.CreateRoomInput)
 	return s.k.LANRooms.CreateRoom(defaultCtx(ctx), in)
 }
 
+func (s *LANRoomService) UpgradeToLAN(ctx context.Context, roomID, listenAddr, advertiseHost string) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.UpgradeRoomToLAN(defaultCtx(ctx), roomID, listenAddr, advertiseHost)
+}
+
 func (s *LANRoomService) Join(ctx context.Context, in lanroom.JoinRoomInput) (*lanroom.RoomDetailView, error) {
 	if s.k.LANRooms == nil {
 		return nil, errors.New("lan room manager not initialized")
 	}
 	return s.k.LANRooms.JoinRoom(defaultCtx(ctx), in)
+}
+
+func (s *LANRoomService) ManagedJoin(ctx context.Context, in lanroom.ManagedJoinInput) (*lanroom.ManagedJoinResult, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.ManagedJoin(defaultCtx(ctx), in)
+}
+
+func (s *LANRoomService) AcceptManagedWSTunnel(roomID string, conn *websocket.Conn) error {
+	if s.k.LANRooms == nil {
+		return errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.AcceptManagedWSTunnel(roomID, conn)
+}
+
+func (s *LANRoomService) AttachManagedHost(ctx context.Context, roomID string, spec lanroom.ManagedHostInviteSpec) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.AttachManagedHost(defaultCtx(ctx), roomID, spec)
+}
+
+func (s *LANRoomService) SetManagedFleetPolicy(ctx context.Context, roomID, policy string) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.SetManagedFleetPolicy(defaultCtx(ctx), roomID, policy)
+}
+
+func (s *LANRoomService) AddLocalSeat(ctx context.Context, roomID string, spec lanroom.SeatCreateSpec) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.AddLocalSeat(defaultCtx(ctx), roomID, spec)
+}
+
+func (s *LANRoomService) UpdateSeat(ctx context.Context, roomID, seatID string, in lanroom.SeatUpdateInput) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.UpdateSeat(defaultCtx(ctx), roomID, seatID, in)
+}
+
+func (s *LANRoomService) RemoveSeat(ctx context.Context, roomID, seatID string) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.RemoveSeat(defaultCtx(ctx), roomID, seatID)
+}
+
+func (s *LANRoomService) StopSeat(ctx context.Context, roomID, seatID string) error {
+	if s.k.LANRooms == nil {
+		return errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.StopSeat(defaultCtx(ctx), roomID, seatID)
+}
+
+func (s *LANRoomService) GetSeatTraceEvents(ctx context.Context, roomID, seatID string) ([]sdk.SessionEvent, error) {
+	if s.k.LANRooms == nil {
+		return []sdk.SessionEvent{}, nil
+	}
+	return s.k.LANRooms.GetSeatTraceEvents(defaultCtx(ctx), roomID, seatID)
+}
+
+func (s *LANRoomService) MutateBoard(ctx context.Context, roomID string, req lanroom.BoardMutatePayload) (*lanroom.BoardSyncPayload, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.MutateBoard(defaultCtx(ctx), roomID, req)
+}
+
+func (s *LANRoomService) PinMessageToBoard(ctx context.Context, roomID string, seq int64, category, title string, expectedRev int64) (*lanroom.BoardSyncPayload, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.PinMessageToBoard(defaultCtx(ctx), roomID, seq, category, title, expectedRev)
+}
+
+func (s *LANRoomService) CreateTopic(ctx context.Context, roomID, title string) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.CreateTopic(defaultCtx(ctx), roomID, title)
+}
+
+func (s *LANRoomService) RestoreTopic(ctx context.Context, roomID, targetTopicID string) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.RestoreTopic(defaultCtx(ctx), roomID, targetTopicID)
+}
+
+func (s *LANRoomService) SetAutoHopsPaused(ctx context.Context, roomID string, paused bool) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.SetAutoHopsPaused(defaultCtx(ctx), roomID, paused)
 }
 
 func (s *LANRoomService) UpdatePolicy(ctx context.Context, roomID, policy string, maxAutoHops *int) (*lanroom.RoomDetailView, error) {

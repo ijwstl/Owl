@@ -75,6 +75,15 @@ const (
 	// BusEventLANRoomDraftPending is published when an outbound LAN agent reply or ask-mode task awaits local confirmation.
 	BusEventLANRoomDraftPending = "lan_room.draft_pending"
 
+	// BusEventLANRoomBoardUpdated is published when a room's pinned SSOT board changes.
+	BusEventLANRoomBoardUpdated = "lan_room.board_updated"
+
+	// BusEventLANRoomTopicChanged is published when a room switches or restores its active topic.
+	BusEventLANRoomTopicChanged = "lan_room.topic_changed"
+
+	// BusEventLANRoomMessageAdded is published when a new sequenced group message arrives in a room.
+	BusEventLANRoomMessageAdded = "lan_room.message_added"
+
 	// BusEventHostStatusChanged is published when a paired remote Owl host changes status or metadata.
 	BusEventHostStatusChanged = "host.status_changed"
 

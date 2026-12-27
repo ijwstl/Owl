@@ -1431,3 +1431,89 @@ func TestACPNativeSessionFork_SuccessCollisionAndUnsupported(t *testing.T) {
 		t.Fatalf("expected ErrForkNotSupported, got %v", err)
 	}
 }
+
+type recordingApprovalBridge struct {
+	called bool
+}
+
+func (b *recordingApprovalBridge) RequestApproval(_ context.Context, _ ApprovalRequest) (ApprovalDecision, error) {
+	b.called = true
+	return ApprovalDecision{Status: sdk.ApprovalApproved}, nil
+}
+
+func TestACPReadOnlySeatHardRejectsMutatingPermissionsEvenUnderAllowAll(t *testing.T) {
+	cwd := t.TempDir()
+	bridge := &recordingApprovalBridge{}
+	rt := New(Options{
+		Config:         sdk.AgentRuntimeConfig{ID: "acp-ro-test", Name: "ACP-RO", Kind: sdk.RuntimeKindACP},
+		ApprovalBridge: bridge,
+	})
+
+	handle := &acpSessionHandle{
+		owlSessionID: "s-ro-seat",
+		spec: sdk.RuntimeSessionSpec{
+			OwlSessionID:   "s-ro-seat",
+			PrimaryCWD:     cwd,
+			ApprovalPolicy: sdk.SessionApprovalAllowAll,
+			ReadOnlySeat:   true,
+		},
+		activeTurn: &activeTurnState{
+			ctx:          context.Background(),
+			runID:        "run-ro-1",
+			policy:       sdk.SessionApprovalAllowAll,
+			readOnlySeat: true,
+			tools:        make(map[string]*observedToolState),
+		},
+	}
+
+	options := []permissionOption{
+		{OptionID: "allow-1", Name: "Allow once", Kind: "allow_once"},
+		{OptionID: "reject-1", Name: "Reject once", Kind: "reject_once"},
+	}
+
+	// 1. Mutating edit permission MUST be hard-rejected even under allow_all and NEVER trigger an approval prompt.
+	editParams, _ := json.Marshal(requestPermissionParams{
+		SessionID: "ext-ro",
+		ToolCall: permissionToolCall{
+			ToolCallID: "tc-edit-1",
+			Title:      "Edit main.go",
+			Kind:       "edit",
+			Locations:  []toolLocation{{Path: filepath.Join(cwd, "main.go")}},
+		},
+		Options: options,
+	})
+	editRespRaw, err := rt.handleInboundRequest(context.Background(), handle, MethodSessionRequestPermission, editParams)
+	if err != nil {
+		t.Fatalf("handleInboundRequest(edit) returned error: %v", err)
+	}
+	editResp, ok := editRespRaw.(requestPermissionResult)
+	if !ok {
+		t.Fatalf("expected requestPermissionResult, got %T", editRespRaw)
+	}
+	if editResp.Outcome.OptionID != "reject-1" {
+		t.Fatalf("expected hard read-only seat to select reject-1 even under allow_all, got %+v", editResp)
+	}
+	if bridge.called {
+		t.Fatalf("expected hard read-only seat to reject without calling ApprovalBridge")
+	}
+
+	// 2. Non-mutating read permission inside workspace MUST still succeed cleanly.
+	readParams, _ := json.Marshal(requestPermissionParams{
+		SessionID: "ext-ro",
+		ToolCall: permissionToolCall{
+			ToolCallID: "tc-read-1",
+			Title:      "Read main.go",
+			Kind:       "read",
+			Locations:  []toolLocation{{Path: filepath.Join(cwd, "main.go")}},
+		},
+		Options: options,
+	})
+	readRespRaw, err := rt.handleInboundRequest(context.Background(), handle, MethodSessionRequestPermission, readParams)
+	if err != nil {
+		t.Fatalf("handleInboundRequest(read) returned error: %v", err)
+	}
+	readResp, ok := readRespRaw.(requestPermissionResult)
+	if !ok || readResp.Outcome.OptionID != "allow-1" {
+		t.Fatalf("expected read permission to be allowed on read-only seat, got %+v", readRespRaw)
+	}
+}

@@ -73,6 +73,7 @@ type activeTurnState struct {
 	sink                sdk.RuntimeEventSink
 	policy              sdk.SessionApprovalPolicy
 	unattendedDenyOnAsk bool
+	readOnlySeat        bool
 
 	mu          sync.Mutex
 	tools       map[string]*observedToolState
@@ -753,6 +754,9 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 		spec.ApprovalPolicy = req.ApprovalPolicy
 	}
 	spec.UnattendedDenyOnAsk = req.UnattendedDenyOnAsk
+	if req.ReadOnlySeat {
+		spec.ReadOnlySeat = true
+	}
 
 	extID, err := r.EnsureSession(ctx, spec)
 	if err != nil {
@@ -802,6 +806,7 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 		sink:                sink,
 		policy:              policy,
 		unattendedDenyOnAsk: req.UnattendedDenyOnAsk,
+		readOnlySeat:        spec.ReadOnlySeat || req.ReadOnlySeat,
 		tools:               make(map[string]*observedToolState),
 	}
 
@@ -1364,6 +1369,7 @@ func (r *Runtime) handleInboundRequest(rpcCtx context.Context, handle *acpSessio
 	evalCtx := rpcCtx
 	policy := handle.spec.ApprovalPolicy
 	unattendedDenyOnAsk := handle.spec.UnattendedDenyOnAsk
+	readOnlySeat := handle.spec.ReadOnlySeat
 	runID := ""
 	sourceChannel := "channel:desktop"
 	if turn != nil {
@@ -1372,6 +1378,9 @@ func (r *Runtime) handleInboundRequest(rpcCtx context.Context, handle *acpSessio
 		}
 		policy = turn.policy
 		unattendedDenyOnAsk = turn.unattendedDenyOnAsk
+		if turn.readOnlySeat {
+			readOnlySeat = true
+		}
 		runID = turn.runID
 		if turn.sourceChannel != "" {
 			sourceChannel = turn.sourceChannel
@@ -1441,6 +1450,13 @@ func (r *Runtime) handleInboundRequest(rpcCtx context.Context, handle *acpSessio
 			Decision:       decision,
 			PayloadSummary: summaryRaw,
 		})
+	}
+
+	// Hard read-only seat enforcement: unconditionally reject any mutating permission request
+	// without popping an approval card (even under allow_all).
+	if readOnlySeat && mutating {
+		recordAudit("deny")
+		return selectPermissionOption(req.Options, false, false), nil
 	}
 
 	autoAllow := false
@@ -1713,7 +1729,7 @@ func hitsOutsideWorkspace(spec sdk.RuntimeSessionSpec, targetPaths []string) boo
 }
 
 func sameWorkspaceBinding(a, b sdk.RuntimeSessionSpec) bool {
-	if a.PrimaryCWD != b.PrimaryCWD || a.PrimaryReadOnly != b.PrimaryReadOnly {
+	if a.PrimaryCWD != b.PrimaryCWD || a.PrimaryReadOnly != b.PrimaryReadOnly || a.ReadOnlySeat != b.ReadOnlySeat {
 		return false
 	}
 	if len(a.AdditionalDirs) != len(b.AdditionalDirs) {

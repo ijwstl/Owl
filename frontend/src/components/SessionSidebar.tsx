@@ -631,10 +631,10 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
           className="relative inline-flex items-center shrink-0"
           title={t('lanRoom.sidebarBadge')}
         >
-          <Users className={`h-3.5 w-3.5 ${isEnded ? 'text-ink-faint' : 'text-amber-500'}`} />
+          <Users className={`h-3.5 w-3.5 ${isEnded ? 'text-ink-muted' : 'text-blue-600 dark:text-blue-400'}`} />
           <span
             className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ${
-              isEnded ? 'bg-ink-faint' : isOnline ? 'bg-emerald-500' : 'bg-amber-500'
+              isEnded ? 'bg-ink-muted/40' : isOnline ? 'bg-emerald-500' : 'bg-amber-500'
             }`}
           />
         </span>
@@ -720,7 +720,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
 
     const lanRoomBySessionId = new Map<string, LANRoomRecord>();
     for (const r of data.lanRooms) {
-      lanRoomBySessionId.set(r.session_id, r);
+      lanRoomBySessionId.set(r.anchor_session_id, r);
     }
 
     const renderSessionRow = (sess: Session, indented = false) => {
@@ -1333,7 +1333,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
                       .filter((a) => a.status === 'pending' && a.session_id)
                       .map((a) => a.session_id)
                   );
-                  const lanMap = new Map(hostData.lanRooms.map((r) => [r.session_id, r]));
+                  const lanMap = new Map(hostData.lanRooms.map((r) => [r.anchor_session_id, r]));
                   return (
                     <div
                       key={`${hit.hostId}:${sess.id}`}

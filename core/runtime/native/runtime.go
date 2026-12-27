@@ -195,7 +195,7 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 			return nil, err
 		}
 		if len(pendingCalls) > 0 {
-			suspended, approvalID, batchErr := r.executeToolBatch(turnCtx, sess, ws, runID, sourceChannel, pendingCalls, req.ApprovalPolicy, req.UnattendedDenyOnAsk)
+			suspended, approvalID, batchErr := r.executeToolBatch(turnCtx, sess, ws, runID, sourceChannel, pendingCalls, req.ApprovalPolicy, req.UnattendedDenyOnAsk, req.ReadOnlySeat)
 			if batchErr != nil {
 				return nil, batchErr
 			}
@@ -412,7 +412,7 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 			}, nil
 		}
 
-		suspended, approvalID, batchErr := r.executeToolBatch(llmCtx, sess, ws, runID, sourceChannel, chatResp.ToolCalls, req.ApprovalPolicy, req.UnattendedDenyOnAsk)
+		suspended, approvalID, batchErr := r.executeToolBatch(llmCtx, sess, ws, runID, sourceChannel, chatResp.ToolCalls, req.ApprovalPolicy, req.UnattendedDenyOnAsk, req.ReadOnlySeat)
 		if batchErr != nil {
 			return nil, batchErr
 		}
@@ -691,7 +691,14 @@ func (r *Runtime) executeToolBatch(
 	calls []sdk.ToolCall,
 	policyOverride sdk.SessionApprovalPolicy,
 	unattendedDenyOnAsk bool,
+	readOnlyOverride bool,
 ) (suspended bool, approvalID string, err error) {
+	readOnlySeat := readOnlyOverride
+	if !readOnlySeat {
+		if checker, ok := r.host.(interface{ IsReadOnlySeat(string) bool }); ok && checker.IsReadOnlySeat(sess.ID) {
+			readOnlySeat = true
+		}
+	}
 	for _, rawCall := range calls {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, "", ctxErr
@@ -733,6 +740,7 @@ func (r *Runtime) executeToolBatch(
 			Incognito:           sess.Incognito,
 			ApprovalPolicy:      effectiveApprovalPolicy,
 			UnattendedDenyOnAsk: unattendedDenyOnAsk,
+			ReadOnlySeat:        readOnlySeat,
 		}
 
 		var (

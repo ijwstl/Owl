@@ -80,6 +80,7 @@ type RuntimeSessionSpec struct {
 	ModelOverride       string                `json:"model_override,omitempty"`
 	ApprovalPolicy      SessionApprovalPolicy `json:"approval_policy,omitempty"`
 	UnattendedDenyOnAsk bool                  `json:"unattended_deny_on_ask,omitempty"`
+	ReadOnlySeat        bool                  `json:"readonly_seat,omitempty"`
 	MCPServers          []MCPServerSpec       `json:"mcp_servers,omitempty"`
 }
 
@@ -95,6 +96,7 @@ type RuntimeTurnRequest struct {
 	SessionSpec         RuntimeSessionSpec    `json:"session_spec"`
 	ApprovalPolicy      SessionApprovalPolicy `json:"approval_policy,omitempty"`
 	UnattendedDenyOnAsk bool                  `json:"unattended_deny_on_ask,omitempty"`
+	ReadOnlySeat        bool                  `json:"readonly_seat,omitempty"`
 	StartFromPending    bool                  `json:"start_from_pending,omitempty"`
 	TrailingContext     string                `json:"trailing_context,omitempty"`
 }

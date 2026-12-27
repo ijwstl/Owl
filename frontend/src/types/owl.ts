@@ -13,6 +13,7 @@ export type AppView =
   | 'plugins'
   | 'settings';
 export type RightPanelTab =
+  | 'roster'
   | 'jobs'
   | 'terminal'
   | 'prompt'
@@ -1562,37 +1563,110 @@ export interface LANUserCard {
   department?: string;
   avatar_url?: string;
   auth_provider?: string;
+  online?: boolean;
 }
 
-export interface LANPeerCard {
-  peer_id: string;
-  user: LANUserCard;
+export type LANRoomScope = 'local' | 'lan';
+export type LANAccessMode = 'readwrite' | 'readonly';
+export type LANTrustMode = 'local' | 'managed_fleet' | 'colleague_peer';
+export type LANBoardCategory = 'architecture' | 'contract' | 'todo';
+
+export interface LANSeatRecord {
+  room_id: string;
+  seat_id: string;
+  trust_mode: LANTrustMode | string;
+  host_id: string;
+  user_id: string;
+  user_name: string;
+  display_name: string;
   agent_handle: string;
+  role_hint?: string;
   project_name: string;
   project_summary?: string;
   runtime_label?: string;
+  access_mode: LANAccessMode;
   state: LANPeerState | string;
+  exec_session_id?: string;
+  remote_session_id?: string;
+  local_runtime_id?: string;
+  local_model_override?: string;
+  approval_policy: LANApprovalPolicy;
+  last_delivered_seq?: number;
+  last_injected_board_rev?: number;
   last_seen_at?: number;
+  created_at?: number;
+}
+
+export interface LANTopicRecord {
+  topic_id: string;
+  room_id: string;
+  topic_index: number;
+  title: string;
+  prev_topic_id?: string;
+  start_seq: number;
+  status: 'active' | 'archived' | 'reverted' | string;
+  created_by_name?: string;
+  created_at: number;
+}
+
+export interface LANBoardItem {
+  item_id: string;
+  room_id?: string;
+  category: LANBoardCategory;
+  title: string;
+  content: string;
+  done?: boolean;
+  source_seq?: number;
+  rev?: number;
+  updated_by_user_id?: string;
+  updated_by_name?: string;
+  sort_order?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface LANBoardMutateInput {
+  expected_board_rev: number;
+  action: 'create' | 'update' | 'delete' | 'toggle_done';
+  item?: Partial<LANBoardItem>;
+  item_id?: string;
+  done?: boolean;
+}
+
+export interface LANBoardSyncResponse {
+  room_id: string;
+  client_req_id?: string;
+  board_rev: number;
+  items: LANBoardItem[];
+  conflict?: boolean;
+  error?: string;
 }
 
 export interface LANRoomAttachment {
-  kind: 'text' | 'contract' | 'diff' | string;
+  kind: 'text' | 'contract' | 'diff' | 'topic_meta' | 'board_diff' | 'image' | 'file' | 'folder' | string;
   name?: string;
+  mime_type?: string;
+  rel_path?: string;
+  local_path?: string;
+  is_dir?: boolean;
   content?: string;
 }
 
 export interface LANRoomMessage {
   seq: number;
   room_id: string;
-  client_msg_id: string;
+  client_msg_id?: string;
+  topic_id?: string;
+  msg_kind?: 'chat' | 'board_notice' | 'topic_divider' | 'system_notice' | string;
+  sender_seat_id?: string;
   sender_user_id: string;
   sender_user_name: string;
   sender_display_name: string;
-  sender_peer_id: string;
   sender_agent_handle?: string;
   sender_project_name?: string;
-  sender_kind: 'human' | 'agent' | string;
+  sender_kind: 'human' | 'agent' | 'system' | string;
   mentions?: string[];
+  suppress_mentions?: boolean;
   hop_count: number;
   content: string;
   attachments?: LANRoomAttachment[];
@@ -1601,22 +1675,24 @@ export interface LANRoomMessage {
 
 export interface LANRoomRecord {
   room_id: string;
-  session_id: string;
-  workspace_id: string;
-  workspace_name?: string;
-  runtime_id?: string;
-  local_user_id: string;
+  scope: LANRoomScope;
   role: 'host' | 'peer';
   room_name: string;
+  workspace_id: string;
+  workspace_name?: string;
+  anchor_session_id: string;
+  local_user_id: string;
   hub_url: string;
-  local_peer_id: string;
-  local_agent_handle: string;
-  approval_policy: LANApprovalPolicy;
+  active_topic_id: string;
+  board_rev: number;
+  auto_hops_paused: boolean;
   max_auto_hops: number;
-  last_synced_seq: number;
+  latest_seq: number;
   status: 'active' | 'disconnected' | 'ended';
   connected: boolean;
   invite_link?: string;
+  seat_count?: number;
+  local_seat_count?: number;
   created_at: number;
   updated_at: number;
 }
@@ -1624,12 +1700,15 @@ export interface LANRoomRecord {
 export interface LANPendingDraft {
   id: string;
   room_id: string;
+  seat_id: string;
+  agent_handle: string;
   session_id: string;
+  topic_id: string;
   trigger_seq: number;
   trigger_sender: string;
   hop_count: number;
   content: string;
-  reason: 'ask_policy' | 'smart_mutated' | string;
+  reason: 'ask_policy' | 'cross_human_mutated' | string;
   mutated_local: boolean;
   mentions?: string[];
   created_at: number;
@@ -1638,6 +1717,8 @@ export interface LANPendingDraft {
 export interface LANPendingTask {
   id: string;
   room_id: string;
+  seat_id: string;
+  agent_handle: string;
   session_id: string;
   message: LANRoomMessage;
   created_at: number;
@@ -1645,18 +1726,46 @@ export interface LANPendingTask {
 
 export interface LANRoomDetailView {
   room: LANRoomRecord;
-  peers: LANPeerCard[];
+  participants: LANUserCard[];
+  seats: LANSeatRecord[];
+  topics: LANTopicRecord[];
+  board_items: LANBoardItem[];
+  messages: LANRoomMessage[];
   pending_drafts: LANPendingDraft[];
   pending_tasks: LANPendingTask[];
 }
 
+export interface LANSeatCreateSpec {
+  agent_handle: string;
+  runtime_id?: string;
+  model_override?: string;
+  access_mode?: LANAccessMode;
+  role_hint?: string;
+  approval_policy?: LANApprovalPolicy;
+}
+
+export interface LANSeatUpdateInput {
+  runtime_id?: string;
+  model_override?: string;
+  access_mode?: LANAccessMode;
+  role_hint?: string;
+  approval_policy?: LANApprovalPolicy;
+}
+
+export interface LANManagedHostInviteSpec {
+  host_id: string;
+  workspace_id: string;
+  seats: LANSeatCreateSpec[];
+}
+
 export interface CreateLANRoomInput {
   room_name: string;
+  scope?: LANRoomScope;
   workspace_id: string;
-  runtime_id?: string;
-  agent_handle?: string;
-  approval_policy?: LANApprovalPolicy;
+  seats?: LANSeatCreateSpec[];
+  managed_hosts?: LANManagedHostInviteSpec[];
   max_auto_hops?: number;
+  pure_human?: boolean;
 }
 
 export interface JoinLANRoomInput {
@@ -1666,9 +1775,8 @@ export interface JoinLANRoomInput {
   hub_url?: string;
   join_token?: string;
   workspace_id: string;
-  runtime_id?: string;
-  agent_handle?: string;
-  approval_policy?: LANApprovalPolicy;
+  seats?: LANSeatCreateSpec[];
+  pure_human?: boolean;
 }
 
 // ---- Phase 6: LAN Multi-Device Fleet Control (Option B) ----

@@ -667,6 +667,7 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		Scheduler:     scheduler,
 		Bus:           bus,
 		Logger:        logMgr.ForContext(kernelCtx, "lanroom"),
+		DataDir:       dataDir,
 		TokenVerifier: opts.IdentityTokenVerifier,
 	})
 	k.LANRooms = lanRoomMgr
@@ -808,6 +809,9 @@ func New(ctx context.Context, opts Options) (*Kernel, error) {
 		},
 	})
 	k.Hosts = hostMgr
+	if k.LANRooms != nil {
+		k.LANRooms.SetHostInvoker(hostMgr)
+	}
 	hostMgr.Start(kernelCtx, opts.RemoteEnable, opts.RemotePort)
 
 	logMgr.ForContext(ctx, "kernel").Info("owl microkernel started",

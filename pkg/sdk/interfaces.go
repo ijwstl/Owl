@@ -134,6 +134,7 @@ type ToolExecContext struct {
 	Incognito           bool
 	ApprovalPolicy      SessionApprovalPolicy
 	UnattendedDenyOnAsk bool
+	ReadOnlySeat        bool
 }
 
 // Tool defines a callable capability exposed to the Agent loop.

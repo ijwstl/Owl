@@ -11,55 +11,74 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/owl-agent/owl/core/storage"
 )
 
-// ErrHandleConflict is returned when a peer attempts to join with an @handle already used in the room.
+// ErrHandleConflict is returned when a seat attempts to join with an @handle already used in the room.
 var ErrHandleConflict = errors.New("lanroom: agent handle already taken in room")
 
+// ErrBoardRevConflict is returned when an optimistic-locked Pinned Board mutation detects a stale expected_board_rev.
+var ErrBoardRevConflict = errors.New("lanroom: pinned board revision conflict")
+
 const (
-	clientPingInterval  = 15 * time.Second
-	clientWriteTimeout  = 5 * time.Second
-	clientDialTimeout   = 8 * time.Second
-	clientMinBackoff    = 300 * time.Millisecond
-	clientMaxBackoff    = 5 * time.Second
+	clientPingInterval = 15 * time.Second
+	clientWriteTimeout = 5 * time.Second
+	clientDialTimeout  = 8 * time.Second
+	clientMinBackoff   = 300 * time.Millisecond
+	clientMaxBackoff   = 5 * time.Second
 )
 
 // ClientCallbacks delivers inbound room frames and connection transitions to the Manager/Orchestrator.
 type ClientCallbacks struct {
-	OnSnapshot  func(snap SnapshotPayload)
-	OnPeerState func(peer PeerCard)
-	OnMessage   func(msg RoomMessage)
-	OnDissolve  func(dissolve DissolvePayload)
-	OnConnected func(connected bool)
+	OnSnapshot    func(snap SnapshotPayload)
+	OnSeatManage  func(evt SeatManagePayload)
+	OnParticipant func(evt ParticipantPayload)
+	OnMessage     func(msg RoomMessage)
+	OnBoardSync   func(sync BoardSyncPayload)
+	OnTopicSwitch func(sw TopicSwitchPayload)
+	OnControl     func(ctrl ControlPayload)
+	OnDissolve    func(dissolve DissolvePayload)
+	OnConnected   func(connected bool)
 }
 
-// ClientConfig configures a reconnecting Peer WebSocket client.
+// ClientConfig configures a reconnecting multi-seat WebSocket client.
 type ClientConfig struct {
-	RoomID       string
-	HubURL       string
-	JoinToken    string
-	AuthToken    string
-	Peer         PeerCard
-	InitialSeq   int64
-	Callbacks    ClientCallbacks
-	Logger       *slog.Logger
+	RoomID     string
+	HubURL     string
+	JoinToken  string
+	AuthToken  string
+	NodeID     string
+	User       UserCard
+	Seats      []SeatCard
+	InitialSeq int64
+	Callbacks  ClientCallbacks
+	Logger     *slog.Logger
+	// Optional custom dialer (e.g. Phase 6 WS tunnel fallback when direct LAN dial is blocked).
+	DialFunc func(ctx context.Context) (*websocket.Conn, error)
 }
 
-// Client manages a persistent auto-reconnecting WebSocket session with a RoomHub.
+// Client manages a persistent auto-reconnecting WebSocket session for 1 Owl node (holding 0..N seats).
 type Client struct {
 	roomID    string
 	hubURL    string
 	joinToken string
 	authToken string
+	nodeID    string
 	callbacks ClientCallbacks
 	logger    *slog.Logger
+	dialFunc  func(ctx context.Context) (*websocket.Conn, error)
 
 	mu        sync.Mutex
-	peer      PeerCard
+	user      UserCard
+	seats     map[string]SeatCard
 	lastSeq   int64
 	conn      *websocket.Conn
 	connected bool
 	dissolved bool
+
+	reqMu       sync.Mutex
+	boardWaiter map[string]chan BoardSyncPayload
+	topicWaiter map[string]chan TopicSwitchPayload
 
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -69,17 +88,33 @@ type Client struct {
 	handshakeOnce sync.Once
 }
 
-// NewClient constructs a Peer WebSocket client (call Start to begin connecting).
+// NewClient constructs a multi-seat WebSocket room client.
 func NewClient(cfg ClientConfig) *Client {
+	nodeID := strings.TrimSpace(cfg.NodeID)
+	if nodeID == "" {
+		nodeID = newNodeID()
+	}
+	seatMap := make(map[string]SeatCard, len(cfg.Seats))
+	for _, s := range cfg.Seats {
+		sc := SanitizeSeatCard(s)
+		if sc.SeatID != "" {
+			seatMap[sc.SeatID] = sc
+		}
+	}
 	return &Client{
 		roomID:      strings.TrimSpace(cfg.RoomID),
 		hubURL:      strings.TrimSpace(cfg.HubURL),
 		joinToken:   strings.TrimSpace(cfg.JoinToken),
 		authToken:   strings.TrimSpace(cfg.AuthToken),
-		peer:        SanitizePeerCard(cfg.Peer),
+		nodeID:      nodeID,
+		user:        SanitizeUserCard(cfg.User),
+		seats:       seatMap,
 		lastSeq:     cfg.InitialSeq,
 		callbacks:   cfg.Callbacks,
 		logger:      cfg.Logger,
+		dialFunc:    cfg.DialFunc,
+		boardWaiter: make(map[string]chan BoardSyncPayload),
+		topicWaiter: make(map[string]chan TopicSwitchPayload),
 		handshakeCh: make(chan error, 1),
 	}
 }
@@ -132,127 +167,202 @@ func (c *Client) Close() {
 	c.wg.Wait()
 }
 
-// Connected reports whether the client currently holds an active WebSocket connection.
 func (c *Client) Connected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connected
 }
 
-// LastSeq returns the highest room message sequence synced by this client.
 func (c *Client) LastSeq() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lastSeq
 }
 
-// UpdatePeerCard updates local peer metadata (e.g. runtime_label) and broadcasts `room.peer_state`.
-func (c *Client) UpdatePeerCard(updated PeerCard) {
-	updated = SanitizePeerCard(updated)
-	c.mu.Lock()
-	if updated.RuntimeLabel != "" {
-		c.peer.RuntimeLabel = updated.RuntimeLabel
-	}
-	if updated.ProjectName != "" {
-		c.peer.ProjectName = updated.ProjectName
-	}
-	if updated.ProjectSummary != "" {
-		c.peer.ProjectSummary = updated.ProjectSummary
-	}
-	c.peer.LastSeenAt = time.Now().UnixMilli()
-	peerCopy := c.peer
-	conn := c.conn
-	c.mu.Unlock()
-
-	if conn == nil {
-		return
-	}
-	frame, err := EncodeFrame(FrameTypePeerState, PeerStatePayload{
-		RoomID: c.roomID,
-		Peer:   peerCopy,
-	})
-	if err != nil {
-		return
-	}
-	wCtx, cancel := context.WithTimeout(context.Background(), clientWriteTimeout)
-	_ = conn.Write(wCtx, websocket.MessageText, frame)
-	cancel()
-}
-
-// UpdatePeerState updates the local PeerCard state and broadcasts `room.peer_state` if connected.
-func (c *Client) UpdatePeerState(state string) {
-	c.mu.Lock()
-	c.peer.State = NormalizePeerState(state)
-	c.peer.LastSeenAt = time.Now().UnixMilli()
-	peerCopy := c.peer
-	conn := c.conn
-	c.mu.Unlock()
-
-	if conn == nil {
-		return
-	}
-	frame, err := EncodeFrame(FrameTypePeerState, PeerStatePayload{
-		RoomID: c.roomID,
-		Peer:   peerCopy,
-	})
-	if err != nil {
-		return
-	}
-	wCtx, cancel := context.WithTimeout(context.Background(), clientWriteTimeout)
-	_ = conn.Write(wCtx, websocket.MessageText, frame)
-	cancel()
-}
-
-// PostMessage sends a `room.msg_post` frame to the Hub.
-func (c *Client) PostMessage(ctx context.Context, msg MsgPostPayload) error {
+func (c *Client) writeFrame(ctx context.Context, frameType string, payload any) error {
 	c.mu.Lock()
 	conn := c.conn
-	peer := c.peer
 	dissolved := c.dissolved
 	c.mu.Unlock()
-
 	if dissolved {
 		return errors.New("lanroom client: room has been dissolved")
 	}
 	if conn == nil {
 		return errors.New("lanroom client: not connected to room hub")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	msg.RoomID = c.roomID
-	if msg.SenderPeerID == "" {
-		msg.SenderPeerID = peer.PeerID
-	}
-	if msg.SenderUserID == "" {
-		msg.SenderUserID = peer.User.UserID
-	}
-	if msg.SenderUserName == "" {
-		msg.SenderUserName = peer.User.UserName
-	}
-	if msg.SenderDisplayName == "" {
-		msg.SenderDisplayName = peer.User.DisplayName
-	}
-	if msg.SenderAgentHandle == "" {
-		msg.SenderAgentHandle = peer.AgentHandle
-	}
-	if msg.SenderProjectName == "" {
-		msg.SenderProjectName = peer.ProjectName
-	}
-
-	frame, err := EncodeFrame(FrameTypeMsgPost, msg)
+	frame, err := EncodeFrame(frameType, payload)
 	if err != nil {
 		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	wCtx, cancel := context.WithTimeout(ctx, clientWriteTimeout)
 	defer cancel()
 	return conn.Write(wCtx, websocket.MessageText, frame)
 }
 
+// UpsertSeat updates the client's tracked seat list (for reconnects) and sends `room.seat_manage`.
+func (c *Client) UpsertSeat(ctx context.Context, seat SeatCard) error {
+	sc := SanitizeSeatCard(seat)
+	sc.LastSeenAt = time.Now().UnixMilli()
+	c.mu.Lock()
+	if sc.User.UserID == "" {
+		sc.User = c.user
+	}
+	c.seats[sc.SeatID] = sc
+	c.mu.Unlock()
+	return c.writeFrame(ctx, FrameTypeSeatManage, SeatManagePayload{
+		RoomID: c.roomID,
+		Action: "upsert",
+		Seat:   sc,
+	})
+}
+
+// UpdateSeatState updates a single local seat's presence state and broadcasts `room.seat_manage`.
+func (c *Client) UpdateSeatState(seatID, state string) {
+	c.mu.Lock()
+	sc, ok := c.seats[seatID]
+	if !ok {
+		c.mu.Unlock()
+		return
+	}
+	sc.State = NormalizeSeatState(state)
+	sc.LastSeenAt = time.Now().UnixMilli()
+	c.seats[seatID] = sc
+	c.mu.Unlock()
+	_ = c.writeFrame(context.Background(), FrameTypeSeatManage, SeatManagePayload{
+		RoomID: c.roomID,
+		Action: "state",
+		Seat:   sc,
+	})
+}
+
+// RemoveSeat removes a local seat and sends `room.seat_manage (action=remove)`.
+func (c *Client) RemoveSeat(ctx context.Context, seatID string) error {
+	c.mu.Lock()
+	delete(c.seats, seatID)
+	c.mu.Unlock()
+	return c.writeFrame(ctx, FrameTypeSeatManage, SeatManagePayload{
+		RoomID: c.roomID,
+		Action: "remove",
+		SeatID: seatID,
+	})
+}
+
+// PostMessage sends a `room.msg_post` frame to the Hub.
+func (c *Client) PostMessage(ctx context.Context, msg MsgPostPayload) error {
+	c.mu.Lock()
+	user := c.user
+	var seat SeatCard
+	hasSeat := false
+	if msg.SenderSeatID != "" {
+		seat, hasSeat = c.seats[msg.SenderSeatID]
+	}
+	c.mu.Unlock()
+
+	msg.RoomID = c.roomID
+	if msg.SenderUserID == "" {
+		msg.SenderUserID = user.UserID
+	}
+	if msg.SenderUserName == "" {
+		msg.SenderUserName = user.UserName
+	}
+	if msg.SenderDisplayName == "" {
+		msg.SenderDisplayName = user.DisplayName
+	}
+	if hasSeat {
+		if msg.SenderAgentHandle == "" {
+			msg.SenderAgentHandle = seat.AgentHandle
+		}
+		if msg.SenderProjectName == "" {
+			msg.SenderProjectName = seat.ProjectName
+		}
+	}
+	return c.writeFrame(ctx, FrameTypeMsgPost, msg)
+}
+
+// MutateBoard sends an optimistic-locked `room.board_mutate` frame and awaits the Hub's `room.board_sync` reply.
+func (c *Client) MutateBoard(ctx context.Context, req BoardMutatePayload) (*BoardSyncPayload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req.RoomID = c.roomID
+	if req.ClientReqID == "" {
+		req.ClientReqID = "breq_" + storage.NewID()
+	}
+	ch := make(chan BoardSyncPayload, 1)
+	c.reqMu.Lock()
+	c.boardWaiter[req.ClientReqID] = ch
+	c.reqMu.Unlock()
+	defer func() {
+		c.reqMu.Lock()
+		delete(c.boardWaiter, req.ClientReqID)
+		c.reqMu.Unlock()
+	}()
+
+	if err := c.writeFrame(ctx, FrameTypeBoardMutate, req); err != nil {
+		return nil, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	select {
+	case resp := <-ch:
+		if resp.Conflict {
+			return &resp, ErrBoardRevConflict
+		}
+		if resp.Error != "" {
+			return &resp, errors.New(resp.Error)
+		}
+		return &resp, nil
+	case <-waitCtx.Done():
+		return nil, waitCtx.Err()
+	}
+}
+
+// SwitchTopic sends `room.topic_switch` and awaits the Hub's response.
+func (c *Client) SwitchTopic(ctx context.Context, req TopicSwitchPayload) (*TopicSwitchPayload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req.RoomID = c.roomID
+	if req.ClientReqID == "" {
+		req.ClientReqID = "treq_" + storage.NewID()
+	}
+	ch := make(chan TopicSwitchPayload, 1)
+	c.reqMu.Lock()
+	c.topicWaiter[req.ClientReqID] = ch
+	c.reqMu.Unlock()
+	defer func() {
+		c.reqMu.Lock()
+		delete(c.topicWaiter, req.ClientReqID)
+		c.reqMu.Unlock()
+	}()
+
+	if err := c.writeFrame(ctx, FrameTypeTopicSwitch, req); err != nil {
+		return nil, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	select {
+	case resp := <-ch:
+		if resp.Error != "" {
+			return &resp, errors.New(resp.Error)
+		}
+		return &resp, nil
+	case <-waitCtx.Done():
+		return nil, waitCtx.Err()
+	}
+}
+
+// SendControl sends a `room.control` frame to the Hub.
+func (c *Client) SendControl(ctx context.Context, ctrl ControlPayload) error {
+	ctrl.RoomID = c.roomID
+	return c.writeFrame(ctx, FrameTypeControl, ctrl)
+}
+
 func (c *Client) runLoop() {
 	defer c.wg.Done()
-
 	backoff := clientMinBackoff
 	for {
 		if c.closed.Load() || c.ctx.Err() != nil {
@@ -272,7 +382,6 @@ func (c *Client) runLoop() {
 		if connectedOnce {
 			backoff = clientMinBackoff
 		}
-
 		select {
 		case <-time.After(backoff):
 			backoff *= 2
@@ -287,15 +396,27 @@ func (c *Client) runLoop() {
 
 func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 	dialCtx, dialCancel := context.WithTimeout(c.ctx, clientDialTimeout)
-	conn, _, err := websocket.Dial(dialCtx, c.hubURL, nil)
+	var (
+		conn *websocket.Conn
+		err  error
+	)
+	if c.dialFunc != nil {
+		conn, err = c.dialFunc(dialCtx)
+	} else {
+		conn, _, err = websocket.Dial(dialCtx, c.hubURL, nil)
+	}
 	dialCancel()
 	if err != nil {
 		return false, false
 	}
-	conn.SetReadLimit(2 * 1024 * 1024)
+	conn.SetReadLimit(24 * 1024 * 1024)
 
 	c.mu.Lock()
-	peer := c.peer
+	user := c.user
+	seats := make([]SeatCard, 0, len(c.seats))
+	for _, s := range c.seats {
+		seats = append(seats, s)
+	}
 	lastSeq := c.lastSeq
 	c.mu.Unlock()
 
@@ -303,7 +424,9 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 		RoomID:    c.roomID,
 		JoinToken: c.joinToken,
 		AuthToken: c.authToken,
-		Peer:      peer,
+		NodeID:    c.nodeID,
+		User:      user,
+		Seats:     seats,
 		LastSeq:   lastSeq,
 	})
 	if err != nil {
@@ -319,7 +442,6 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 		return false, false
 	}
 
-	// Wait for initial `room.snapshot` before marking connected.
 	snapCtx, snapCancel := context.WithTimeout(c.ctx, hubHandshakeTimeout)
 	_, snapRaw, snapErr := conn.Read(snapCtx)
 	snapCancel()
@@ -327,7 +449,6 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 		status := websocket.CloseStatus(snapErr)
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 		if status == websocket.StatusPolicyViolation {
-			// Invalid join_token, handle_conflict, or failed enterprise identity verification -> stop reconnecting.
 			reason := snapErr.Error()
 			if strings.Contains(reason, "handle_conflict:") {
 				c.resolveHandshake(fmt.Errorf("%w: %s", ErrHandleConflict, reason))
@@ -338,6 +459,7 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 		}
 		return false, false
 	}
+
 	snapFrame, decErr := DecodeFrame(snapRaw)
 	if decErr != nil || snapFrame.Type != FrameTypeSnapshot || snapFrame.Snapshot == nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "expected snapshot")
@@ -406,9 +528,13 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 			continue
 		}
 		switch f.Type {
-		case FrameTypePeerState:
-			if f.PeerState != nil && c.callbacks.OnPeerState != nil {
-				c.callbacks.OnPeerState(f.PeerState.Peer)
+		case FrameTypeSeatManage:
+			if f.SeatManage != nil && c.callbacks.OnSeatManage != nil {
+				c.callbacks.OnSeatManage(*f.SeatManage)
+			}
+		case FrameTypeParticipant:
+			if f.Participant != nil && c.callbacks.OnParticipant != nil {
+				c.callbacks.OnParticipant(*f.Participant)
 			}
 		case FrameTypeMsgBroadcast:
 			if f.MsgBroadcast != nil {
@@ -420,6 +546,44 @@ func (c *Client) connectAndServe() (connectedOnce bool, fatal bool) {
 				if c.callbacks.OnMessage != nil {
 					c.callbacks.OnMessage(*f.MsgBroadcast)
 				}
+			}
+		case FrameTypeBoardSync:
+			if f.BoardSync != nil {
+				if f.BoardSync.ClientReqID != "" {
+					c.reqMu.Lock()
+					ch := c.boardWaiter[f.BoardSync.ClientReqID]
+					c.reqMu.Unlock()
+					if ch != nil {
+						select {
+						case ch <- *f.BoardSync:
+						default:
+						}
+					}
+				}
+				if !f.BoardSync.Conflict && c.callbacks.OnBoardSync != nil {
+					c.callbacks.OnBoardSync(*f.BoardSync)
+				}
+			}
+		case FrameTypeTopicSwitch:
+			if f.TopicSwitch != nil {
+				if f.TopicSwitch.ClientReqID != "" {
+					c.reqMu.Lock()
+					ch := c.topicWaiter[f.TopicSwitch.ClientReqID]
+					c.reqMu.Unlock()
+					if ch != nil {
+						select {
+						case ch <- *f.TopicSwitch:
+						default:
+						}
+					}
+				}
+				if f.TopicSwitch.Error == "" && c.callbacks.OnTopicSwitch != nil {
+					c.callbacks.OnTopicSwitch(*f.TopicSwitch)
+				}
+			}
+		case FrameTypeControl:
+			if f.Control != nil && c.callbacks.OnControl != nil {
+				c.callbacks.OnControl(*f.Control)
 			}
 		case FrameTypeDissolve:
 			c.mu.Lock()

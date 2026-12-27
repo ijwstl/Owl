@@ -42,9 +42,11 @@ import type {
   JobLogChunkPayload,
   JobPromoteAction,
   JobPromotePromptPayload,
-  LANPeerCard,
+  LANBoardSyncResponse,
   LANRoomDetailView,
+  LANRoomMessage,
   LANRoomRecord,
+  LANSeatRecord,
   LocalRemoteServerConfig,
   LocalRemoteServerStatus,
   MemoryCandidate,
@@ -256,6 +258,8 @@ export interface OwlState {
   lanRooms: LANRoomRecord[];
   lanRoomDetailBySession: Record<string, LANRoomDetailView>;
   lanRoomModal: { mode: 'create' | 'join'; workspaceId?: string } | null;
+  lanRoomTraceTarget: { roomId: string; seat: LANSeatRecord; targetTimestamp?: number } | null;
+  pendingLANRoomMention: { roomId: string; handle: string; seq: number } | null;
   eventsBySession: Record<string, SessionEvent[]>;
   loadingSessionEvents: Record<string, boolean>;
   sessionStatusById: Record<string, SessionStatus>;
@@ -352,6 +356,10 @@ export interface OwlState {
   loadLANRoomBySession: (sessionId: string) => Promise<LANRoomDetailView | null>;
   openLANRoomModal: (mode: 'create' | 'join', workspaceId?: string) => void;
   closeLANRoomModal: () => void;
+  openLANRoomSeatTrace: (roomId: string, seat: LANSeatRecord, targetTimestamp?: number) => void;
+  closeLANRoomSeatTrace: () => void;
+  insertLANRoomMention: (roomId: string, handle: string) => void;
+  clearLANRoomMention: () => void;
   fetchProviderModels: (providerId: string, force?: boolean) => Promise<RemoteModelMeta[]>;
   setProviderModelsCache: (providerId: string, models: RemoteModelMeta[]) => void;
   setSseConnected: (connected: boolean) => void;
@@ -493,6 +501,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   lanRooms: [],
   lanRoomDetailBySession: {},
   lanRoomModal: null,
+  lanRoomTraceTarget: null,
+  pendingLANRoomMention: null,
   eventsBySession: {},
   loadingSessionEvents: {},
   sessionStatusById: {},
@@ -1509,35 +1519,39 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       }
 
       case 'lan_room.updated': {
-        const detail = parseJsonSafe<LANRoomDetailView>(evt.payload);
-        if (detail?.room?.session_id) {
-          set((s) => ({
-            lanRoomDetailBySession: {
-              ...s.lanRoomDetailBySession,
-              [detail.room.session_id]: detail,
-            },
-            lanRooms: [
-              detail.room,
-              ...s.lanRooms.filter((r) => r.room_id !== detail.room.room_id),
-            ],
-          }));
-        } else {
-          void get().refreshLANRooms();
+        const sid = evt.session_id || evt.root_session_id;
+        void get().refreshLANRooms();
+        if (sid && (get().activeSessionId === sid || get().lanRoomDetailBySession[sid])) {
+          void get().loadLANRoomBySession(sid);
         }
         return;
       }
 
-      case 'lan_room.peer_updated': {
-        const payload = parseJsonSafe<{ room_id?: string; peers?: LANPeerCard[] }>(evt.payload);
-        const sid = evt.session_id;
-        if (sid && payload?.peers) {
+      case 'lan_room.peer_updated':
+      case 'lan_room.draft_pending':
+      case 'lan_room.topic_changed': {
+        const sid = evt.session_id || evt.root_session_id;
+        if (sid) {
+          void get().loadLANRoomBySession(sid);
+        }
+        return;
+      }
+
+      case 'lan_room.board_updated': {
+        const sid = evt.session_id || evt.root_session_id;
+        const bs = parseJsonSafe<LANBoardSyncResponse>(evt.payload);
+        if (sid && bs && Array.isArray(bs.items)) {
           set((s) => {
             const existing = s.lanRoomDetailBySession[sid];
             if (!existing) return s;
             return {
               lanRoomDetailBySession: {
                 ...s.lanRoomDetailBySession,
-                [sid]: { ...existing, peers: payload.peers! },
+                [sid]: {
+                  ...existing,
+                  room: { ...existing.room, board_rev: bs.board_rev },
+                  board_items: bs.items,
+                },
               },
             };
           });
@@ -1547,9 +1561,31 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         return;
       }
 
-      case 'lan_room.draft_pending': {
-        const sid = evt.session_id;
-        if (sid) {
+      case 'lan_room.message_added': {
+        const sid = evt.session_id || evt.root_session_id;
+        const msg = parseJsonSafe<LANRoomMessage>(evt.payload);
+        if (sid && msg && typeof msg.seq === 'number') {
+          set((s) => {
+            const existing = s.lanRoomDetailBySession[sid];
+            if (!existing) return s;
+            if (existing.messages.some((m) => m.seq === msg.seq)) {
+              return s;
+            }
+            return {
+              lanRoomDetailBySession: {
+                ...s.lanRoomDetailBySession,
+                [sid]: {
+                  ...existing,
+                  room: {
+                    ...existing.room,
+                    latest_seq: Math.max(existing.room.latest_seq || 0, msg.seq),
+                  },
+                  messages: [...existing.messages, msg].sort((a, b) => a.seq - b.seq),
+                },
+              },
+            };
+          });
+        } else if (sid) {
           void get().loadLANRoomBySession(sid);
         }
         return;
@@ -1771,6 +1807,28 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
   closeLANRoomModal: () => {
     set({ lanRoomModal: null });
+  },
+
+  openLANRoomSeatTrace: (roomId, seat, targetTimestamp) => {
+    set({ lanRoomTraceTarget: { roomId, seat, targetTimestamp } });
+  },
+
+  closeLANRoomSeatTrace: () => {
+    set({ lanRoomTraceTarget: null });
+  },
+
+  insertLANRoomMention: (roomId, handle) => {
+    set((s) => ({
+      pendingLANRoomMention: {
+        roomId,
+        handle,
+        seq: (s.pendingLANRoomMention?.seq ?? 0) + 1,
+      },
+    }));
+  },
+
+  clearLANRoomMention: () => {
+    set({ pendingLANRoomMention: null });
   },
 
   selectSession: async (sessionId: string) => {
