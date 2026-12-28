@@ -788,9 +788,12 @@ func buildGeminiGenerateRequest(req sdk.ChatRequest) geminiGenerateRequest {
 
 	var thinkingCfg *geminiThinkingConfig
 	switch NormalizeThinkingEffort(req.ThinkingEffort) {
-	case "off":
+	case "none":
 		zero := 0
 		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &zero, IncludeThoughts: false}
+	case "minimal":
+		budget := 512
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
 	case "low":
 		budget := 2048
 		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
@@ -799,6 +802,15 @@ func buildGeminiGenerateRequest(req sdk.ChatRequest) geminiGenerateRequest {
 		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
 	case "high":
 		budget := 24576
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
+	case "xhigh":
+		budget := 32768
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
+	case "max":
+		budget := 49152
+		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
+	case "ultra":
+		budget := 65536
 		thinkingCfg = &geminiThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: true}
 	}
 

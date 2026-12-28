@@ -269,10 +269,11 @@ func (m *Manager) EnableModelVision(_ context.Context, providerID, modelID strin
 				Name:    targetModel,
 				Enabled: true,
 				Capabilities: sdk.ModelCapabilities{
-					Vision:          true,
-					MaxContext:      prov.Capabilities.MaxContext,
-					MaxOutputTokens: prov.Capabilities.MaxOutputTokens,
-					ThinkingEffort:  prov.Capabilities.ThinkingEffort,
+					Vision:                true,
+					MaxContext:            prov.Capabilities.MaxContext,
+					MaxOutputTokens:       prov.Capabilities.MaxOutputTokens,
+					ThinkingEffort:        prov.Capabilities.ThinkingEffort,
+					ThinkingEffortOptions: prov.Capabilities.ThinkingEffortOptions,
 				},
 			})
 			changed = true

@@ -41,7 +41,17 @@ export interface AuthConfig {
   issuer_url: string;
 }
 
-export type ThinkingEffort = '' | 'auto' | 'off' | 'low' | 'medium' | 'high';
+export type CanonicalThinkingEffort =
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+  | 'ultra';
+
+export type ThinkingEffort = '' | 'auto' | 'off' | CanonicalThinkingEffort;
 
 export interface ModelCapabilities {
   tool_calling: boolean;
@@ -50,6 +60,7 @@ export interface ModelCapabilities {
   max_context: number;
   max_output_tokens?: number;
   thinking_effort?: ThinkingEffort | string;
+  thinking_effort_options?: CanonicalThinkingEffort[];
 }
 
 export interface ModelConfig {
@@ -305,6 +316,7 @@ export interface Session {
   title: string;
   status: SessionStatus;
   model_override?: string;
+  thinking_effort?: string;
   approval_policy?: SessionApprovalPolicy;
   runtime_id?: string;
   external_session_id?: string;

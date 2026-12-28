@@ -1245,41 +1245,77 @@ func buildOpenAIChatRequestForBaseURL(baseURL, model string, req sdk.ChatRequest
 		thinkingBudget  int
 		thinkingToggle  *openAIThinkingToggle
 	)
+	rawEffort := strings.ToLower(strings.TrimSpace(req.ThinkingEffort))
 	effort := NormalizeThinkingEffort(req.ThinkingEffort)
 	lowerBase := strings.ToLower(strings.TrimSpace(baseURL))
-	isDashScope := strings.Contains(lowerBase, "dashscope") || strings.Contains(lowerBase, "modelscope.cn")
-	isZhipu := strings.Contains(lowerBase, "bigmodel.cn")
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	isDashScope := strings.Contains(lowerBase, "dashscope") ||
+		strings.Contains(lowerBase, "maas.aliyuncs.com") ||
+		strings.Contains(lowerBase, "modelscope.cn")
+	isZhipu := strings.Contains(lowerBase, "bigmodel.cn") || strings.Contains(lowerBase, "api.z.ai")
 	isVolcengine := strings.Contains(lowerBase, "volces.com")
+	isDeepSeek := strings.Contains(lowerBase, "api.deepseek.com")
 
 	switch {
 	case isDashScope && effort != "":
-		if effort == "off" {
+		if effort == "none" {
 			f := false
 			enableThinking = &f
 		} else {
 			t := true
 			enableThinking = &t
 			switch effort {
+			case "minimal":
+				thinkingBudget = 1024
 			case "low":
 				thinkingBudget = 2048
 			case "medium":
 				thinkingBudget = 8192
 			case "high":
 				thinkingBudget = 24576
+			case "xhigh":
+				thinkingBudget = 32768
+			case "max":
+				thinkingBudget = 49152
+			case "ultra":
+				thinkingBudget = 65536
 			}
 		}
-	case (isZhipu || isVolcengine) && effort != "":
-		if effort == "off" {
+	case isZhipu && effort != "":
+		if effort == "none" {
 			thinkingToggle = &openAIThinkingToggle{Type: "disabled"}
 		} else {
 			thinkingToggle = &openAIThinkingToggle{Type: "enabled"}
-			if isVolcengine {
+			if strings.Contains(lowerModel, "glm-5.3") || strings.Contains(lowerModel, "glm-5.4") {
 				reasoningEffort = effort
 			}
 		}
+	case isVolcengine && effort != "":
+		if effort == "none" {
+			thinkingToggle = &openAIThinkingToggle{Type: "disabled"}
+		} else {
+			thinkingToggle = &openAIThinkingToggle{Type: "enabled"}
+			switch effort {
+			case "minimal", "low", "medium", "high":
+				reasoningEffort = effort
+			default:
+				reasoningEffort = "high"
+			}
+		}
+	case isDeepSeek && effort != "":
+		if effort == "none" {
+			thinkingToggle = &openAIThinkingToggle{Type: "disabled"}
+		} else {
+			thinkingToggle = &openAIThinkingToggle{Type: "enabled"}
+			reasoningEffort = effort
+		}
 	default:
 		switch effort {
-		case "low", "medium", "high":
+		case "none":
+			if rawEffort == "none" || strings.Contains(lowerModel, "gpt-5") || strings.Contains(lowerModel, "gpt-6") {
+				reasoningEffort = "none"
+			}
+		case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 			reasoningEffort = effort
 		}
 	}

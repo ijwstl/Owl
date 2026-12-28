@@ -219,14 +219,45 @@ func (p *AnthropicProvider) listModels(ctx context.Context, callCfg resolvedCall
 func curatedAnthropicModels(providerID string) []sdk.ModelMeta {
 	return []sdk.ModelMeta{
 		{
+			ID:         "claude-opus-5",
+			ProviderID: providerID,
+			Name:       "Claude Opus 5",
+			Capabilities: sdk.ModelCapabilities{
+				ToolCalling:           true,
+				Vision:                true,
+				Reasoning:             true,
+				MaxContext:            1000000,
+				MaxOutputTokens:       128000,
+				ThinkingEffort:        "high",
+				ThinkingEffortOptions: sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "xhigh", "max"),
+			},
+		},
+		{
+			ID:         "claude-sonnet-5",
+			ProviderID: providerID,
+			Name:       "Claude Sonnet 5",
+			Capabilities: sdk.ModelCapabilities{
+				ToolCalling:           true,
+				Vision:                true,
+				Reasoning:             true,
+				MaxContext:            1000000,
+				MaxOutputTokens:       128000,
+				ThinkingEffort:        "medium",
+				ThinkingEffortOptions: sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "xhigh", "max"),
+			},
+		},
+		{
 			ID:         "claude-opus-4-6",
 			ProviderID: providerID,
 			Name:       "Claude Opus 4.6",
 			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   true,
-				MaxContext:  200000,
+				ToolCalling:           true,
+				Vision:                true,
+				Reasoning:             true,
+				MaxContext:            1000000,
+				MaxOutputTokens:       128000,
+				ThinkingEffort:        "high",
+				ThinkingEffortOptions: sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "max"),
 			},
 		},
 		{
@@ -234,21 +265,13 @@ func curatedAnthropicModels(providerID string) []sdk.ModelMeta {
 			ProviderID: providerID,
 			Name:       "Claude Sonnet 4.6",
 			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   true,
-				MaxContext:  200000,
-			},
-		},
-		{
-			ID:         "claude-sonnet-4-5-20250929",
-			ProviderID: providerID,
-			Name:       "Claude Sonnet 4.5",
-			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   true,
-				MaxContext:  200000,
+				ToolCalling:           true,
+				Vision:                true,
+				Reasoning:             true,
+				MaxContext:            1000000,
+				MaxOutputTokens:       128000,
+				ThinkingEffort:        "medium",
+				ThinkingEffortOptions: sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high"),
 			},
 		},
 		{
@@ -256,43 +279,13 @@ func curatedAnthropicModels(providerID string) []sdk.ModelMeta {
 			ProviderID: providerID,
 			Name:       "Claude Haiku 4.5",
 			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   true,
-				MaxContext:  200000,
-			},
-		},
-		{
-			ID:         "claude-3-7-sonnet-20250219",
-			ProviderID: providerID,
-			Name:       "Claude 3.7 Sonnet",
-			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   true,
-				MaxContext:  200000,
-			},
-		},
-		{
-			ID:         "claude-3-5-sonnet-20241022",
-			ProviderID: providerID,
-			Name:       "Claude 3.5 Sonnet",
-			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   false,
-				MaxContext:  200000,
-			},
-		},
-		{
-			ID:         "claude-3-5-haiku-20241022",
-			ProviderID: providerID,
-			Name:       "Claude 3.5 Haiku",
-			Capabilities: sdk.ModelCapabilities{
-				ToolCalling: true,
-				Vision:      true,
-				Reasoning:   false,
-				MaxContext:  200000,
+				ToolCalling:           true,
+				Vision:                true,
+				Reasoning:             true,
+				MaxContext:            200000,
+				MaxOutputTokens:       64000,
+				ThinkingEffort:        "low",
+				ThinkingEffortOptions: sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high"),
 			},
 		},
 	}
@@ -860,14 +853,22 @@ func buildAnthropicRequest(model string, req sdk.ChatRequest) anthropicMessagesR
 	temp := req.Temperature
 	var thinking *anthropicThinking
 	switch NormalizeThinkingEffort(req.ThinkingEffort) {
-	case "off":
+	case "none":
 		thinking = &anthropicThinking{Type: "disabled"}
+	case "minimal":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 1024}
 	case "low":
 		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 2048}
 	case "medium":
 		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 8192}
 	case "high":
 		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 16384}
+	case "xhigh":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 24576}
+	case "max":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 32768}
+	case "ultra":
+		thinking = &anthropicThinking{Type: "enabled", BudgetTokens: 49152}
 	}
 	if thinking != nil && thinking.Type == "enabled" {
 		if maxTokens <= thinking.BudgetTokens {

@@ -91,6 +91,11 @@ func (p ModelProviderConfig) ResolveModelCapabilities(modelID string) sdk.ModelC
 		if strings.TrimSpace(caps.ThinkingEffort) == "" {
 			caps.ThinkingEffort = p.Capabilities.ThinkingEffort
 		}
+		if caps.ThinkingEffortOptions == nil && p.Capabilities.ThinkingEffortOptions != nil {
+			cp := make([]string, len(*p.Capabilities.ThinkingEffortOptions))
+			copy(cp, *p.Capabilities.ThinkingEffortOptions)
+			caps.ThinkingEffortOptions = &cp
+		}
 	}
 	return caps
 }

@@ -31,27 +31,48 @@ type ModelProbeResult struct {
 	VisionError   string `json:"vision_error,omitempty"`
 }
 
+// CanonicalThinkingEffortLevels lists all supported thinking intensity levels in ascending order.
+var CanonicalThinkingEffortLevels = []string{
+	"none",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+	"ultra",
+}
+
 // NormalizeThinkingEffort normalizes thinking effort strings to canonical values:
-// "", "auto", "off", "low", "medium", "high".
+// "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra".
+// Legacy aliases such as "off" / "disabled" map to "none"; "auto" / "default" map to "".
 func NormalizeThinkingEffort(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "auto", "default":
 		return ""
-	case "off", "none", "disabled", "disable":
-		return "off"
-	case "low", "minimal":
+	case "none", "off", "disabled", "disable":
+		return "none"
+	case "minimal", "min":
+		return "minimal"
+	case "low":
 		return "low"
 	case "medium", "mid", "moderate", "balanced":
 		return "medium"
-	case "high", "max", "deep":
+	case "high":
 		return "high"
+	case "xhigh", "extra_high", "extra-high", "extra high", "deep":
+		return "xhigh"
+	case "max", "maximum":
+		return "max"
+	case "ultra":
+		return "ultra"
 	default:
 		return ""
 	}
 }
 
 // InferModelCapabilities fills unset capability fields from well-known model naming conventions
-// while always preserving explicit remote-reported values (such as max_context from Gemini/OpenRouter).
+// (aligned with QwenPaw's provider catalog) while always preserving explicit remote-reported values.
 func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabilities) sdk.ModelCapabilities {
 	id := strings.ToLower(strings.TrimSpace(modelID))
 	proto := NormalizeProtocol(protocol)
@@ -84,7 +105,7 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 	// Vision inference
 	if !out.Vision {
 		switch {
-		case proto == ProtocolAnthropic && (strings.Contains(id, "claude-3") || strings.Contains(id, "claude-4") || strings.Contains(id, "sonnet-4") || strings.Contains(id, "opus-4") || strings.Contains(id, "haiku-4")):
+		case proto == ProtocolAnthropic && (strings.Contains(id, "claude-") || strings.Contains(id, "minimax-m3") || strings.Contains(id, "minimax-m4") || strings.Contains(id, "deepseek-flash")):
 			out.Vision = true
 		case proto == ProtocolGemini && strings.Contains(id, "gemini"):
 			out.Vision = true
@@ -92,30 +113,52 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 			strings.Contains(id, "gpt-4.1"),
 			strings.Contains(id, "gpt-4.5"),
 			strings.Contains(id, "gpt-5"),
+			strings.Contains(id, "gpt-6"),
 			strings.Contains(id, "o3"),
 			strings.Contains(id, "o4"),
 			strings.Contains(id, "gemini-"),
 			strings.Contains(id, "claude-3"),
 			strings.Contains(id, "claude-4"),
+			strings.Contains(id, "claude-5"),
 			strings.Contains(id, "claude-sonnet"),
 			strings.Contains(id, "claude-opus"),
 			strings.Contains(id, "claude-haiku"),
+			strings.Contains(id, "claude-fable"),
 			strings.Contains(id, "-vl"),
 			strings.Contains(id, "_vl"),
 			strings.Contains(id, "vision"),
 			strings.Contains(id, "llava"),
 			strings.Contains(id, "pixtral"),
 			strings.Contains(id, "minicpm-v"),
-			strings.Contains(id, "glm-4v"),
-			strings.Contains(id, "glm-4.5v"),
-			strings.Contains(id, "glm-4.6v"),
-			strings.Contains(id, "kimi-vl"),
-			strings.Contains(id, "kimi-k2.5"),
+			strings.Contains(id, "qwen4"),
+			strings.Contains(id, "qwen3.8"),
+			strings.Contains(id, "qwen3.7-plus"),
+			strings.Contains(id, "qwen3.6"),
+			strings.Contains(id, "qwen3.5"),
 			strings.Contains(id, "qwen-omni"),
 			strings.Contains(id, "qwen2.5-omni"),
 			strings.Contains(id, "qwen3-omni"),
-			strings.Contains(id, "doubao-seed-1-6"),
-			strings.Contains(id, "doubao-seed-1.6"),
+			strings.Contains(id, "deepseek-v4.1-flash"),
+			strings.Contains(id, "deepseek-v4-1-flash"),
+			strings.Contains(id, "deepseek-flash"),
+			strings.Contains(id, "glm-4v"),
+			strings.Contains(id, "glm-4.5v"),
+			strings.Contains(id, "glm-4.6v"),
+			strings.Contains(id, "glm-5v"),
+			strings.Contains(id, "glm-5.3-flash"),
+			strings.Contains(id, "glm-5-3-flash"),
+			strings.Contains(id, "glm-5.4"),
+			strings.Contains(id, "glm-5-4"),
+			strings.Contains(id, "kimi-vl"),
+			strings.Contains(id, "kimi-k2.5"),
+			strings.Contains(id, "kimi-k3"),
+			strings.Contains(id, "kimi-for-coding"),
+			strings.HasPrefix(id, "k3.1"),
+			strings.Contains(id, "doubao-seed"),
+			strings.Contains(id, "minimax-m3"),
+			strings.Contains(id, "minimax-m4"),
+			strings.Contains(id, "mimo-v2.6"),
+			strings.Contains(id, "step-5"),
 			strings.Contains(id, "step-1v"),
 			strings.Contains(id, "step-1o"),
 			strings.Contains(id, "step-r1-v"),
@@ -136,29 +179,44 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 			strings.Contains(id, "/o3"),
 			strings.Contains(id, "/o4"),
 			strings.Contains(id, "gpt-5"),
+			strings.Contains(id, "gpt-6"),
 			strings.Contains(id, "reasoner"),
 			strings.Contains(id, "thinking"),
 			strings.Contains(id, "deepseek-r1"),
 			strings.Contains(id, "deepseek-v3.1"),
+			strings.Contains(id, "deepseek-v4"),
+			strings.Contains(id, "deepseek-flash"),
 			strings.Contains(id, "qwq"),
 			strings.Contains(id, "qwen3"),
+			strings.Contains(id, "qwen4"),
 			strings.Contains(id, "claude-3-7"),
 			strings.Contains(id, "claude-3.7"),
 			strings.Contains(id, "claude-sonnet-4"),
 			strings.Contains(id, "claude-opus-4"),
 			strings.Contains(id, "claude-haiku-4"),
+			strings.Contains(id, "claude-sonnet-5"),
+			strings.Contains(id, "claude-opus-5"),
+			strings.Contains(id, "claude-haiku-5"),
+			strings.Contains(id, "claude-fable-5"),
 			strings.Contains(id, "gemini-2.5"),
 			strings.Contains(id, "gemini-3"),
 			strings.Contains(id, "gemini-4"),
+			strings.Contains(id, "gemini-helium"),
 			strings.Contains(id, "kimi-k2"),
+			strings.Contains(id, "kimi-k3"),
+			strings.Contains(id, "kimi-for-coding"),
+			strings.HasPrefix(id, "k3.1"),
 			strings.Contains(id, "glm-z1"),
 			strings.Contains(id, "glm-4.5"),
 			strings.Contains(id, "glm-4.6"),
 			strings.Contains(id, "glm-4.7"),
-			strings.Contains(id, "doubao-seed-1-6"),
-			strings.Contains(id, "doubao-seed-1.6"),
+			strings.Contains(id, "glm-5"),
+			strings.Contains(id, "doubao-seed"),
 			strings.Contains(id, "minimax-m1"),
 			strings.Contains(id, "minimax-m2"),
+			strings.Contains(id, "minimax-m3"),
+			strings.Contains(id, "minimax-m4"),
+			strings.Contains(id, "mimo-v2.6"),
 			strings.Contains(id, "hunyuan-t1"),
 			strings.Contains(id, "step-r1"),
 			strings.Contains(id, "grok-3-mini"),
@@ -168,14 +226,107 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 		}
 	}
 
+	// Built-in selectable thinking effort tiers (matched from QwenPaw catalog)
+	if out.ThinkingEffortOptions == nil && out.Reasoning {
+		switch {
+		case strings.Contains(id, "qwen4-max"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "high", "xhigh")
+		case strings.Contains(id, "qwen3.8"),
+			strings.Contains(id, "qwen3.7"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high")
+		case strings.Contains(id, "deepseek-v4.1-flash"),
+			strings.Contains(id, "deepseek-v4-1-flash"),
+			strings.Contains(id, "deepseek-flash"),
+			strings.Contains(id, "deepseek-v4-pro"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "high", "max")
+		case strings.Contains(id, "glm-5.4"),
+			strings.Contains(id, "glm-5-4"),
+			strings.Contains(id, "glm-5.3"),
+			strings.Contains(id, "glm-5-3"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "high", "max")
+		case strings.Contains(id, "kimi-k3.1"),
+			strings.Contains(id, "kimi-k3-1"),
+			strings.HasPrefix(id, "k3.1"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "high", "max")
+		case strings.Contains(id, "kimi-for-coding"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "high", "max")
+		case strings.Contains(id, "minimax-m4"),
+			strings.Contains(id, "minimax-m3.1"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high", "xhigh", "max")
+		case strings.Contains(id, "gpt-6.3"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high", "xhigh")
+		case strings.Contains(id, "gpt-6.1-terra"),
+			strings.Contains(id, "gpt-6-luna"),
+			strings.Contains(id, "gpt-6-sol"),
+			strings.Contains(id, "gpt-5.6"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "xhigh", "max")
+		case strings.Contains(id, "gpt-6"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high", "xhigh", "max")
+		case strings.Contains(id, "gpt-5.2"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "xhigh")
+		case strings.Contains(id, "gpt-5"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high")
+		case strings.Contains(id, "claude-opus-5-5"),
+			strings.Contains(id, "claude-sonnet-5-5"),
+			strings.Contains(id, "claude-fable-5-2"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high", "xhigh", "max")
+		case strings.Contains(id, "claude-opus-5"),
+			strings.Contains(id, "claude-sonnet-5"),
+			strings.Contains(id, "claude-haiku-5"),
+			strings.Contains(id, "claude-fable-5"),
+			strings.Contains(id, "claude-opus-4-8"),
+			strings.Contains(id, "claude-opus-4-7"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "xhigh", "max")
+		case strings.Contains(id, "claude-opus-4-6"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high", "max")
+		case strings.Contains(id, "claude-sonnet-4-6"),
+			strings.Contains(id, "claude-opus-4-5"),
+			strings.Contains(id, "claude-haiku-4-5"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high")
+		case strings.Contains(id, "gemini-helium"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("minimal", "low", "medium", "high", "xhigh")
+		case strings.Contains(id, "gemini-4-neon"),
+			strings.Contains(id, "gemini-4-hydrogen"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high", "xhigh")
+		case strings.Contains(id, "gemini-4-carbon"),
+			strings.Contains(id, "gemini-3.1-pro"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high")
+		case strings.Contains(id, "gemini-3-flash"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("minimal", "low", "medium", "high")
+		case strings.Contains(id, "gemini-2.5"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "low", "medium", "high")
+		case strings.HasPrefix(id, "o3"),
+			strings.Contains(id, "/o3"),
+			strings.HasPrefix(id, "o4"),
+			strings.Contains(id, "/o4"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("low", "medium", "high")
+		case strings.Contains(id, "doubao-seed"):
+			out.ThinkingEffortOptions = sdk.ThinkingEffortOptionsPtr("none", "minimal", "low", "medium", "high")
+		}
+	}
+
 	// Built-in default thinking effort recommendation for known reasoning models.
 	if strings.TrimSpace(out.ThinkingEffort) == "" && out.Reasoning {
 		switch {
 		case strings.Contains(id, "deepseek-r1"),
+			strings.Contains(id, "deepseek-v4"),
+			strings.Contains(id, "deepseek-flash"),
 			strings.Contains(id, "reasoner"),
 			strings.Contains(id, "qwq"),
 			strings.Contains(id, "thinking"),
+			strings.Contains(id, "qwen4-max"),
+			strings.Contains(id, "glm-5.4"),
+			strings.Contains(id, "glm-5-4"),
+			strings.Contains(id, "kimi-k3"),
+			strings.HasPrefix(id, "k3.1"),
+			strings.Contains(id, "minimax-m4"),
+			strings.Contains(id, "gpt-6"),
 			strings.Contains(id, "opus-4"),
+			strings.Contains(id, "opus-5"),
+			strings.Contains(id, "fable-5"),
+			strings.Contains(id, "gemini-4-neon"),
+			strings.Contains(id, "gemini-4-hydrogen"),
+			strings.Contains(id, "gemini-helium"),
 			strings.Contains(id, "hunyuan-t1"),
 			strings.Contains(id, "minimax-m1"),
 			strings.HasPrefix(id, "o3"),
@@ -183,23 +334,28 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 			out.ThinkingEffort = "high"
 		case strings.Contains(id, "flash-lite"),
 			strings.Contains(id, "haiku-4"),
+			strings.Contains(id, "haiku-5"),
 			strings.Contains(id, "glm-4.5-air"):
 			out.ThinkingEffort = "low"
 		case strings.Contains(id, "gpt-5"),
 			strings.HasPrefix(id, "o4"),
 			strings.Contains(id, "/o4"),
 			strings.Contains(id, "sonnet-4"),
+			strings.Contains(id, "sonnet-5"),
 			strings.Contains(id, "claude-3-7"),
 			strings.Contains(id, "claude-3.7"),
 			strings.Contains(id, "gemini-2.5"),
 			strings.Contains(id, "gemini-3"),
+			strings.Contains(id, "gemini-4"),
 			strings.Contains(id, "qwen3"),
+			strings.Contains(id, "qwen4"),
 			strings.Contains(id, "glm-4.5"),
 			strings.Contains(id, "glm-4.6"),
 			strings.Contains(id, "glm-4.7"),
-			strings.Contains(id, "doubao-seed-1-6"),
-			strings.Contains(id, "doubao-seed-1.6"),
+			strings.Contains(id, "glm-5"),
+			strings.Contains(id, "doubao-seed"),
 			strings.Contains(id, "minimax-m2"),
+			strings.Contains(id, "minimax-m3"),
 			strings.Contains(id, "grok-3-mini"),
 			strings.Contains(id, "grok-4"),
 			strings.Contains(id, "magistral"):
@@ -207,26 +363,75 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 		}
 	}
 
-	// Context window inference (note: exact decimal sizes like 1000000, 200000, 128000 are first-class)
+	// Context window inference (exact decimal & binary sizes aligned with QwenPaw catalog)
 	if out.MaxContext <= 0 {
 		switch {
 		case strings.Contains(id, "gemini-1.5-pro"):
 			out.MaxContext = 2000000
+		case strings.Contains(id, "gpt-6"),
+			strings.Contains(id, "gpt-5.6"),
+			strings.Contains(id, "gpt-5.4") && !strings.Contains(id, "mini") && !strings.Contains(id, "nano"):
+			out.MaxContext = 1050000
+		case strings.Contains(id, "gemini-4"),
+			strings.Contains(id, "gemini-helium"),
+			strings.Contains(id, "gemini-3"),
+			strings.Contains(id, "deepseek-v4"),
+			strings.Contains(id, "deepseek-flash"),
+			strings.Contains(id, "glm-5.4"),
+			strings.Contains(id, "glm-5-4"),
+			strings.Contains(id, "glm-5.3"),
+			strings.Contains(id, "glm-5-3"),
+			strings.Contains(id, "glm-5.2"),
+			strings.Contains(id, "glm-5-2"),
+			strings.Contains(id, "kimi-k3"),
+			strings.HasPrefix(id, "k3.1"),
+			strings.Contains(id, "kimi-for-coding") && !strings.Contains(id, "highspeed"),
+			strings.Contains(id, "doubao-seed-2.2"),
+			strings.Contains(id, "doubao-seed-2-2"),
+			strings.Contains(id, "doubao-seed-2.1"),
+			strings.Contains(id, "doubao-seed-2-1"),
+			strings.Contains(id, "doubao-seed-evolving"),
+			strings.Contains(id, "mimo-v2.6"),
+			strings.Contains(id, "step-5"):
+			out.MaxContext = 1048576
+		case strings.Contains(id, "gpt-4.1"):
+			out.MaxContext = 1047576
 		case strings.Contains(id, "gemini-"),
-			strings.Contains(id, "gpt-4.1"),
+			strings.Contains(id, "qwen4"),
+			strings.Contains(id, "qwen3.8"),
+			strings.Contains(id, "qwen3.7"),
+			strings.Contains(id, "qwen3.6"),
+			strings.Contains(id, "qwen3.5"),
 			strings.Contains(id, "qwen-long"),
 			strings.Contains(id, "qwen3-coder"),
 			strings.Contains(id, "qwen3-max"),
+			strings.Contains(id, "claude-opus-5"),
+			strings.Contains(id, "claude-sonnet-5"),
+			strings.Contains(id, "claude-haiku-5"),
+			strings.Contains(id, "claude-fable-5"),
+			strings.Contains(id, "claude-opus-4-8"),
+			strings.Contains(id, "claude-opus-4-7"),
+			strings.Contains(id, "claude-opus-4-6"),
+			strings.Contains(id, "claude-sonnet-4-6"),
+			strings.Contains(id, "minimax-m4"),
+			strings.Contains(id, "minimax-m3"),
 			strings.Contains(id, "minimax-m1"),
 			strings.Contains(id, "minimax-text-01"):
 			out.MaxContext = 1000000
 		case strings.Contains(id, "gpt-5"):
 			out.MaxContext = 400000
+		case strings.Contains(id, "doubao-seed-2.0"),
+			strings.Contains(id, "doubao-seed-2-0"),
+			strings.Contains(id, "kimi-k2.5"),
+			strings.Contains(id, "kimi-for-coding-highspeed"):
+			out.MaxContext = 262144
 		case strings.Contains(id, "doubao-seed"),
 			strings.Contains(id, "kimi-k2"),
 			strings.Contains(id, "grok-4"),
 			strings.Contains(id, "codestral"):
 			out.MaxContext = 256000
+		case strings.Contains(id, "glm-5"):
+			out.MaxContext = 204800
 		case strings.Contains(id, "claude-"),
 			strings.Contains(id, "glm-4.6"),
 			strings.Contains(id, "glm-4.7"),
@@ -251,6 +456,55 @@ func InferModelCapabilities(protocol, modelID string, remote sdk.ModelCapabiliti
 			out.MaxContext = 128000
 		default:
 			out.MaxContext = 128000
+		}
+	}
+
+	// Max output tokens inference where known
+	if out.MaxOutputTokens <= 0 {
+		switch {
+		case strings.Contains(id, "kimi-k3"):
+			out.MaxOutputTokens = 1048576
+		case strings.Contains(id, "minimax-m3"):
+			out.MaxOutputTokens = 524288
+		case strings.Contains(id, "deepseek-v4"),
+			strings.Contains(id, "deepseek-flash"):
+			out.MaxOutputTokens = 393216
+		case strings.Contains(id, "qwen4-max"),
+			strings.Contains(id, "minimax-m4"),
+			strings.Contains(id, "doubao-seed-2.2"),
+			strings.Contains(id, "doubao-seed-2-2"),
+			strings.Contains(id, "doubao-seed-2.1"),
+			strings.Contains(id, "doubao-seed-2-1"),
+			strings.Contains(id, "doubao-seed-evolving"):
+			out.MaxOutputTokens = 262144
+		case strings.Contains(id, "qwen3.8"),
+			strings.Contains(id, "qwen3.7"),
+			strings.Contains(id, "glm-5"),
+			strings.Contains(id, "mimo-v2.6"),
+			strings.Contains(id, "doubao-seed-2.0"),
+			strings.Contains(id, "doubao-seed-2-0"):
+			out.MaxOutputTokens = 131072
+		case strings.Contains(id, "gpt-6"),
+			strings.Contains(id, "gpt-5"),
+			strings.Contains(id, "claude-opus-5"),
+			strings.Contains(id, "claude-sonnet-5"),
+			strings.Contains(id, "claude-haiku-5"),
+			strings.Contains(id, "claude-fable-5"),
+			strings.Contains(id, "claude-opus-4-8"),
+			strings.Contains(id, "claude-opus-4-7"),
+			strings.Contains(id, "claude-opus-4-6"),
+			strings.Contains(id, "claude-sonnet-4-6"):
+			out.MaxOutputTokens = 128000
+		case strings.Contains(id, "gemini-4"),
+			strings.Contains(id, "gemini-helium"),
+			strings.Contains(id, "gemini-3"),
+			strings.Contains(id, "qwen3.6"),
+			strings.Contains(id, "qwen3.5"),
+			strings.Contains(id, "step-5"):
+			out.MaxOutputTokens = 65536
+		case strings.Contains(id, "claude-opus-4-5"),
+			strings.Contains(id, "claude-haiku-4-5"):
+			out.MaxOutputTokens = 64000
 		}
 	}
 

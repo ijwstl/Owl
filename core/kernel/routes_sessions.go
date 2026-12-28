@@ -67,6 +67,7 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 				Title          *string                    `json:"title"`
 				Incognito      *bool                      `json:"incognito"`
 				ModelOverride  *string                    `json:"model_override"`
+				ThinkingEffort *string                    `json:"thinking_effort"`
 				ApprovalPolicy *sdk.SessionApprovalPolicy `json:"approval_policy"`
 				RuntimeID      *string                    `json:"runtime_id"`
 				Pinned         *bool                      `json:"pinned"`
@@ -89,8 +90,18 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 					return
 				}
 			}
-			if body.ModelOverride != nil {
+			if body.ModelOverride != nil && body.ThinkingEffort != nil {
+				if err := svc.Sessions.SetModelAndThinkingEffort(ctx, sessID, *body.ModelOverride, *body.ThinkingEffort); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			} else if body.ModelOverride != nil {
 				if err := svc.Sessions.SetModelOverride(ctx, sessID, *body.ModelOverride); err != nil {
+					respondServiceError(c, err)
+					return
+				}
+			} else if body.ThinkingEffort != nil {
+				if err := svc.Sessions.SetThinkingEffort(ctx, sessID, *body.ThinkingEffort); err != nil {
 					respondServiceError(c, err)
 					return
 				}
@@ -206,14 +217,21 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 
 		setModelOverride := func(c *gin.Context) {
 			var body struct {
-				ModelOverride string `json:"model_override"`
+				ModelOverride  string  `json:"model_override"`
+				ThinkingEffort *string `json:"thinking_effort"`
 			}
 			if err := bindJSON(c, &body, false); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
 			sessID := c.Param("id")
-			if err := svc.Sessions.SetModelOverride(c.Request.Context(), sessID, body.ModelOverride); err != nil {
+			var err error
+			if body.ThinkingEffort != nil {
+				err = svc.Sessions.SetModelAndThinkingEffort(c.Request.Context(), sessID, body.ModelOverride, *body.ThinkingEffort)
+			} else {
+				err = svc.Sessions.SetModelOverride(c.Request.Context(), sessID, body.ModelOverride)
+			}
+			if err != nil {
 				respondServiceError(c, err)
 				return
 			}
@@ -225,6 +243,28 @@ func registerSessionRoutes(v1 *gin.RouterGroup, svc *Services) {
 		}
 		sessions.PATCH("/:id/model", setModelOverride)
 		sessions.PUT("/:id/model", setModelOverride)
+
+		setThinkingEffort := func(c *gin.Context) {
+			var body struct {
+				ThinkingEffort string `json:"thinking_effort"`
+			}
+			if err := bindJSON(c, &body, false); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			sessID := c.Param("id")
+			if err := svc.Sessions.SetThinkingEffort(c.Request.Context(), sessID, body.ThinkingEffort); err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			if sess, err := svc.Sessions.Get(c.Request.Context(), sessID); err == nil {
+				c.JSON(http.StatusOK, sess)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		}
+		sessions.PATCH("/:id/thinking-effort", setThinkingEffort)
+		sessions.PUT("/:id/thinking-effort", setThinkingEffort)
 
 		setApprovalPolicy := func(c *gin.Context) {
 			var body struct {

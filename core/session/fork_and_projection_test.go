@@ -202,3 +202,53 @@ func TestRewindToBeforeEvent_RestoresStateAndAcceptsNewMessages(t *testing.T) {
 		t.Fatalf("expected 0 events after full rewind, got len=%d err=%v", len(emptyEvs), err)
 	}
 }
+
+func TestSessionThinkingEffortPersistenceForkAndRuntimeReset(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	sess, err := env.store.CreateSession(ctx, session.CreateSessionInput{
+		Mode:           sdk.SessionModeChat,
+		Title:          "Thinking Test",
+		ModelOverride:  "deepseek/deepseek-v4-pro",
+		ThinkingEffort: "high",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if sess.ThinkingEffort != "high" {
+		t.Fatalf("expected initial ThinkingEffort=high, got %q", sess.ThinkingEffort)
+	}
+
+	if err := env.store.SetModelAndThinkingEffort(ctx, sess.ID, "dashscope/qwen4-max", "xhigh"); err != nil {
+		t.Fatalf("SetModelAndThinkingEffort: %v", err)
+	}
+	loaded, err := env.store.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if loaded.ModelOverride != "dashscope/qwen4-max" || loaded.ThinkingEffort != "xhigh" {
+		t.Fatalf("unexpected persisted override/effort: model=%q effort=%q", loaded.ModelOverride, loaded.ThinkingEffort)
+	}
+
+	// Fork must preserve ThinkingEffort alongside ModelOverride.
+	forked, err := env.store.ForkSession(ctx, sess.ID, "", "Forked Thinking")
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if forked.ThinkingEffort != "xhigh" || forked.ModelOverride != "dashscope/qwen4-max" {
+		t.Fatalf("expected forked session to preserve effort=xhigh, got model=%q effort=%q", forked.ModelOverride, forked.ThinkingEffort)
+	}
+
+	// Switching runtime must clear stale model_override and thinking_effort.
+	if err := env.store.SetRuntimeID(ctx, sess.ID, "codex-acp"); err != nil {
+		t.Fatalf("SetRuntimeID: %v", err)
+	}
+	afterRuntimeSwitch, err := env.store.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after runtime switch: %v", err)
+	}
+	if afterRuntimeSwitch.ModelOverride != "" || afterRuntimeSwitch.ThinkingEffort != "" {
+		t.Fatalf("expected runtime switch to clear model_override & thinking_effort, got model=%q effort=%q", afterRuntimeSwitch.ModelOverride, afterRuntimeSwitch.ThinkingEffort)
+	}
+}

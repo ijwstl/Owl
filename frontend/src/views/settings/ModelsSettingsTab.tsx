@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
+  Check,
+  Edit3,
   Plus,
   HelpCircle,
   KeyRound,
   Trash2,
-  Zap,
   Lock,
   CheckCircle2,
+  X,
   XCircle,
   Save,
   RefreshCw,
@@ -26,6 +29,7 @@ import {
 import { owlApi } from '../../api/client';
 import { useOwlStore } from '../../store/useOwlStore';
 import type {
+  CanonicalThinkingEffort,
   ModelCapabilities,
   ModelConfig,
   ModelProbeResult,
@@ -59,6 +63,13 @@ import {
 
 import {
   PROVIDER_PRESETS,
+  THINKING_EFFORT_LEVELS,
+  formatThinkingEffortLabel,
+  matchBuiltinModelPreset,
+  normalizeThinkingEffort,
+  normalizeThinkingEffortOptions,
+  resolveEffectiveThinkingEffort,
+  resolveModelThinkingOptions,
   type ProviderPreset,
   type ProviderPresetCategory,
 } from '../../utils/providerPresets';
@@ -219,8 +230,178 @@ const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
   );
 };
 
+interface ThinkingEffortMultiSelectProps {
+  selected: CanonicalThinkingEffort[];
+  onChange: (next: CanonicalThinkingEffort[]) => void;
+  presetOptions?: CanonicalThinkingEffort[];
+  disabled?: boolean;
+}
+
+const ThinkingEffortMultiSelect: React.FC<ThinkingEffortMultiSelectProps> = ({
+  selected,
+  onChange,
+  presetOptions = [],
+  disabled = false,
+}) => {
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, []);
+
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const filteredLevels = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return THINKING_EFFORT_LEVELS;
+    return THINKING_EFFORT_LEVELS.filter((lvl) => {
+      const label = formatThinkingEffortLabel(lvl, i18n.language).toLowerCase();
+      return lvl.includes(q) || label.includes(q);
+    });
+  }, [search, i18n.language]);
+
+  const toggleLevel = (lvl: CanonicalThinkingEffort) => {
+    if (disabled) return;
+    if (selectedSet.has(lvl)) {
+      onChange(selected.filter((item) => item !== lvl));
+    } else {
+      onChange(normalizeThinkingEffortOptions([...selected, lvl]));
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative">
+      <div
+        role="button"
+        tabIndex={disabled ? -1 : 0}
+        onClick={() => !disabled && setOpen((prev) => !prev)}
+        onKeyDown={(e) => {
+          if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            setOpen((prev) => !prev);
+          }
+        }}
+        className={`flex min-h-[36px] w-full flex-wrap items-center gap-1.5 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-xs transition-colors ${
+          disabled
+            ? 'opacity-50 cursor-not-allowed'
+            : 'cursor-pointer hover:border-hairline-strong focus:outline-none focus:border-hairline-strong'
+        }`}
+      >
+        {selected.length === 0 ? (
+          <span className="text-ink-muted flex-1 truncate">
+            {t('settings.models.thinkingEffortOptionsEmpty')}
+          </span>
+        ) : (
+          <div className="flex flex-1 flex-wrap items-center gap-1">
+            {selected.map((lvl) => (
+              <span
+                key={lvl}
+                className="inline-flex items-center gap-1 rounded-md border border-hairline bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink"
+              >
+                <span>{lvl}</span>
+                {!disabled && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleLevel(lvl);
+                    }}
+                    className="rounded text-ink-muted hover:text-ink"
+                    aria-label={`Remove ${lvl}`}
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </div>
+
+      {open && !disabled && (
+        <div className="absolute left-0 right-0 top-full mt-1 z-50 rounded-xl border border-hairline-strong bg-panel shadow-2xl overflow-hidden">
+          <div className="border-b border-hairline p-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+              <Input
+                autoFocus
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('settings.models.thinkingEffortSearchPlaceholder')}
+                className="h-8 pl-8 text-xs bg-canvas"
+              />
+            </div>
+          </div>
+
+          <div className="max-h-56 overflow-y-auto p-1 space-y-0.5">
+            {filteredLevels.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-ink-muted">{t('common.none')}</div>
+            ) : (
+              filteredLevels.map((lvl) => {
+                const checked = selectedSet.has(lvl);
+                const localized = formatThinkingEffortLabel(lvl, i18n.language);
+                return (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => toggleLevel(lvl)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      checked
+                        ? 'bg-active text-ink font-medium'
+                        : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono">{lvl}</span>
+                      <span className="text-[11px] text-ink-muted truncate">{localized}</span>
+                    </div>
+                    {checked && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-hairline bg-elevated/40 px-2.5 py-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              disabled={selected.length === 0}
+              className="text-ink-muted hover:text-ink disabled:opacity-40 transition-colors"
+            >
+              {t('settings.models.thinkingEffortClear')}
+            </button>
+            {presetOptions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onChange(normalizeThinkingEffortOptions(presetOptions))}
+                className="text-ink-secondary hover:text-ink transition-colors"
+              >
+                {t('settings.models.thinkingEffortRestorePreset')} ({presetOptions.length})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ModelsSettingsTab: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const config = useOwlStore((s) => s.config);
   const refreshConfig = useOwlStore((s) => s.refreshConfig);
   const setProviderModelsCache = useOwlStore((s) => s.setProviderModelsCache);
@@ -450,29 +631,46 @@ export const ModelsSettingsTab: React.FC = () => {
     if (existing.some((m) => m.id.toLowerCase() === id.toLowerCase())) {
       return;
     }
-    const caps: ModelCapabilities =
-      typeof meta !== 'string' && meta.capabilities
-        ? {
-            tool_calling: meta.capabilities.tool_calling ?? true,
-            vision: meta.capabilities.vision ?? false,
-            reasoning: meta.capabilities.reasoning ?? false,
-            max_context:
-              meta.capabilities.max_context || base.capabilities?.max_context || defaultCtxFallback,
-            max_output_tokens: meta.capabilities.max_output_tokens,
-            thinking_effort: meta.capabilities.thinking_effort ?? '',
-          }
-        : {
-            tool_calling: base.capabilities?.tool_calling ?? true,
-            vision: base.capabilities?.vision ?? false,
-            reasoning: base.capabilities?.reasoning ?? false,
-            max_context: base.capabilities?.max_context || defaultCtxFallback,
-            thinking_effort: '',
-          };
+    const presetMatch = matchBuiltinModelPreset(base, id);
+    const remoteCaps = typeof meta !== 'string' ? meta.capabilities : undefined;
+    const presetCaps = presetMatch?.capabilities;
+
+    const matchedOptions = normalizeThinkingEffortOptions(
+      Array.isArray(remoteCaps?.thinking_effort_options) && remoteCaps.thinking_effort_options.length > 0
+        ? remoteCaps.thinking_effort_options
+        : presetCaps?.thinking_effort_options
+    );
+    const defaultEffort = resolveEffectiveThinkingEffort(
+      matchedOptions,
+      undefined,
+      remoteCaps?.thinking_effort || presetCaps?.thinking_effort
+    );
+    const caps: ModelCapabilities = {
+      tool_calling:
+        remoteCaps?.tool_calling ?? presetCaps?.tool_calling ?? base.capabilities?.tool_calling ?? true,
+      vision: Boolean(remoteCaps?.vision || presetCaps?.vision || base.capabilities?.vision),
+      reasoning: Boolean(
+        remoteCaps?.reasoning ||
+          presetCaps?.reasoning ||
+          matchedOptions.some((lvl) => lvl !== 'none') ||
+          base.capabilities?.reasoning
+      ),
+      max_context:
+        remoteCaps?.max_context ||
+        presetCaps?.max_context ||
+        base.capabilities?.max_context ||
+        defaultCtxFallback,
+      ...(remoteCaps?.max_output_tokens || presetCaps?.max_output_tokens
+        ? { max_output_tokens: remoteCaps?.max_output_tokens || presetCaps?.max_output_tokens }
+        : {}),
+      thinking_effort: defaultEffort,
+      thinking_effort_options: matchedOptions,
+    };
     const nextModels: ModelConfig[] = [
       ...existing,
       {
         id,
-        name: typeof meta !== 'string' ? meta.name || id : id,
+        name: (typeof meta !== 'string' ? meta.name : undefined) || presetMatch?.name || id,
         enabled: true,
         capabilities: caps,
       },
@@ -521,7 +719,8 @@ export const ModelsSettingsTab: React.FC = () => {
     effortValue: string
   ) => {
     const base = stripProviderViewFields(p);
-    const nextEffort = (effortValue === 'auto' ? '' : effortValue) as ThinkingEffort;
+    const nextEffort = normalizeThinkingEffort(effortValue) as ThinkingEffort;
+    const resolvedOptions = resolveModelThinkingOptions(p, model.id, model.capabilities);
     const nextModels = (base.models ?? []).map((m) =>
       m.id.toLowerCase() === model.id.toLowerCase()
         ? {
@@ -529,8 +728,9 @@ export const ModelsSettingsTab: React.FC = () => {
             capabilities: {
               ...m.capabilities,
               thinking_effort: nextEffort,
+              thinking_effort_options: resolvedOptions,
               reasoning:
-                nextEffort === 'low' || nextEffort === 'medium' || nextEffort === 'high'
+                nextEffort && nextEffort !== 'none'
                   ? true
                   : m.capabilities.reasoning,
             },
@@ -594,6 +794,13 @@ export const ModelsSettingsTab: React.FC = () => {
 
   const openEditModelDialog = (p: ModelProviderView, model: ModelConfig) => {
     setModelProbeResult(null);
+    const presetMatch = matchBuiltinModelPreset(p, model.id);
+    const resolvedOptions = resolveModelThinkingOptions(p, model.id, model.capabilities);
+    const resolvedEffort = resolveEffectiveThinkingEffort(
+      resolvedOptions,
+      undefined,
+      model.capabilities?.thinking_effort || presetMatch?.capabilities?.thinking_effort
+    );
     setEditingModelTarget({
       provider: p,
       isDefault: p.default_model === model.id,
@@ -602,11 +809,20 @@ export const ModelsSettingsTab: React.FC = () => {
         capabilities: {
           tool_calling: model.capabilities?.tool_calling ?? true,
           vision: model.capabilities?.vision ?? false,
-          reasoning: model.capabilities?.reasoning ?? false,
+          reasoning:
+            model.capabilities?.reasoning ??
+            resolvedOptions.some((lvl) => lvl !== 'none'),
           max_context:
-            model.capabilities?.max_context || p.capabilities?.max_context || defaultCtxFallback,
-          max_output_tokens: model.capabilities?.max_output_tokens || 0,
-          thinking_effort: model.capabilities?.thinking_effort ?? '',
+            model.capabilities?.max_context ||
+            presetMatch?.capabilities?.max_context ||
+            p.capabilities?.max_context ||
+            defaultCtxFallback,
+          max_output_tokens:
+            model.capabilities?.max_output_tokens ||
+            presetMatch?.capabilities?.max_output_tokens ||
+            0,
+          thinking_effort: resolvedEffort,
+          thinking_effort_options: resolvedOptions,
         },
       },
     });
@@ -666,6 +882,14 @@ export const ModelsSettingsTab: React.FC = () => {
     try {
       const { provider, model, isDefault } = editingModelTarget;
       const base = stripProviderViewFields(provider);
+      const cleanOptions = normalizeThinkingEffortOptions(
+        model.capabilities.thinking_effort_options
+      );
+      const cleanEffort = resolveEffectiveThinkingEffort(
+        cleanOptions,
+        undefined,
+        model.capabilities.thinking_effort
+      );
       const cleanModel: ModelConfig = {
         ...model,
         id: model.id.trim(),
@@ -677,7 +901,8 @@ export const ModelsSettingsTab: React.FC = () => {
             Number(model.capabilities.max_output_tokens) > 0
               ? Number(model.capabilities.max_output_tokens)
               : undefined,
-          thinking_effort: (model.capabilities.thinking_effort || '') as ThinkingEffort,
+          thinking_effort: cleanEffort,
+          thinking_effort_options: cleanOptions,
         },
       };
       const existing = base.models ?? [];
@@ -871,13 +1096,52 @@ export const ModelsSettingsTab: React.FC = () => {
         const matchedRemote = draftModels.find(
           (rm) => rm.id.toLowerCase() === defModelId.toLowerCase()
         );
+        const matchedPreset = matchBuiltinModelPreset(draft, defModelId);
+        const matchedOptions = normalizeThinkingEffortOptions(
+          matchedRemote?.capabilities?.thinking_effort_options ??
+            matchedPreset?.capabilities?.thinking_effort_options
+        );
         nextModels.push({
           id: defModelId,
-          name: matchedRemote?.name || defModelId,
+          name: matchedRemote?.name || matchedPreset?.name || defModelId,
           enabled: true,
-          capabilities: matchedRemote?.capabilities ?? {
-            ...draft.capabilities,
-            max_context: draft.capabilities.max_context || defaultCtxFallback,
+          capabilities: {
+            tool_calling:
+              matchedRemote?.capabilities?.tool_calling ??
+              matchedPreset?.capabilities?.tool_calling ??
+              draft.capabilities.tool_calling ??
+              true,
+            vision: Boolean(
+              matchedRemote?.capabilities?.vision ||
+                matchedPreset?.capabilities?.vision ||
+                draft.capabilities.vision
+            ),
+            reasoning: Boolean(
+              matchedRemote?.capabilities?.reasoning ||
+                matchedPreset?.capabilities?.reasoning ||
+                matchedOptions.some((l) => l !== 'none') ||
+                draft.capabilities.reasoning
+            ),
+            max_context:
+              matchedRemote?.capabilities?.max_context ||
+              matchedPreset?.capabilities?.max_context ||
+              draft.capabilities.max_context ||
+              defaultCtxFallback,
+            ...(matchedRemote?.capabilities?.max_output_tokens ||
+            matchedPreset?.capabilities?.max_output_tokens
+              ? {
+                  max_output_tokens:
+                    matchedRemote?.capabilities?.max_output_tokens ||
+                    matchedPreset?.capabilities?.max_output_tokens,
+                }
+              : {}),
+            thinking_effort: resolveEffectiveThinkingEffort(
+              matchedOptions,
+              undefined,
+              matchedRemote?.capabilities?.thinking_effort ||
+                matchedPreset?.capabilities?.thinking_effort
+            ),
+            thinking_effort_options: matchedOptions,
           },
         });
       }
@@ -1036,18 +1300,30 @@ export const ModelsSettingsTab: React.FC = () => {
   };
 
   const thinkingLabel = (effort?: string) => {
-    switch ((effort || '').toLowerCase()) {
-      case 'off':
-        return t('settings.models.thinkingOff');
-      case 'low':
-        return t('settings.models.thinkingLow');
-      case 'medium':
-        return t('settings.models.thinkingMedium');
-      case 'high':
-        return t('settings.models.thinkingHigh');
-      default:
-        return t('settings.models.thinkingAuto');
-    }
+    const label = formatThinkingEffortLabel(effort, i18n.language);
+    return label || t('settings.models.thinkingAuto');
+  };
+
+  const handleRoleProviderChange = (
+    role: 'primary' | 'light' | 'quick_ask' | 'embedding',
+    nextProviderId: string
+  ) => {
+    setRoles((prev) => {
+      switch (role) {
+        case 'primary':
+          if (prev.primary_provider_id === nextProviderId) return prev;
+          return { ...prev, primary_provider_id: nextProviderId, primary_model: '' };
+        case 'light':
+          if ((prev.light_provider_id ?? '') === nextProviderId) return prev;
+          return { ...prev, light_provider_id: nextProviderId, light_model: '' };
+        case 'quick_ask':
+          if ((prev.quick_ask_provider_id ?? '') === nextProviderId) return prev;
+          return { ...prev, quick_ask_provider_id: nextProviderId, quick_ask_model: '' };
+        case 'embedding':
+          if ((prev.embedding_provider_id ?? '') === nextProviderId) return prev;
+          return { ...prev, embedding_provider_id: nextProviderId, embedding_model: '' };
+      }
+    });
   };
 
   return (
@@ -1086,6 +1362,7 @@ export const ModelsSettingsTab: React.FC = () => {
             <p className="text-sm text-ink-secondary">{t('settings.models.noProviders')}</p>
           </div>
         ) : (
+          <TooltipProvider delayDuration={150}>
           <div className="space-y-3">
             {providers.map((p) => {
               const tr = testResults[p.id];
@@ -1127,9 +1404,8 @@ export const ModelsSettingsTab: React.FC = () => {
                   key={p.id}
                   className="rounded-xl border border-hairline bg-elevated overflow-hidden"
                 >
-                  {/* Provider Header (2-tier structured hierarchy: Row 1 title + fixed right actions, Row 2 metadata & URL) */}
+                  {/* Provider Header (compact single-row title + borderless icon actions & switch) */}
                   <div className="p-4 space-y-2.5">
-                    {/* Row 1: Expand Chevron + Truncated Provider Name + Protocol Pill | Fixed Right Action Toolbar */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <button
@@ -1163,91 +1439,80 @@ export const ModelsSettingsTab: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                        <Switch
-                          disabled={isLocked || mutatingProviderId === p.id}
-                          checked={p.enabled}
-                          onCheckedChange={(checked) => handleToggleProviderEnabled(p, checked)}
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={fetchingProviderId === p.id}
-                          onClick={() => {
-                            setExpandedProviders((prev) => ({ ...prev, [p.id]: true }));
-                            void fetchSavedProviderModels(p.id, false);
-                          }}
-                          className="whitespace-nowrap"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              fetchingProviderId === p.id ? 'animate-spin' : ''
-                            }`}
-                          />
-                          <span>{t('settings.models.fetchModelsBtn')}</span>
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={testingId === p.id}
-                          onClick={() => void handleTest(p.id)}
-                          className="whitespace-nowrap"
-                        >
-                          <Zap className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                          <span>
+                      <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              disabled={testingId === p.id}
+                              onClick={() => void handleTest(p.id)}
+                              className="h-7 w-7 text-ink-muted hover:text-ink"
+                              aria-label={t('settings.models.testConnection')}
+                            >
+                              {testingId === p.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Activity className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
                             {testingId === p.id
                               ? t('settings.models.testing')
                               : t('settings.models.testConnection')}
-                          </span>
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={isLocked}
-                          onClick={() => openEditProviderDialog(p)}
-                          className="whitespace-nowrap"
-                        >
-                          {t('common.edit')}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          disabled={isLocked}
-                          onClick={() => void handleDeleteProvider(p.id)}
-                          className="h-8 w-8 text-ink-muted hover:text-rose-400"
-                          title={t('common.delete')}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    </div>
+                          </TooltipContent>
+                        </Tooltip>
 
-                    {/* Row 2: Default Model, Model Counts, and Endpoint URL */}
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-8">
-                      {p.default_model && (
-                        <Badge
-                          variant="secondary"
-                          className="max-w-[260px] font-mono text-[11px]"
-                          title={p.default_model}
-                        >
-                          <Star className="h-2.5 w-2.5 mr-1 shrink-0 text-amber-400" />
-                          <span className="truncate">{p.default_model}</span>
-                        </Badge>
-                      )}
-                      <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
-                        {t('settings.models.configuredCount', {
-                          configured: configured.length,
-                          remote: remoteModels.length,
-                        })}
-                      </Badge>
-                      {p.base_url && (
-                        <span
-                          className="min-w-0 flex-1 font-mono text-xs text-ink-muted truncate"
-                          title={p.base_url}
-                        >
-                          {p.base_url}
-                        </span>
-                      )}
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              disabled={isLocked}
+                              onClick={() => openEditProviderDialog(p)}
+                              className="h-7 w-7 text-ink-muted hover:text-ink"
+                              aria-label={t('common.edit')}
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">{t('common.edit')}</TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              disabled={isLocked}
+                              onClick={() => void handleDeleteProvider(p.id)}
+                              className="h-7 w-7 text-ink-muted hover:text-rose-400"
+                              aria-label={t('common.delete')}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">{t('common.delete')}</TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="ml-1 inline-flex items-center">
+                              <Switch
+                                disabled={isLocked || mutatingProviderId === p.id}
+                                checked={p.enabled}
+                                onCheckedChange={(checked) => handleToggleProviderEnabled(p, checked)}
+                              />
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            {p.enabled
+                              ? t('settings.models.disableProviderTip')
+                              : t('settings.models.enableProviderTip')}
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
                     </div>
 
                     {/* Masked Keychain Row */}
@@ -1370,9 +1635,25 @@ export const ModelsSettingsTab: React.FC = () => {
                                 [p.id]: '',
                               }));
                             }}
+                            className="h-8 whitespace-nowrap"
                           >
                             <Plus className="h-3.5 w-3.5" />
                             {t('settings.models.addModelBtn')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={fetchingProviderId === p.id}
+                            onClick={() => void fetchSavedProviderModels(p.id, false)}
+                            className="h-8 whitespace-nowrap"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                fetchingProviderId === p.id ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>{t('settings.models.fetchModelsBtn')}</span>
                           </Button>
                         </div>
                       </div>
@@ -1397,6 +1678,13 @@ export const ModelsSettingsTab: React.FC = () => {
                               const isDefault = p.default_model === m.id;
                               const isProbing = probingModelKey === `${p.id}:${m.id}`;
                               const ctxTokens = caps?.max_context || p.capabilities?.max_context || defaultCtxFallback;
+                              const rowThinkingOptions = resolveModelThinkingOptions(p, m.id, caps);
+                              const rowDefaultEffort = resolveEffectiveThinkingEffort(
+                                rowThinkingOptions,
+                                undefined,
+                                caps?.thinking_effort
+                              );
+                              const hasThinkingTiers = rowThinkingOptions.length > 0;
 
                               return (
                                 <div
@@ -1425,11 +1713,23 @@ export const ModelsSettingsTab: React.FC = () => {
                                         {t('settings.models.capVisionShort')}
                                       </Badge>
                                     )}
-                                    {caps?.reasoning && (
-                                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                                    {(hasThinkingTiers || caps?.reasoning) && (
+                                      <Badge
+                                        variant="secondary"
+                                        className="text-[10px] px-1.5 py-0"
+                                        title={
+                                          hasThinkingTiers
+                                            ? rowThinkingOptions.join(' / ')
+                                            : undefined
+                                        }
+                                      >
                                         <Sparkles className="h-2.5 w-2.5 mr-0.5" />
                                         {t('settings.models.capReasoningShort')}
-                                        {caps.thinking_effort ? ` · ${thinkingLabel(caps.thinking_effort)}` : ''}
+                                        {hasThinkingTiers
+                                          ? ` · ${t('settings.models.thinkingEffortLevelsCount', {
+                                              count: rowThinkingOptions.length,
+                                            })}`
+                                          : ''}
                                       </Badge>
                                     )}
                                     {caps?.tool_calling && (
@@ -1441,22 +1741,19 @@ export const ModelsSettingsTab: React.FC = () => {
                                   </div>
 
                                   <div className="flex items-center gap-1.5 shrink-0">
-                                    {caps?.reasoning && (
+                                    {hasThinkingTiers && (
                                       <div className="w-28" title={t('settings.models.thinkingEffortLabel')}>
                                         <SimpleSelect
                                           disabled={isLocked}
-                                          value={caps.thinking_effort || 'auto'}
+                                          value={rowDefaultEffort || rowThinkingOptions[0]}
                                           onValueChange={(v) =>
                                             handleQuickChangeThinkingEffort(p, m, v)
                                           }
                                           className="h-7 px-2 text-[11px]"
-                                          options={[
-                                            { value: 'auto', label: t('settings.models.thinkingAuto') },
-                                            { value: 'off', label: t('settings.models.thinkingOff') },
-                                            { value: 'low', label: t('settings.models.thinkingLow') },
-                                            { value: 'medium', label: t('settings.models.thinkingMedium') },
-                                            { value: 'high', label: t('settings.models.thinkingHigh') },
-                                          ]}
+                                          options={rowThinkingOptions.map((lvl) => ({
+                                            value: lvl,
+                                            label: thinkingLabel(lvl),
+                                          }))}
                                         />
                                       </div>
                                     )}
@@ -1582,6 +1879,7 @@ export const ModelsSettingsTab: React.FC = () => {
               );
             })}
           </div>
+          </TooltipProvider>
         )}
       </section>
 
@@ -1602,6 +1900,10 @@ export const ModelsSettingsTab: React.FC = () => {
 
         <form onSubmit={handleSaveRoles} className="space-y-4">
           <TooltipProvider delayDuration={150}>
+          <div className="hidden md:grid md:grid-cols-2 gap-4 pb-1 border-b border-hairline/70 text-[11px] font-medium text-ink-muted">
+            <span>{t('settings.models.rolesColChannel')}</span>
+            <span>{t('settings.models.rolesColModel')}</span>
+          </div>
           <div className="grid gap-4 md:grid-cols-2">
             {/* Primary */}
             <div className="space-y-1.5">
@@ -1626,14 +1928,7 @@ export const ModelsSettingsTab: React.FC = () => {
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.primary_provider_id}
-                onValueChange={(pid) => {
-                  const prov = providers.find((x) => x.id === pid);
-                  setRoles({
-                    ...roles,
-                    primary_provider_id: pid,
-                    primary_model: prov?.default_model || roles.primary_model,
-                  });
-                }}
+                onValueChange={(pid) => handleRoleProviderChange('primary', pid)}
                 placeholder={t('settings.models.selectProvider')}
                 options={[
                   { value: '', label: t('settings.models.selectProvider') },
@@ -1677,7 +1972,7 @@ export const ModelsSettingsTab: React.FC = () => {
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.light_provider_id ?? ''}
-                onValueChange={(pid) => setRoles({ ...roles, light_provider_id: pid })}
+                onValueChange={(pid) => handleRoleProviderChange('light', pid)}
                 placeholder={t('common.optional')}
                 options={[
                   { value: '', label: t('common.optional') },
@@ -1723,7 +2018,7 @@ export const ModelsSettingsTab: React.FC = () => {
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.quick_ask_provider_id ?? ''}
-                onValueChange={(pid) => setRoles({ ...roles, quick_ask_provider_id: pid })}
+                onValueChange={(pid) => handleRoleProviderChange('quick_ask', pid)}
                 placeholder={t('common.optional')}
                 options={[
                   { value: '', label: t('common.optional') },
@@ -1769,7 +2064,7 @@ export const ModelsSettingsTab: React.FC = () => {
               <SimpleSelect
                 disabled={rolesLocked}
                 value={roles.embedding_provider_id ?? ''}
-                onValueChange={(pid) => setRoles({ ...roles, embedding_provider_id: pid })}
+                onValueChange={(pid) => handleRoleProviderChange('embedding', pid)}
                 placeholder={t('common.optional')}
                 options={[
                   { value: '', label: t('common.optional') },
@@ -1950,75 +2245,145 @@ export const ModelsSettingsTab: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Max Output Tokens + Thinking Effort */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-ink">
-                      {t('settings.models.maxOutputTokens')}
-                    </label>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={1000000}
-                      step={1}
-                      value={editingModelTarget.model.capabilities.max_output_tokens ?? 0}
-                      onChange={(e) => {
-                        const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                        setEditingModelTarget((prev) =>
-                          prev
-                            ? {
+                {/* Max Output Tokens + Default Thinking Effort */}
+                {(() => {
+                  const presetMatch = matchBuiltinModelPreset(
+                    editingModelTarget.provider,
+                    editingModelTarget.model.id
+                  );
+                  const presetOptions = normalizeThinkingEffortOptions(
+                    presetMatch?.capabilities?.thinking_effort_options
+                  );
+                  const selectedOptions = normalizeThinkingEffortOptions(
+                    editingModelTarget.model.capabilities.thinking_effort_options
+                  );
+                  const currentDefaultEffort = resolveEffectiveThinkingEffort(
+                    selectedOptions,
+                    undefined,
+                    editingModelTarget.model.capabilities.thinking_effort
+                  );
+
+                  return (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-medium text-ink">
+                            {t('settings.models.thinkingEffortOptionsLabel')}
+                          </label>
+                          {presetOptions.length > 0 && (
+                            <span className="text-[11px] text-ink-muted">
+                              {t('settings.models.thinkingEffortMatchedPreset', {
+                                count: presetOptions.length,
+                              })}
+                            </span>
+                          )}
+                        </div>
+                        <ThinkingEffortMultiSelect
+                          selected={selectedOptions}
+                          presetOptions={presetOptions}
+                          onChange={(nextOptions) =>
+                            setEditingModelTarget((prev) => {
+                              if (!prev) return prev;
+                              const nextDefault = resolveEffectiveThinkingEffort(
+                                nextOptions,
+                                undefined,
+                                prev.model.capabilities.thinking_effort
+                              );
+                              return {
                                 ...prev,
                                 model: {
                                   ...prev.model,
                                   capabilities: {
                                     ...prev.model.capabilities,
-                                    max_output_tokens: val,
-                                  },
-                                },
-                              }
-                            : prev
-                        );
-                      }}
-                      placeholder="0 (Auto)"
-                      className="font-mono"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-ink">
-                      {t('settings.models.thinkingEffortLabel')}
-                    </label>
-                    <SimpleSelect
-                      value={editingModelTarget.model.capabilities.thinking_effort || 'auto'}
-                      onValueChange={(v) =>
-                        setEditingModelTarget((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                model: {
-                                  ...prev.model,
-                                  capabilities: {
-                                    ...prev.model.capabilities,
-                                    thinking_effort: v === 'auto' ? '' : (v as ThinkingEffort),
+                                    thinking_effort_options: nextOptions,
+                                    thinking_effort: nextDefault,
                                     reasoning:
-                                      v === 'low' || v === 'medium' || v === 'high'
+                                      nextOptions.some((lvl) => lvl !== 'none')
                                         ? true
+                                        : nextOptions.length === 0
+                                        ? false
                                         : prev.model.capabilities.reasoning,
                                   },
                                 },
-                              }
-                            : prev
-                        )
-                      }
-                      options={[
-                        { value: 'auto', label: t('settings.models.thinkingAuto') },
-                        { value: 'off', label: t('settings.models.thinkingOff') },
-                        { value: 'low', label: t('settings.models.thinkingLow') },
-                        { value: 'medium', label: t('settings.models.thinkingMedium') },
-                        { value: 'high', label: t('settings.models.thinkingHigh') },
-                      ]}
-                    />
-                  </div>
-                </div>
+                              };
+                            })
+                          }
+                        />
+                        <p className="text-[11px] text-ink-muted">
+                          {t('settings.models.thinkingEffortOptionsHint')}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-ink">
+                            {t('settings.models.maxOutputTokens')}
+                          </label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={2000000}
+                            step={1}
+                            value={editingModelTarget.model.capabilities.max_output_tokens ?? 0}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                              setEditingModelTarget((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      model: {
+                                        ...prev.model,
+                                        capabilities: {
+                                          ...prev.model.capabilities,
+                                          max_output_tokens: val,
+                                        },
+                                      },
+                                    }
+                                  : prev
+                              );
+                            }}
+                            placeholder="0 (Auto)"
+                            className="font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-ink">
+                            {t('settings.models.thinkingEffortLabel')}
+                          </label>
+                          <SimpleSelect
+                            disabled={selectedOptions.length === 0}
+                            value={selectedOptions.length > 0 ? currentDefaultEffort : ''}
+                            onValueChange={(v) =>
+                              setEditingModelTarget((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      model: {
+                                        ...prev.model,
+                                        capabilities: {
+                                          ...prev.model.capabilities,
+                                          thinking_effort: v as ThinkingEffort,
+                                        },
+                                      },
+                                    }
+                                  : prev
+                              )
+                            }
+                            placeholder={t('settings.models.thinkingEffortOptionsEmpty')}
+                            options={
+                              selectedOptions.length > 0
+                                ? selectedOptions.map((lvl) => ({
+                                    value: lvl,
+                                    label: thinkingLabel(lvl),
+                                  }))
+                                : [{ value: '', label: t('settings.models.thinkingAuto') }]
+                            }
+                          />
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {/* Multimodal / Capability Switches + Active Vision Probe */}
                 <div className="rounded-xl border border-hairline bg-panel/50 p-3.5 space-y-3">

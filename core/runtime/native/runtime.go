@@ -299,6 +299,11 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 			}
 		}
 
+		effectiveThinking := strings.TrimSpace(sess.ThinkingEffort)
+		if effectiveThinking == "" {
+			effectiveThinking = strings.TrimSpace(modelCaps.ThinkingEffort)
+		}
+
 		chatReq := sdk.ChatRequest{
 			SessionID:      req.SessionID,
 			RunID:          runID,
@@ -307,7 +312,7 @@ func (r *Runtime) RunTurn(ctx context.Context, req sdk.RuntimeTurnRequest, sink 
 			Messages:       messages,
 			Tools:          r.host.ToolSchemasForSession(sess),
 			MaxTokens:      modelCaps.MaxOutputTokens,
-			ThinkingEffort: modelCaps.ThinkingEffort,
+			ThinkingEffort: effectiveThinking,
 		}
 
 		if r.hookPipe != nil {

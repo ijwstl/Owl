@@ -251,6 +251,7 @@ export interface OwlState {
   draftWorkspaceId: string | null;
   draftIncognito: boolean;
   draftModelOverride: string | undefined;
+  draftThinkingEffort: string | undefined;
   draftApprovalPolicy: SessionApprovalPolicy;
   draftRuntimeId: string;
   agentRuntimes: AgentRuntimeView[];
@@ -376,7 +377,7 @@ export interface OwlState {
   }) => void;
   setDraftWorkspace: (workspaceId: string | null) => void;
   setDraftIncognito: (incognito: boolean) => void;
-  setDraftModelOverride: (providerId: string, modelId: string) => void;
+  setDraftModelOverride: (providerId: string, modelId: string, thinkingEffort?: string) => void;
   setDraftApprovalPolicy: (policy: SessionApprovalPolicy) => void;
   setDraftRuntimeId: (runtimeId: string) => void;
   selectSession: (sessionId: string) => Promise<void>;
@@ -386,12 +387,19 @@ export interface OwlState {
     workspace_id?: string;
     title?: string;
     incognito?: boolean;
+    model_override?: string;
+    thinking_effort?: string;
     runtime_id?: string;
     force?: boolean;
   }) => Promise<Session | null>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   toggleSessionIncognito: (sessionId: string, incognito: boolean) => Promise<void>;
-  setSessionModel: (sessionId: string, providerId: string, modelId: string) => Promise<void>;
+  setSessionModel: (
+    sessionId: string,
+    providerId: string,
+    modelId: string,
+    thinkingEffort?: string
+  ) => Promise<void>;
   setSessionApprovalPolicy: (
     sessionId: string,
     policy: SessionApprovalPolicy
@@ -494,6 +502,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   draftWorkspaceId: null,
   draftIncognito: false,
   draftModelOverride: undefined,
+  draftThinkingEffort: undefined,
   draftApprovalPolicy: 'default',
   draftRuntimeId: 'owl-native',
   agentRuntimes: [],
@@ -1696,6 +1705,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       draftMode: wsId ? 'task' : opts?.mode ?? 'chat',
       draftIncognito: Boolean(opts?.incognito),
       draftModelOverride: undefined,
+      draftThinkingEffort: undefined,
       draftApprovalPolicy: 'default',
       draftRuntimeId: 'owl-native',
       activeAppView: 'workbench',
@@ -1715,10 +1725,13 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     set({ draftIncognito: incognito });
   },
 
-  setDraftModelOverride: (providerId, modelId) => {
+  setDraftModelOverride: (providerId, modelId, thinkingEffort) => {
     const cleanModel = modelId.trim();
     const override = providerId && cleanModel ? `${providerId}/${cleanModel}` : cleanModel;
-    set({ draftModelOverride: override || undefined });
+    set({
+      draftModelOverride: override || undefined,
+      draftThinkingEffort: thinkingEffort !== undefined ? thinkingEffort.trim() || undefined : undefined,
+    });
   },
 
   setDraftApprovalPolicy: (policy) => {
@@ -1726,7 +1739,11 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   setDraftRuntimeId: (runtimeId) => {
-    set({ draftRuntimeId: runtimeId || 'owl-native' });
+    set({
+      draftRuntimeId: runtimeId || 'owl-native',
+      draftModelOverride: undefined,
+      draftThinkingEffort: undefined,
+    });
   },
 
   refreshRuntimes: async () => {
@@ -1997,18 +2014,23 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     }
   },
 
-  setSessionModel: async (sessionId, providerId, modelId) => {
+  setSessionModel: async (sessionId, providerId, modelId, thinkingEffort) => {
     const combined = providerId ? `${providerId}/${modelId}` : modelId;
     try {
-      const updated = await owlApi.setSessionModel(sessionId, combined);
+      const updated = await owlApi.setSessionModel(
+        sessionId,
+        combined,
+        thinkingEffort !== undefined ? thinkingEffort : ''
+      );
       set((s) => ({
         sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item)),
       }));
       void get().refreshSessionStats(sessionId);
+      const effortSuffix = thinkingEffort?.trim() ? ` (${thinkingEffort.trim()})` : '';
       get().pushToast({
         level: 'success',
         title: i18n.t('chat.modelSwitched', {
-          model: modelId || i18n.t('runtimes.defaultModelLabel'),
+          model: `${modelId || i18n.t('runtimes.defaultModelLabel')}${effortSuffix}`,
         }),
       });
     } catch (err) {
@@ -2903,6 +2925,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       draftWorkspaceId: null,
       draftMode: 'chat',
       draftModelOverride: undefined,
+      draftThinkingEffort: undefined,
       draftRuntimeId: 'owl-native',
       eventsBySession: {},
       loadingSessionEvents: {},

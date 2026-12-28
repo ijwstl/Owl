@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/owl-agent/owl/core/config"
@@ -165,5 +167,74 @@ func TestOpenAIVendorThinkingBuilders(t *testing.T) {
 	qwenOff := buildOpenAIChatRequestForBaseURL("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-max", reqOff)
 	if qwenOff.EnableThinking == nil || *qwenOff.EnableThinking {
 		t.Fatalf("expected dashscope enable_thinking=false, got %+v", qwenOff)
+	}
+}
+
+func TestMultiLevelThinkingEffortAndQwenPawCatalogInference(t *testing.T) {
+	// Verify all 8 canonical levels normalize cleanly
+	for _, lvl := range CanonicalThinkingEffortLevels {
+		if got := NormalizeThinkingEffort(lvl); got != lvl {
+			t.Fatalf("NormalizeThinkingEffort(%q) = %q, want %q", lvl, got, lvl)
+		}
+	}
+	if got := NormalizeThinkingEffort("off"); got != "none" {
+		t.Fatalf("expected legacy 'off' to normalize to 'none', got %q", got)
+	}
+
+	// Verify extended tiers across OpenAI / Anthropic / Gemini / DashScope / DeepSeek
+	reqXHigh := sdk.ChatRequest{
+		Messages:       []sdk.ChatMessage{{Role: "user", Content: "solve"}},
+		ThinkingEffort: "xhigh",
+	}
+	if got := buildOpenAIChatRequest("gpt-6.2-sol", reqXHigh); got.ReasoningEffort != "xhigh" {
+		t.Fatalf("expected openai reasoning_effort=xhigh, got %q", got.ReasoningEffort)
+	}
+	if got := buildAnthropicRequest("claude-opus-5", reqXHigh); got.Thinking == nil || got.Thinking.BudgetTokens != 24576 {
+		t.Fatalf("expected anthropic xhigh budget=24576, got %+v", got.Thinking)
+	}
+	if got := buildGeminiGenerateRequest(reqXHigh); got.GenerationConfig == nil || got.GenerationConfig.ThinkingConfig == nil || *got.GenerationConfig.ThinkingConfig.ThinkingBudget != 32768 {
+		t.Fatalf("expected gemini xhigh budget=32768, got %+v", got.GenerationConfig)
+	}
+	if got := buildOpenAIChatRequestForBaseURL("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen4-max", reqXHigh); got.ThinkingBudget != 32768 {
+		t.Fatalf("expected dashscope xhigh budget=32768, got %+v", got)
+	}
+	reqMax := reqXHigh
+	reqMax.ThinkingEffort = "max"
+	if got := buildOpenAIChatRequestForBaseURL("https://api.deepseek.com/v1", "deepseek-v4-pro", reqMax); got.Thinking == nil || got.Thinking.Type != "enabled" || got.ReasoningEffort != "max" {
+		t.Fatalf("expected deepseek max thinking payload, got %+v", got)
+	}
+	reqNone := reqXHigh
+	reqNone.ThinkingEffort = "none"
+	if got := buildOpenAIChatRequestForBaseURL("https://api.deepseek.com/v1", "deepseek-v4-pro", reqNone); got.Thinking == nil || got.Thinking.Type != "disabled" {
+		t.Fatalf("expected deepseek disabled thinking for none, got %+v", got)
+	}
+
+	// Verify QwenPaw catalog model inference
+	qwen4 := InferModelCapabilities(ProtocolOpenAICompatible, "qwen4-max", sdk.ModelCapabilities{})
+	if !qwen4.Vision || !qwen4.Reasoning || qwen4.MaxContext != 1000000 || qwen4.MaxOutputTokens != 262144 || qwen4.ThinkingEffortOptions == nil || len(*qwen4.ThinkingEffortOptions) != 4 {
+		t.Fatalf("unexpected qwen4-max inferred caps: %+v", qwen4)
+	}
+	dsFlash := InferModelCapabilities(ProtocolOpenAICompatible, "deepseek-flash", sdk.ModelCapabilities{})
+	if !dsFlash.Vision || !dsFlash.Reasoning || dsFlash.MaxContext != 1048576 || dsFlash.MaxOutputTokens != 393216 || dsFlash.ThinkingEffortOptions == nil {
+		t.Fatalf("unexpected deepseek-flash inferred caps: %+v", dsFlash)
+	}
+	gem4 := InferModelCapabilities(ProtocolGemini, "gemini-4-neon", sdk.ModelCapabilities{})
+	if !gem4.Vision || !gem4.Reasoning || gem4.MaxContext != 1048576 || gem4.ThinkingEffortOptions == nil || len(*gem4.ThinkingEffortOptions) != 4 {
+		t.Fatalf("unexpected gemini-4-neon inferred caps: %+v", gem4)
+	}
+
+	// Verify nil vs empty ThinkingEffortOptions JSON semantics
+	unsetCaps := sdk.ModelCapabilities{ToolCalling: true}
+	unsetJSON, _ := json.Marshal(unsetCaps)
+	if strings.Contains(string(unsetJSON), "thinking_effort_options") {
+		t.Fatalf("expected nil ThinkingEffortOptions to be omitted, got %s", string(unsetJSON))
+	}
+	disabledCaps := sdk.ModelCapabilities{
+		ToolCalling:           true,
+		ThinkingEffortOptions: sdk.ThinkingEffortOptionsPtr(),
+	}
+	disabledJSON, _ := json.Marshal(disabledCaps)
+	if !strings.Contains(string(disabledJSON), `"thinking_effort_options":[]`) {
+		t.Fatalf("expected empty slice ThinkingEffortOptions to serialize as [], got %s", string(disabledJSON))
 	}
 }

@@ -1,20 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Cpu,
   Eye,
+  Info,
   Loader2,
   RefreshCw,
   Search,
   Settings2,
-  Sparkles,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
 import { useOwlStore } from '../store/useOwlStore';
-import type { ModelCapabilities } from '../types/owl';
+import type { CanonicalThinkingEffort, ModelCapabilities } from '../types/owl';
 import { formatTokenCount } from '../utils/format';
+import {
+  formatThinkingEffortLabel,
+  normalizeThinkingEffort,
+  resolveEffectiveThinkingEffort,
+  resolveModelThinkingOptions,
+} from '../utils/providerPresets';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Input } from './ui/input';
 
@@ -22,10 +29,21 @@ interface ModelSwitcherPopoverProps {
   sessionId?: string | null;
   runtimeId?: string;
   sessionModelOverride?: string;
-  onSelectDraftModel?: (providerId: string, modelId: string) => void;
+  sessionThinkingEffort?: string;
+  onSelectDraftModel?: (providerId: string, modelId: string, thinkingEffort?: string) => void;
   compact?: boolean;
   side?: 'top' | 'bottom';
   align?: 'start' | 'end';
+}
+
+interface HoveredThinkingTarget {
+  providerId: string;
+  modelId: string;
+  effortOptions: CanonicalThinkingEffort[];
+  activeEffort: CanonicalThinkingEffort | '';
+  isSelected: boolean;
+  topOffset: number;
+  flipLeft: boolean;
 }
 
 export function resolveSessionProviderAndModel(
@@ -56,12 +74,13 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   sessionId,
   runtimeId = 'owl-native',
   sessionModelOverride,
+  sessionThinkingEffort,
   onSelectDraftModel,
   compact = false,
   side = 'top',
   align = 'start',
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const config = useOwlStore((s) => s.config);
   const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
   const refreshRuntimes = useOwlStore((s) => s.refreshRuntimes);
@@ -74,6 +93,32 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [probingACP, setProbingACP] = useState(false);
+  const [hoveredThinking, setHoveredThinking] = useState<HoveredThinkingTarget | null>(null);
+
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const closeHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHoverCloseTimer = useCallback(() => {
+    if (closeHoverTimerRef.current !== null) {
+      clearTimeout(closeHoverTimerRef.current);
+      closeHoverTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    clearHoverCloseTimer();
+    closeHoverTimerRef.current = setTimeout(() => {
+      setHoveredThinking(null);
+    }, 140);
+  }, [clearHoverCloseTimer]);
+
+  useEffect(() => {
+    if (!open) {
+      clearHoverCloseTimer();
+      setHoveredThinking(null);
+    }
+    return () => clearHoverCloseTimer();
+  }, [open, clearHoverCloseTimer]);
 
   const normalizedRuntimeId = (runtimeId || 'owl-native').trim() || 'owl-native';
   const acpRuntime = useMemo(
@@ -218,6 +263,34 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
       .filter((g) => g.models.length > 0 || g.loading || !q);
   }, [enabledProviders, providerModelsById, fetchingProviderModels, query, config, active]);
 
+  // Resolve active model's thinking effort badge for the trigger pill
+  const activeThinkingMeta = useMemo(() => {
+    if (isACP || !active.modelId) {
+      return { options: [] as CanonicalThinkingEffort[], effort: '' as CanonicalThinkingEffort | '' };
+    }
+    const prov =
+      enabledProviders.find((p) => p.id === active.providerId) ??
+      enabledProviders.find((p) =>
+        (p.models ?? []).some((m) => m.id.toLowerCase() === active.modelId.toLowerCase())
+      );
+    const configuredCaps = prov?.models?.find(
+      (m) => m.id.toLowerCase() === active.modelId.toLowerCase()
+    )?.capabilities;
+    const remoteCaps = prov
+      ? (providerModelsById[prov.id] ?? []).find(
+          (rm) => rm.id.toLowerCase() === active.modelId.toLowerCase()
+        )?.capabilities
+      : undefined;
+    const caps = configuredCaps ?? remoteCaps;
+    const options = resolveModelThinkingOptions(prov, active.modelId, caps);
+    const effort = resolveEffectiveThinkingEffort(
+      options,
+      sessionThinkingEffort,
+      caps?.thinking_effort
+    );
+    return { options, effort };
+  }, [isACP, active, enabledProviders, providerModelsById, sessionThinkingEffort]);
+
   const anyLoading = enabledProviders.some((p) => fetchingProviderModels[p.id]);
 
   const handleRefreshAll = () => {
@@ -226,16 +299,29 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
     }
   };
 
-  const handleSelectModel = async (providerId: string, modelId: string) => {
+  const handleSelectModel = async (
+    providerId: string,
+    modelId: string,
+    thinkingEffort?: string
+  ) => {
     setOpen(false);
+    setHoveredThinking(null);
     setQuery('');
-    if (active.providerId === providerId && active.modelId === modelId) return;
+    const nextEffort = (thinkingEffort ?? '').trim();
+    const curEffort = normalizeThinkingEffort(sessionThinkingEffort);
+    if (
+      active.providerId === providerId &&
+      active.modelId === modelId &&
+      normalizeThinkingEffort(nextEffort) === curEffort
+    ) {
+      return;
+    }
     if (onSelectDraftModel) {
-      onSelectDraftModel(providerId, modelId);
+      onSelectDraftModel(providerId, modelId, nextEffort);
       return;
     }
     if (!sessionId) return;
-    await setSessionModel(sessionId, providerId, modelId);
+    await setSessionModel(sessionId, providerId, modelId, nextEffort);
   };
 
   const handleSelectACPModel = async (modelId: string) => {
@@ -244,11 +330,43 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
     const clean = modelId.trim();
     if ((sessionModelOverride || '').trim() === clean) return;
     if (onSelectDraftModel) {
-      onSelectDraftModel('', clean);
+      onSelectDraftModel('', clean, '');
       return;
     }
     if (!sessionId) return;
-    await setSessionModel(sessionId, '', clean);
+    await setSessionModel(sessionId, '', clean, '');
+  };
+
+  const openThinkingSubmenuForRow = (
+    el: HTMLElement,
+    providerId: string,
+    modelId: string,
+    effortOptions: CanonicalThinkingEffort[],
+    activeEffort: CanonicalThinkingEffort | '',
+    isSelected: boolean
+  ) => {
+    clearHoverCloseTimer();
+    const popEl = popoverRef.current;
+    let topOffset = 44;
+    let flipLeft = false;
+    if (popEl) {
+      const popRect = popEl.getBoundingClientRect();
+      const rowRect = el.getBoundingClientRect();
+      const rawTop = rowRect.top - popRect.top - 8;
+      const estimatedPanelHeight = Math.min(280, 44 + effortOptions.length * 34);
+      const maxTop = Math.max(8, popRect.height - estimatedPanelHeight);
+      topOffset = Math.max(8, Math.min(rawTop, maxTop));
+      flipLeft = popRect.right + 196 > window.innerWidth;
+    }
+    setHoveredThinking({
+      providerId,
+      modelId,
+      effortOptions,
+      activeEffort,
+      isSelected,
+      topOffset,
+      flipLeft,
+    });
   };
 
   const activeProviderName =
@@ -260,6 +378,11 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
       t('runtimes.defaultModelLabel')
     : active.modelId || t('chat.noModelConfigured');
 
+  const triggerEffortLabel =
+    !isACP && activeThinkingMeta.options.length > 0 && activeThinkingMeta.effort
+      ? formatThinkingEffortLabel(activeThinkingMeta.effort, i18n.language)
+      : '';
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -267,211 +390,358 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
           type="button"
           title={t('chat.switchModelHint')}
           className={`inline-flex items-center gap-1.5 rounded-lg text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors truncate ${
-            compact ? 'px-1.5 py-0.5 max-w-[200px]' : 'px-2 py-1 max-w-[260px]'
+            compact ? 'px-1.5 py-0.5 max-w-[230px]' : 'px-2 py-1 max-w-[300px]'
           }`}
         >
           <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           <span className="truncate font-mono">{triggerLabel}</span>
+          {triggerEffortLabel && (
+            <span className="shrink-0 text-[11px] font-sans text-ink-muted">
+              {triggerEffortLabel}
+            </span>
+          )}
           <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side={side} align={align} className="w-[340px] p-0 overflow-hidden">
-        {isACP ? (
-          <>
-            <div className="flex items-center gap-1.5 border-b border-hairline p-2">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && query.trim()) {
-                      e.preventDefault();
-                      void handleSelectACPModel(query.trim());
-                    }
-                  }}
-                  placeholder={t('runtimes.acpModelSearchPlaceholder')}
-                  className="h-8 pl-8 text-xs bg-canvas font-mono"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleProbeACPModels()}
-                disabled={probingACP}
-                title={t('runtimes.probeBtn')}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-canvas text-ink-muted hover:text-ink hover:border-hairline-strong disabled:opacity-40 transition-colors"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${probingACP ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-
-            <div className="max-h-72 overflow-y-auto p-1.5 space-y-1">
-              <button
-                type="button"
-                onClick={() => void handleSelectACPModel('')}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                  !(sessionModelOverride || '').trim()
-                    ? 'bg-active text-ink font-medium'
-                    : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                }`}
-              >
-                <span className="truncate">{t('runtimes.defaultModelLabel')}</span>
-                {!(sessionModelOverride || '').trim() && <Check className="h-3.5 w-3.5 shrink-0" />}
-              </button>
-
-              {acpAvailableModels.map((modelId) => {
-                const isSelected = (sessionModelOverride || '').trim() === modelId;
-                return (
-                  <button
-                    key={modelId}
-                    type="button"
-                    onClick={() => void handleSelectACPModel(modelId)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
-                      isSelected
-                        ? 'bg-active text-ink font-medium'
-                        : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                    }`}
-                  >
-                    <span className="truncate flex-1">{modelId}</span>
-                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
-                  </button>
-                );
-              })}
-
-              {query.trim() && !acpAvailableModels.includes(query.trim()) && (
+      <PopoverContent
+        ref={popoverRef}
+        side={side}
+        align={align}
+        className="w-[348px] p-0 overflow-visible relative"
+      >
+        <div className="rounded-xl overflow-hidden">
+          {isACP ? (
+            <>
+              <div className="flex items-center gap-1.5 border-b border-hairline p-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && query.trim()) {
+                        e.preventDefault();
+                        void handleSelectACPModel(query.trim());
+                      }
+                    }}
+                    placeholder={t('runtimes.acpModelSearchPlaceholder')}
+                    className="h-8 pl-8 text-xs bg-canvas font-mono"
+                  />
+                </div>
                 <button
                   type="button"
-                  onClick={() => void handleSelectACPModel(query.trim())}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 text-left font-mono text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                  onClick={() => void handleProbeACPModels()}
+                  disabled={probingACP}
+                  title={t('runtimes.probeBtn')}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-canvas text-ink-muted hover:text-ink hover:border-hairline-strong disabled:opacity-40 transition-colors"
                 >
-                  <span className="truncate">
-                    {t('runtimes.useCustomModel', { model: query.trim() })}
-                  </span>
+                  <RefreshCw className={`h-3.5 w-3.5 ${probingACP ? 'animate-spin' : ''}`} />
                 </button>
-              )}
-            </div>
+              </div>
 
-            <div className="border-t border-hairline p-1.5 bg-elevated/40">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  openSettingsTab('agent_runtimes');
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
-              >
-                <Settings2 className="h-3.5 w-3.5 text-ink-muted" />
-                <span>{t('runtimes.manageInSettings')}</span>
-                {acpRuntime?.name && (
-                  <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[110px]">
-                    {acpRuntime.name}
-                  </span>
+              <div className="max-h-72 overflow-y-auto p-1.5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => void handleSelectACPModel('')}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                    !(sessionModelOverride || '').trim()
+                      ? 'bg-active text-ink font-medium'
+                      : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                  }`}
+                >
+                  <span className="truncate">{t('runtimes.defaultModelLabel')}</span>
+                  {!(sessionModelOverride || '').trim() && <Check className="h-3.5 w-3.5 shrink-0" />}
+                </button>
+
+                {acpAvailableModels.map((modelId) => {
+                  const isSelected = (sessionModelOverride || '').trim() === modelId;
+                  return (
+                    <button
+                      key={modelId}
+                      type="button"
+                      onClick={() => void handleSelectACPModel(modelId)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                        isSelected
+                          ? 'bg-active text-ink font-medium'
+                          : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                      }`}
+                    >
+                      <span className="truncate flex-1">{modelId}</span>
+                      {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                    </button>
+                  );
+                })}
+
+                {query.trim() && !acpAvailableModels.includes(query.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectACPModel(query.trim())}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 text-left font-mono text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                  >
+                    <span className="truncate">
+                      {t('runtimes.useCustomModel', { model: query.trim() })}
+                    </span>
+                  </button>
                 )}
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-        {/* Header: Search + Refresh */}
-        <div className="flex items-center gap-1.5 border-b border-hairline p-2">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('chat.searchModels')}
-              className="h-8 pl-8 text-xs bg-canvas"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleRefreshAll}
-            disabled={anyLoading || enabledProviders.length === 0}
-            title={t('settings.models.fetchModelsBtn')}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-canvas text-ink-muted hover:text-ink hover:border-hairline-strong disabled:opacity-40 transition-colors"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${anyLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+              </div>
 
-        {/* Grouped Provider -> Model List */}
-        <div className="max-h-72 overflow-y-auto p-1.5 space-y-2">
-          {enabledProviders.length === 0 ? (
-            <div className="px-3 py-6 text-center space-y-2">
-              <p className="text-xs text-ink-muted">{t('settings.models.noProviders')}</p>
-            </div>
-          ) : groups.length === 0 ? (
-            <div className="px-3 py-5 text-center text-xs text-ink-muted">{t('common.none')}</div>
-          ) : (
-            groups.map((group) => (
-              <div key={group.provider.id} className="space-y-0.5">
-                <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-ink-muted">
-                  <span className="truncate">{group.label}</span>
-                  {group.loading ? (
-                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                  ) : (
-                    <span className="font-mono opacity-70">{group.models.length}</span>
+              <div className="border-t border-hairline p-1.5 bg-elevated/40">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    openSettingsTab('agent_runtimes');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
+                >
+                  <Settings2 className="h-3.5 w-3.5 text-ink-muted" />
+                  <span>{t('runtimes.manageInSettings')}</span>
+                  {acpRuntime?.name && (
+                    <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[110px]">
+                      {acpRuntime.name}
+                    </span>
                   )}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Header: Search + Refresh */}
+              <div className="flex items-center gap-1.5 border-b border-hairline p-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={t('chat.searchModels')}
+                    className="h-8 pl-8 text-xs bg-canvas"
+                  />
                 </div>
-                {group.models.length === 0 && !group.loading ? (
-                  <div className="px-2.5 py-1 text-xs text-ink-muted/70">
+                <button
+                  type="button"
+                  onClick={handleRefreshAll}
+                  disabled={anyLoading || enabledProviders.length === 0}
+                  title={t('settings.models.fetchModelsBtn')}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-canvas text-ink-muted hover:text-ink hover:border-hairline-strong disabled:opacity-40 transition-colors"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${anyLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+
+              {/* Grouped Provider -> Model List */}
+              <div
+                className="max-h-72 overflow-y-auto p-1.5 space-y-2"
+                onScroll={() => setHoveredThinking(null)}
+              >
+                {enabledProviders.length === 0 ? (
+                  <div className="px-3 py-6 text-center space-y-2">
+                    <p className="text-xs text-ink-muted">{t('settings.models.noProviders')}</p>
+                  </div>
+                ) : groups.length === 0 ? (
+                  <div className="px-3 py-5 text-center text-xs text-ink-muted">
                     {t('common.none')}
                   </div>
                 ) : (
-                  group.models.map((modelId) => {
-                    const isSelected =
-                      active.modelId === modelId &&
-                      (!active.providerId || active.providerId === group.provider.id);
-                    const caps = group.capsByModel.get(modelId);
-                    const ctx = caps?.max_context || group.provider.capabilities?.max_context || 0;
-                    return (
-                      <button
-                        key={`${group.provider.id}:${modelId}`}
-                        type="button"
-                        onClick={() => void handleSelectModel(group.provider.id, modelId)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
-                          isSelected
-                            ? 'bg-active text-ink font-medium'
-                            : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                        }`}
-                      >
-                        <span className="truncate flex-1">{modelId}</span>
-                        <span className="flex items-center gap-1 shrink-0 text-[10px] text-ink-muted">
-                          {caps?.vision && <Eye className="h-3 w-3" />}
-                          {caps?.reasoning && <Sparkles className="h-3 w-3" />}
-                          {ctx > 0 && <span>{formatTokenCount(ctx)}</span>}
-                          {isSelected && <Check className="h-3.5 w-3.5 text-ink ml-0.5" />}
-                        </span>
-                      </button>
-                    );
-                  })
+                  groups.map((group) => (
+                    <div key={group.provider.id} className="space-y-0.5">
+                      <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-ink-muted">
+                        <span className="truncate">{group.label}</span>
+                        {group.loading ? (
+                          <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                        ) : (
+                          <span className="font-mono opacity-70">{group.models.length}</span>
+                        )}
+                      </div>
+                      {group.models.length === 0 && !group.loading ? (
+                        <div className="px-2.5 py-1 text-xs text-ink-muted/70">
+                          {t('common.none')}
+                        </div>
+                      ) : (
+                        group.models.map((modelId) => {
+                          const isSelected =
+                            active.modelId === modelId &&
+                            (!active.providerId || active.providerId === group.provider.id);
+                          const caps = group.capsByModel.get(modelId);
+                          const ctx =
+                            caps?.max_context || group.provider.capabilities?.max_context || 0;
+                          const effortOptions = resolveModelThinkingOptions(
+                            group.provider,
+                            modelId,
+                            caps
+                          );
+                          const supportsThinking = effortOptions.length > 0;
+                          const rowEffort = supportsThinking
+                            ? resolveEffectiveThinkingEffort(
+                                effortOptions,
+                                isSelected ? sessionThinkingEffort : undefined,
+                                caps?.thinking_effort
+                              )
+                            : '';
+                          const rowEffortLabel = rowEffort
+                            ? formatThinkingEffortLabel(rowEffort, i18n.language)
+                            : '';
+                          const isHoveredTarget =
+                            hoveredThinking?.providerId === group.provider.id &&
+                            hoveredThinking?.modelId === modelId;
+
+                          return (
+                            <button
+                              key={`${group.provider.id}:${modelId}`}
+                              type="button"
+                              onMouseEnter={(e) => {
+                                if (supportsThinking) {
+                                  openThinkingSubmenuForRow(
+                                    e.currentTarget,
+                                    group.provider.id,
+                                    modelId,
+                                    effortOptions,
+                                    rowEffort,
+                                    isSelected
+                                  );
+                                } else {
+                                  scheduleHoverClose();
+                                }
+                              }}
+                              onMouseLeave={() => {
+                                if (supportsThinking) {
+                                  scheduleHoverClose();
+                                }
+                              }}
+                              onClick={(e) => {
+                                if (supportsThinking) {
+                                  if (isSelected && !isHoveredTarget) {
+                                    openThinkingSubmenuForRow(
+                                      e.currentTarget,
+                                      group.provider.id,
+                                      modelId,
+                                      effortOptions,
+                                      rowEffort,
+                                      isSelected
+                                    );
+                                    return;
+                                  }
+                                  void handleSelectModel(
+                                    group.provider.id,
+                                    modelId,
+                                    rowEffort || effortOptions[0]
+                                  );
+                                } else {
+                                  void handleSelectModel(group.provider.id, modelId, '');
+                                }
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                isSelected || isHoveredTarget
+                                  ? 'bg-active text-ink font-medium'
+                                  : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <span className="truncate font-mono">{modelId}</span>
+                                {supportsThinking && rowEffortLabel && (
+                                  <span className="shrink-0 font-sans text-[11px] font-normal text-ink-muted">
+                                    {rowEffortLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="flex items-center gap-1.5 shrink-0 text-[10px] text-ink-muted">
+                                {caps?.vision && <Eye className="h-3 w-3" />}
+                                {ctx > 0 && <span className="font-mono">{formatTokenCount(ctx)}</span>}
+                                {supportsThinking ? (
+                                  <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />
+                                ) : (
+                                  isSelected && <Check className="h-3.5 w-3.5 text-ink" />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  ))
                 )}
               </div>
-            ))
+
+              {/* Footer: Manage Providers shortcut */}
+              <div className="border-t border-hairline p-1.5 bg-elevated/40 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    openSettingsTab('models');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
+                >
+                  <Settings2 className="h-3.5 w-3.5 text-ink-muted" />
+                  <span>{t('chat.manageProviders')}</span>
+                  {activeProviderName && (
+                    <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[110px]">
+                      {activeProviderName}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </>
           )}
         </div>
 
-        {/* Footer: Manage Providers shortcut */}
-        <div className="border-t border-hairline p-1.5 bg-elevated/40 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              openSettingsTab('models');
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-hover hover:text-ink transition-colors"
+        {/* Floating Side Submenu: Thinking Effort (only shown for models with configured levels) */}
+        {!isACP && hoveredThinking && hoveredThinking.effortOptions.length > 0 && (
+          <div
+            onMouseEnter={clearHoverCloseTimer}
+            onMouseLeave={scheduleHoverClose}
+            style={{ top: hoveredThinking.topOffset }}
+            className={`absolute z-50 ${
+              hoveredThinking.flipLeft ? 'right-full pr-1.5' : 'left-full pl-1.5'
+            }`}
           >
-            <Settings2 className="h-3.5 w-3.5 text-ink-muted" />
-            <span>{t('chat.manageProviders')}</span>
-            {activeProviderName && (
-              <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[110px]">
-                {activeProviderName}
-              </span>
-            )}
-          </button>
-        </div>
-          </>
+            <div className="w-[184px] rounded-xl border border-hairline-strong bg-panel shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between gap-1.5 border-b border-hairline px-3 py-2">
+                <span className="text-[11px] font-medium text-ink-muted">
+                  {t('settings.models.thinkingEffortPanelTitle')}
+                </span>
+                <span
+                  title={t('settings.models.thinkingEffortPanelTip')}
+                  className="text-ink-muted/80 hover:text-ink transition-colors"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <div className="p-1 space-y-0.5">
+                {hoveredThinking.effortOptions.map((lvl) => {
+                  const isCurrent = hoveredThinking.activeEffort === lvl;
+                  const label = formatThinkingEffortLabel(lvl, i18n.language);
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() =>
+                        void handleSelectModel(
+                          hoveredThinking.providerId,
+                          hoveredThinking.modelId,
+                          lvl
+                        )
+                      }
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        isCurrent && hoveredThinking.isSelected
+                          ? 'bg-active text-ink font-medium'
+                          : isCurrent
+                          ? 'text-ink hover:bg-hover'
+                          : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      {isCurrent && hoveredThinking.isSelected ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
+                      ) : isCurrent ? (
+                        <span className="h-1.5 w-1.5 rounded-full bg-ink-muted shrink-0" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         )}
       </PopoverContent>
     </Popover>

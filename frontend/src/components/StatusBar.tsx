@@ -130,6 +130,7 @@ export const StatusBar: React.FC = () => {
             sessionId={activeSession.id}
             runtimeId={activeSession.runtime_id}
             sessionModelOverride={activeSession.model_override}
+            sessionThinkingEffort={activeSession.thinking_effort}
             compact
           />
         ) : (

@@ -46,6 +46,7 @@ type CreateSessionInput struct {
 	Incognito       bool                      `json:"incognito,omitempty"`
 	Title           string                    `json:"title,omitempty"`
 	ModelOverride   string                    `json:"model_override,omitempty"`
+	ThinkingEffort  string                    `json:"thinking_effort,omitempty"`
 	ApprovalPolicy  sdk.SessionApprovalPolicy `json:"approval_policy,omitempty"`
 	RuntimeID       string                    `json:"runtime_id,omitempty"`
 	SessionKind     string                    `json:"session_kind,omitempty"` // "standard" | "lan_group"
@@ -251,6 +252,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		Title:           title,
 		Status:          sdk.SessionStatusIdle,
 		ModelOverride:   strings.TrimSpace(in.ModelOverride),
+		ThinkingEffort:  strings.TrimSpace(in.ThinkingEffort),
 		ApprovalPolicy:  approvalPolicy,
 		RuntimeID:       runtimeID,
 		SessionKind:     sessionKind,
@@ -262,8 +264,8 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		INSERT INTO sessions(
 			id, mode, workspace_id, parent_session_id, parent_run_id,
 			subagent_role, incognito, head_event_id, title, status,
-			model_override, approval_policy, runtime_id, external_session_id, session_kind, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, '', ?, ?, ?)
+			model_override, thinking_effort, approval_policy, runtime_id, external_session_id, session_kind, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
 	`,
 		sess.ID,
 		string(sess.Mode),
@@ -275,6 +277,7 @@ func (s *Store) CreateSession(ctx context.Context, in CreateSessionInput) (*sdk.
 		sess.Title,
 		string(sess.Status),
 		sess.ModelOverride,
+		sess.ThinkingEffort,
 		string(sess.ApprovalPolicy),
 		sess.RuntimeID,
 		sess.SessionKind,
@@ -357,6 +360,7 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		Title:          title,
 		Status:         sdk.SessionStatusIdle,
 		ModelOverride:  source.ModelOverride,
+		ThinkingEffort: source.ThinkingEffort,
 		ApprovalPolicy: policy,
 		RuntimeID:      normalizeRuntimeID(source.RuntimeID),
 		SessionKind:    "standard",
@@ -374,8 +378,8 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		INSERT INTO sessions(
 			id, mode, workspace_id, parent_session_id, parent_run_id,
 			subagent_role, incognito, head_event_id, title, status,
-			model_override, approval_policy, runtime_id, external_session_id, session_kind, created_at, updated_at
-		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, '', 'standard', ?, ?)
+			model_override, thinking_effort, approval_policy, runtime_id, external_session_id, session_kind, created_at, updated_at
+		) VALUES (?, ?, ?, NULL, '', '', ?, NULL, ?, ?, ?, ?, ?, ?, '', 'standard', ?, ?)
 	`,
 		forked.ID,
 		string(forked.Mode),
@@ -384,6 +388,7 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, upToEventID, n
 		forked.Title,
 		string(forked.Status),
 		forked.ModelOverride,
+		forked.ThinkingEffort,
 		string(forked.ApprovalPolicy),
 		forked.RuntimeID,
 		forked.CreatedAt,
@@ -586,7 +591,7 @@ func (s *Store) GetSession(ctx context.Context, id string) (*sdk.Session, error)
 	row := s.db.Reader().QueryRowContext(ctx, `
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
+		       model_override, thinking_effort, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 		WHERE id = ?
 	`, id)
@@ -626,7 +631,7 @@ func (s *Store) ListSessions(ctx context.Context, filter ListSessionsFilter) ([]
 	q.WriteString(`
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
+		       model_override, thinking_effort, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 	`)
 	if len(clauses) > 0 {
@@ -675,7 +680,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 	rows, err := s.db.Reader().QueryContext(ctx, `
 		SELECT id, mode, workspace_id, parent_session_id, parent_run_id,
 		       subagent_role, incognito, head_event_id, title, status,
-		       model_override, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
+		       model_override, thinking_effort, approval_policy, runtime_id, external_session_id, session_kind, pinned, pinned_at, created_at, updated_at
 		FROM sessions
 		WHERE parent_session_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -921,6 +926,71 @@ func (s *Store) SetModelOverride(ctx context.Context, id, modelOverride string) 
 	return nil
 }
 
+// SetThinkingEffort updates the per-session thinking effort override (e.g. "low", "high", "xhigh", or "" to inherit model default).
+func (s *Store) SetThinkingEffort(ctx context.Context, id, thinkingEffort string) error {
+	if s.db == nil {
+		return errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
+	}
+	thinkingEffort = strings.TrimSpace(thinkingEffort)
+
+	now := time.Now().UnixMilli()
+	res, err := s.db.Writer().ExecContext(ctx, `
+		UPDATE sessions SET thinking_effort = ?, updated_at = ? WHERE id = ?
+	`, thinkingEffort, now, id)
+	if err != nil {
+		return fmt.Errorf("session: set thinking effort for %s: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("session: set thinking effort rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: session %s", sdk.ErrNotFound, id)
+	}
+	s.publishSessionUpdated(ctx, id, now)
+	return nil
+}
+
+// SetModelAndThinkingEffort atomically updates both model_override and thinking_effort for a session.
+func (s *Store) SetModelAndThinkingEffort(ctx context.Context, id, modelOverride, thinkingEffort string) error {
+	if s.db == nil {
+		return errors.New("session: database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: empty session id", sdk.ErrNotFound)
+	}
+	modelOverride = strings.TrimSpace(modelOverride)
+	thinkingEffort = strings.TrimSpace(thinkingEffort)
+
+	now := time.Now().UnixMilli()
+	res, err := s.db.Writer().ExecContext(ctx, `
+		UPDATE sessions SET model_override = ?, thinking_effort = ?, updated_at = ? WHERE id = ?
+	`, modelOverride, thinkingEffort, now, id)
+	if err != nil {
+		return fmt.Errorf("session: set model and thinking effort for %s: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("session: set model and thinking effort rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: session %s", sdk.ErrNotFound, id)
+	}
+	s.publishSessionUpdated(ctx, id, now)
+	return nil
+}
+
 // SetApprovalPolicy updates the per-session execution approval policy (default | smart | allow_all).
 func (s *Store) SetApprovalPolicy(ctx context.Context, id string, policy sdk.SessionApprovalPolicy) error {
 	if s.db == nil {
@@ -974,9 +1044,10 @@ func (s *Store) SetRuntimeID(ctx context.Context, id, runtimeID string) error {
 		SET runtime_id = ?,
 		    external_session_id = CASE WHEN runtime_id = ? THEN external_session_id ELSE '' END,
 		    model_override = CASE WHEN runtime_id = ? THEN model_override ELSE '' END,
+		    thinking_effort = CASE WHEN runtime_id = ? THEN thinking_effort ELSE '' END,
 		    updated_at = ?
 		WHERE id = ?
-	`, runtimeID, runtimeID, runtimeID, now, id)
+	`, runtimeID, runtimeID, runtimeID, runtimeID, now, id)
 	if err != nil {
 		return fmt.Errorf("session: set runtime_id for %s: %w", id, err)
 	}
@@ -2091,6 +2162,7 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 		headID            sql.NullString
 		status            string
 		modelOverride     sql.NullString
+		thinkingEffort    sql.NullString
 		approvalPolicy    sql.NullString
 		runtimeID         sql.NullString
 		externalSessionID sql.NullString
@@ -2110,6 +2182,7 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 		&sess.Title,
 		&status,
 		&modelOverride,
+		&thinkingEffort,
 		&approvalPolicy,
 		&runtimeID,
 		&externalSessionID,
@@ -2129,6 +2202,7 @@ func scanSession(s rowScanner) (sdk.Session, error) {
 	sess.HeadEventID = headID.String
 	sess.Status = sdk.SessionStatus(status)
 	sess.ModelOverride = modelOverride.String
+	sess.ThinkingEffort = thinkingEffort.String
 	sess.ApprovalPolicy = normalizeApprovalPolicy(sdk.SessionApprovalPolicy(approvalPolicy.String))
 	sess.RuntimeID = normalizeRuntimeID(runtimeID.String)
 	sess.ExternalSessionID = externalSessionID.String

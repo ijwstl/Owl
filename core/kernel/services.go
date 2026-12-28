@@ -613,6 +613,14 @@ func (s *SessionService) SetModelOverride(ctx context.Context, id, modelOverride
 	return s.k.Sessions.SetModelOverride(defaultCtx(ctx), id, modelOverride)
 }
 
+func (s *SessionService) SetThinkingEffort(ctx context.Context, id, thinkingEffort string) error {
+	return s.k.Sessions.SetThinkingEffort(defaultCtx(ctx), id, thinkingEffort)
+}
+
+func (s *SessionService) SetModelAndThinkingEffort(ctx context.Context, id, modelOverride, thinkingEffort string) error {
+	return s.k.Sessions.SetModelAndThinkingEffort(defaultCtx(ctx), id, modelOverride, thinkingEffort)
+}
+
 func (s *SessionService) SetApprovalPolicy(ctx context.Context, id string, policy sdk.SessionApprovalPolicy) error {
 	return s.k.Sessions.SetApprovalPolicy(defaultCtx(ctx), id, policy)
 }

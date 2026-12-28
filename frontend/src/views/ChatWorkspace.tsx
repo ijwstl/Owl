@@ -340,6 +340,7 @@ export const ChatWorkspace: React.FC = () => {
   const draftWorkspaceId = useOwlStore((s) => s.draftWorkspaceId);
   const draftIncognito = useOwlStore((s) => s.draftIncognito);
   const draftModelOverride = useOwlStore((s) => s.draftModelOverride);
+  const draftThinkingEffort = useOwlStore((s) => s.draftThinkingEffort);
   const draftApprovalPolicy = useOwlStore((s) => s.draftApprovalPolicy);
   const draftRuntimeId = useOwlStore((s) => s.draftRuntimeId);
   const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
@@ -1497,16 +1498,18 @@ export const ChatWorkspace: React.FC = () => {
           return;
         }
         targetSessionId = created.id;
-        if (draftModelOverride) {
-          const slashIdx = draftModelOverride.indexOf('/');
+        if (draftModelOverride || draftThinkingEffort) {
+          const override = draftModelOverride || '';
+          const slashIdx = override.indexOf('/');
           if (slashIdx > 0) {
             await setSessionModel(
               created.id,
-              draftModelOverride.slice(0, slashIdx),
-              draftModelOverride.slice(slashIdx + 1)
+              override.slice(0, slashIdx),
+              override.slice(slashIdx + 1),
+              draftThinkingEffort ?? ''
             );
           } else {
-            await setSessionModel(created.id, '', draftModelOverride);
+            await setSessionModel(created.id, '', override, draftThinkingEffort ?? '');
           }
         }
         if (draftApprovalPolicy !== 'default') {
@@ -3502,6 +3505,9 @@ export const ChatWorkspace: React.FC = () => {
                     runtimeId={activeSession ? activeSession.runtime_id : draftRuntimeId}
                     sessionModelOverride={
                       activeSession ? activeSession.model_override : draftModelOverride
+                    }
+                    sessionThinkingEffort={
+                      activeSession ? activeSession.thinking_effort : draftThinkingEffort
                     }
                     onSelectDraftModel={isDraft ? setDraftModelOverride : undefined}
                   />

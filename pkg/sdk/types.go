@@ -118,6 +118,7 @@ type Session struct {
 	Title           string                `json:"title"`
 	Status            SessionStatus         `json:"status"`
 	ModelOverride     string                `json:"model_override,omitempty"`
+	ThinkingEffort    string                `json:"thinking_effort,omitempty"`
 	ApprovalPolicy    SessionApprovalPolicy `json:"approval_policy"`
 	RuntimeID         string                `json:"runtime_id,omitempty"`
 	ExternalSessionID string                `json:"external_session_id,omitempty"`
@@ -200,12 +201,20 @@ type Credentials struct {
 
 // ModelCapabilities declares optional capabilities and generation defaults for a model.
 type ModelCapabilities struct {
-	ToolCalling     bool   `json:"tool_calling"`
-	Vision          bool   `json:"vision"`
-	Reasoning       bool   `json:"reasoning"`
-	MaxContext      int    `json:"max_context"`
-	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
-	ThinkingEffort  string `json:"thinking_effort,omitempty"` // "", "auto", "off", "low", "medium", "high"
+	ToolCalling           bool      `json:"tool_calling"`
+	Vision                bool      `json:"vision"`
+	Reasoning             bool      `json:"reasoning"`
+	MaxContext            int       `json:"max_context"`
+	MaxOutputTokens       int       `json:"max_output_tokens,omitempty"`
+	ThinkingEffort        string    `json:"thinking_effort,omitempty"`         // "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" (legacy "off" accepted)
+	ThinkingEffortOptions *[]string `json:"thinking_effort_options,omitempty"` // nil = unset/auto-match preset; empty slice = explicitly disabled; non-empty = selectable levels
+}
+
+// ThinkingEffortOptionsPtr constructs a non-nil pointer to a copy of opts for ModelCapabilities.ThinkingEffortOptions.
+func ThinkingEffortOptionsPtr(opts ...string) *[]string {
+	cp := make([]string, len(opts))
+	copy(cp, opts)
+	return &cp
 }
 
 // ModelMeta describes an available model from a provider.

@@ -972,6 +972,7 @@ export const owlApi = {
     title?: string;
     incognito?: boolean;
     model_override?: string;
+    thinking_effort?: string;
     runtime_id?: string;
   }): Promise<Session> {
     return requestJson<Session>('/api/v1/sessions', {
@@ -1002,10 +1003,25 @@ export const owlApi = {
     });
   },
 
-  setSessionModel(id: string, modelOverride: string): Promise<Session> {
+  setSessionModel(
+    id: string,
+    modelOverride: string,
+    thinkingEffort?: string
+  ): Promise<Session> {
     return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/model`, {
       method: 'PATCH',
-      body: JSON.stringify({ model_override: modelOverride }),
+      body: JSON.stringify(
+        thinkingEffort !== undefined
+          ? { model_override: modelOverride, thinking_effort: thinkingEffort }
+          : { model_override: modelOverride }
+      ),
+    });
+  },
+
+  setSessionThinkingEffort(id: string, thinkingEffort: string): Promise<Session> {
+    return requestJson<Session>(`/api/v1/sessions/${encodeURIComponent(id)}/thinking-effort`, {
+      method: 'PATCH',
+      body: JSON.stringify({ thinking_effort: thinkingEffort }),
     });
   },
 

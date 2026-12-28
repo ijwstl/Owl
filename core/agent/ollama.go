@@ -673,9 +673,9 @@ func buildOllamaChatRequest(model string, req sdk.ChatRequest) ollamaChatRequest
 
 	var think any
 	switch NormalizeThinkingEffort(req.ThinkingEffort) {
-	case "off":
+	case "none":
 		think = false
-	case "low", "medium", "high":
+	case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 		think = true
 	}
 
