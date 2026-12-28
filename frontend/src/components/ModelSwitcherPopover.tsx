@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
@@ -42,6 +42,7 @@ interface HoveredThinkingTarget {
   effortOptions: CanonicalThinkingEffort[];
   activeEffort: CanonicalThinkingEffort | '';
   isSelected: boolean;
+  rowTopViewport: number;
   topOffset: number;
   flipLeft: boolean;
 }
@@ -80,7 +81,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   side = 'top',
   align = 'start',
 }) => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
   const agentRuntimes = useOwlStore((s) => s.agentRuntimes);
   const refreshRuntimes = useOwlStore((s) => s.refreshRuntimes);
@@ -96,6 +97,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   const [hoveredThinking, setHoveredThinking] = useState<HoveredThinkingTarget | null>(null);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const submenuRef = useRef<HTMLDivElement | null>(null);
   const closeHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearHoverCloseTimer = useCallback(() => {
@@ -347,15 +349,17 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   ) => {
     clearHoverCloseTimer();
     const popEl = popoverRef.current;
-    let topOffset = 44;
+    const rowRect = el.getBoundingClientRect();
+    let topOffset = 0;
     let flipLeft = false;
     if (popEl) {
       const popRect = popEl.getBoundingClientRect();
-      const rowRect = el.getBoundingClientRect();
-      const rawTop = rowRect.top - popRect.top - 8;
-      const estimatedPanelHeight = Math.min(280, 44 + effortOptions.length * 34);
-      const maxTop = Math.max(8, popRect.height - estimatedPanelHeight);
-      topOffset = Math.max(8, Math.min(rawTop, maxTop));
+      const estimatedHeight = 40 + effortOptions.length * 32 + 8;
+      const clampedViewportTop = Math.max(
+        12,
+        Math.min(rowRect.top, window.innerHeight - 12 - estimatedHeight)
+      );
+      topOffset = Math.round(clampedViewportTop - popRect.top);
       flipLeft = popRect.right + 196 > window.innerWidth;
     }
     setHoveredThinking({
@@ -364,10 +368,37 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
       effortOptions,
       activeEffort,
       isSelected,
+      rowTopViewport: rowRect.top,
       topOffset,
       flipLeft,
     });
   };
+
+  useLayoutEffect(() => {
+    if (!hoveredThinking || !popoverRef.current || !submenuRef.current) return;
+    const popRect = popoverRef.current.getBoundingClientRect();
+    const subRect = submenuRef.current.getBoundingClientRect();
+    const clampedViewportTop = Math.max(
+      12,
+      Math.min(hoveredThinking.rowTopViewport, window.innerHeight - 12 - subRect.height)
+    );
+    const exactTopOffset = Math.round(clampedViewportTop - popRect.top);
+    const exactFlipLeft = popRect.right + subRect.width + 12 > window.innerWidth;
+    if (
+      Math.abs(exactTopOffset - hoveredThinking.topOffset) >= 1 ||
+      exactFlipLeft !== hoveredThinking.flipLeft
+    ) {
+      setHoveredThinking((prev) =>
+        prev
+          ? {
+              ...prev,
+              topOffset: exactTopOffset,
+              flipLeft: exactFlipLeft,
+            }
+          : prev
+      );
+    }
+  }, [hoveredThinking]);
 
   const activeProviderName =
     enabledProviders.find((p) => p.id === active.providerId)?.name || active.providerId;
@@ -380,7 +411,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
 
   const triggerEffortLabel =
     !isACP && activeThinkingMeta.options.length > 0 && activeThinkingMeta.effort
-      ? formatThinkingEffortLabel(activeThinkingMeta.effort, i18n.language)
+      ? formatThinkingEffortLabel(activeThinkingMeta.effort)
       : '';
 
   return (
@@ -396,7 +427,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
           <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           <span className="truncate font-mono">{triggerLabel}</span>
           {triggerEffortLabel && (
-            <span className="shrink-0 text-[11px] font-sans text-ink-muted">
+            <span className="shrink-0 text-[11px] font-mono text-ink-muted">
               {triggerEffortLabel}
             </span>
           )}
@@ -579,7 +610,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                               )
                             : '';
                           const rowEffortLabel = rowEffort
-                            ? formatThinkingEffortLabel(rowEffort, i18n.language)
+                            ? formatThinkingEffortLabel(rowEffort)
                             : '';
                           const isHoveredTarget =
                             hoveredThinking?.providerId === group.provider.id &&
@@ -639,7 +670,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                               <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                 <span className="truncate font-mono">{modelId}</span>
                                 {supportsThinking && rowEffortLabel && (
-                                  <span className="shrink-0 font-sans text-[11px] font-normal text-ink-muted">
+                                  <span className="shrink-0 font-mono text-[11px] font-normal text-ink-muted">
                                     {rowEffortLabel}
                                   </span>
                                 )}
@@ -685,9 +716,10 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
           )}
         </div>
 
-        {/* Floating Side Submenu: Thinking Effort (only shown for models with configured levels) */}
+        {/* Floating Side Submenu: Thinking Effort (follows hovered row top edge, shifts up only if viewport bottom overflows) */}
         {!isACP && hoveredThinking && hoveredThinking.effortOptions.length > 0 && (
           <div
+            ref={submenuRef}
             onMouseEnter={clearHoverCloseTimer}
             onMouseLeave={scheduleHoverClose}
             style={{ top: hoveredThinking.topOffset }}
@@ -695,7 +727,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
               hoveredThinking.flipLeft ? 'right-full pr-1.5' : 'left-full pl-1.5'
             }`}
           >
-            <div className="w-[184px] rounded-xl border border-hairline-strong bg-panel shadow-2xl overflow-hidden">
+            <div className="w-[172px] rounded-xl border border-hairline-strong bg-panel shadow-2xl overflow-hidden">
               <div className="flex items-center justify-between gap-1.5 border-b border-hairline px-3 py-2">
                 <span className="text-[11px] font-medium text-ink-muted">
                   {t('settings.models.thinkingEffortPanelTitle')}
@@ -710,7 +742,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
               <div className="p-1 space-y-0.5">
                 {hoveredThinking.effortOptions.map((lvl) => {
                   const isCurrent = hoveredThinking.activeEffort === lvl;
-                  const label = formatThinkingEffortLabel(lvl, i18n.language);
+                  const label = formatThinkingEffortLabel(lvl);
                   return (
                     <button
                       key={lvl}
@@ -722,7 +754,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                           lvl
                         )
                       }
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
                         isCurrent && hoveredThinking.isSelected
                           ? 'bg-active text-ink font-medium'
                           : isCurrent

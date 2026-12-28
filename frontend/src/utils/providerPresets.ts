@@ -89,14 +89,8 @@ export function normalizeThinkingEffortOptions(
   );
 }
 
-export function formatThinkingEffortLabel(
-  effort?: string | null,
-  lang?: string
-): string {
-  const norm = normalizeThinkingEffort(effort);
-  if (!norm) return '';
-  const isZh = (lang || '').toLowerCase().startsWith('zh');
-  return isZh ? THINKING_EFFORT_DISPLAY[norm].zh : THINKING_EFFORT_DISPLAY[norm].en;
+export function formatThinkingEffortLabel(effort?: string | null): string {
+  return normalizeThinkingEffort(effort);
 }
 
 export interface ProviderPreset {

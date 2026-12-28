@@ -243,7 +243,7 @@ const ThinkingEffortMultiSelect: React.FC<ThinkingEffortMultiSelectProps> = ({
   presetOptions = [],
   disabled = false,
 }) => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -262,11 +262,8 @@ const ThinkingEffortMultiSelect: React.FC<ThinkingEffortMultiSelectProps> = ({
   const filteredLevels = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return THINKING_EFFORT_LEVELS;
-    return THINKING_EFFORT_LEVELS.filter((lvl) => {
-      const label = formatThinkingEffortLabel(lvl, i18n.language).toLowerCase();
-      return lvl.includes(q) || label.includes(q);
-    });
-  }, [search, i18n.language]);
+    return THINKING_EFFORT_LEVELS.filter((lvl) => lvl.includes(q));
+  }, [search]);
 
   const toggleLevel = (lvl: CanonicalThinkingEffort) => {
     if (disabled) return;
@@ -352,7 +349,6 @@ const ThinkingEffortMultiSelect: React.FC<ThinkingEffortMultiSelectProps> = ({
             ) : (
               filteredLevels.map((lvl) => {
                 const checked = selectedSet.has(lvl);
-                const localized = formatThinkingEffortLabel(lvl, i18n.language);
                 return (
                   <button
                     key={lvl}
@@ -364,10 +360,7 @@ const ThinkingEffortMultiSelect: React.FC<ThinkingEffortMultiSelectProps> = ({
                         : 'text-ink-secondary hover:bg-hover hover:text-ink'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono">{lvl}</span>
-                      <span className="text-[11px] text-ink-muted truncate">{localized}</span>
-                    </div>
+                    <span className="font-mono truncate">{lvl}</span>
                     {checked && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
                   </button>
                 );
@@ -401,7 +394,7 @@ const ThinkingEffortMultiSelect: React.FC<ThinkingEffortMultiSelectProps> = ({
 };
 
 export const ModelsSettingsTab: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
   const refreshConfig = useOwlStore((s) => s.refreshConfig);
   const setProviderModelsCache = useOwlStore((s) => s.setProviderModelsCache);
@@ -1300,7 +1293,7 @@ export const ModelsSettingsTab: React.FC = () => {
   };
 
   const thinkingLabel = (effort?: string) => {
-    const label = formatThinkingEffortLabel(effort, i18n.language);
+    const label = formatThinkingEffortLabel(effort);
     return label || t('settings.models.thinkingAuto');
   };
 
@@ -1673,7 +1666,16 @@ export const ModelsSettingsTab: React.FC = () => {
                           </div>
                         ) : (
                           <div className="space-y-1.5">
-                            {filteredConfigured.map((m) => {
+                            {(() => {
+                              const providerHasAnyThinking = filteredConfigured.some(
+                                (item) =>
+                                  resolveModelThinkingOptions(
+                                    p,
+                                    item.id,
+                                    item.capabilities ?? p.capabilities
+                                  ).length > 0
+                              );
+                              return filteredConfigured.map((m) => {
                               const caps = m.capabilities ?? p.capabilities;
                               const isDefault = p.default_model === m.id;
                               const isProbing = probingModelKey === `${p.id}:${m.id}`;
@@ -1689,13 +1691,13 @@ export const ModelsSettingsTab: React.FC = () => {
                               return (
                                 <div
                                   key={m.id}
-                                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                                  className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
                                     m.enabled === false
                                       ? 'border-hairline/60 bg-panel/30 opacity-60'
                                       : 'border-hairline bg-elevated hover:border-hairline-strong'
                                   }`}
                                 >
-                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                                     <span className="font-mono font-medium text-ink truncate">
                                       {m.id}
                                     </span>
@@ -1741,33 +1743,44 @@ export const ModelsSettingsTab: React.FC = () => {
                                   </div>
 
                                   <div className="flex items-center gap-1.5 shrink-0">
-                                    {hasThinkingTiers && (
-                                      <div className="w-28" title={t('settings.models.thinkingEffortLabel')}>
-                                        <SimpleSelect
-                                          disabled={isLocked}
-                                          value={rowDefaultEffort || rowThinkingOptions[0]}
-                                          onValueChange={(v) =>
-                                            handleQuickChangeThinkingEffort(p, m, v)
-                                          }
-                                          className="h-7 px-2 text-[11px]"
-                                          options={rowThinkingOptions.map((lvl) => ({
-                                            value: lvl,
-                                            label: thinkingLabel(lvl),
-                                          }))}
-                                        />
+                                    {providerHasAnyThinking && (
+                                      <div
+                                        className="w-24 shrink-0"
+                                        title={
+                                          hasThinkingTiers
+                                            ? t('settings.models.thinkingEffortLabel')
+                                            : undefined
+                                        }
+                                      >
+                                        {hasThinkingTiers ? (
+                                          <SimpleSelect
+                                            disabled={isLocked}
+                                            value={rowDefaultEffort || rowThinkingOptions[0]}
+                                            onValueChange={(v) =>
+                                              handleQuickChangeThinkingEffort(p, m, v)
+                                            }
+                                            className="h-7 px-2 font-mono text-[11px]"
+                                            options={rowThinkingOptions.map((lvl) => ({
+                                              value: lvl,
+                                              label: thinkingLabel(lvl),
+                                            }))}
+                                          />
+                                        ) : null}
                                       </div>
                                     )}
-                                    {!isDefault && (
-                                      <button
-                                        type="button"
-                                        disabled={isLocked}
-                                        onClick={() => handleSetDefaultModel(p, m.id)}
-                                        title={t('settings.models.setDefaultModel')}
-                                        className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-amber-400 transition-colors"
-                                      >
-                                        <Star className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
+                                    <div className="flex h-7 w-7 shrink-0 items-center justify-center">
+                                      {!isDefault && (
+                                        <button
+                                          type="button"
+                                          disabled={isLocked}
+                                          onClick={() => handleSetDefaultModel(p, m.id)}
+                                          title={t('settings.models.setDefaultModel')}
+                                          className="flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-amber-400 transition-colors"
+                                        >
+                                          <Star className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
                                     <Button
                                       type="button"
                                       size="sm"
@@ -1775,7 +1788,7 @@ export const ModelsSettingsTab: React.FC = () => {
                                       disabled={isLocked || isProbing}
                                       onClick={() => void handleQuickProbeModel(p, m)}
                                       title={t('settings.models.probeMultimodalTooltip')}
-                                      className="h-7 px-2 text-[11px]"
+                                      className="h-7 px-2 text-[11px] shrink-0"
                                     >
                                       {isProbing ? (
                                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -1789,34 +1802,37 @@ export const ModelsSettingsTab: React.FC = () => {
                                     <Button
                                       type="button"
                                       size="sm"
-                                      variant="secondary"
+                                      variant="ghost"
                                       disabled={isLocked}
                                       onClick={() => openEditModelDialog(p, m)}
-                                      className="h-7 px-2 text-[11px]"
+                                      className="h-7 px-2 text-[11px] shrink-0"
                                     >
                                       <SlidersHorizontal className="h-3 w-3" />
                                       <span>{t('settings.models.configureModelBtn')}</span>
                                     </Button>
-                                    <Switch
-                                      disabled={isLocked}
-                                      checked={m.enabled !== false}
-                                      onCheckedChange={(checked) =>
-                                        handleToggleModelEnabled(p, m.id, checked)
-                                      }
-                                    />
+                                    <div className="inline-flex shrink-0 items-center">
+                                      <Switch
+                                        disabled={isLocked}
+                                        checked={m.enabled !== false}
+                                        onCheckedChange={(checked) =>
+                                          handleToggleModelEnabled(p, m.id, checked)
+                                        }
+                                      />
+                                    </div>
                                     <button
                                       type="button"
                                       disabled={isLocked}
                                       onClick={() => handleRemoveModel(p, m.id)}
                                       title={t('common.delete')}
-                                      className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-rose-400 transition-colors"
+                                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-rose-400 transition-colors"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </button>
                                   </div>
                                 </div>
                               );
-                            })}
+                            });
+                            })()}
                           </div>
                         )}
                       </div>
@@ -2353,6 +2369,7 @@ export const ModelsSettingsTab: React.FC = () => {
                           <SimpleSelect
                             disabled={selectedOptions.length === 0}
                             value={selectedOptions.length > 0 ? currentDefaultEffort : ''}
+                            className="font-mono"
                             onValueChange={(v) =>
                               setEditingModelTarget((prev) =>
                                 prev
