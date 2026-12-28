@@ -1595,6 +1595,9 @@ export interface LANSeatRecord {
   last_injected_board_rev?: number;
   last_seen_at?: number;
   created_at?: number;
+  context_used_tokens?: number;
+  context_max_tokens?: number;
+  cached_prompt_tokens?: number;
 }
 
 export interface LANTopicRecord {
@@ -1693,6 +1696,8 @@ export interface LANRoomRecord {
   invite_link?: string;
   seat_count?: number;
   local_seat_count?: number;
+  busy_seat_count?: number;
+  waiting_approval_seat_count?: number;
   created_at: number;
   updated_at: number;
 }

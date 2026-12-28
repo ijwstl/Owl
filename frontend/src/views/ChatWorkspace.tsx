@@ -112,6 +112,7 @@ import {
   formatTokenCount,
   parseJsonSafe,
 } from '../utils/format';
+import { useWindowsIMEFocusRecovery } from '../utils/useWindowsIMEFocusRecovery';
 
 interface SlashCommandSpec {
   cmd: string;
@@ -413,6 +414,12 @@ export const ChatWorkspace: React.FC = () => {
     () => initialDraft?.selectedSkills ?? []
   );
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef(false);
+  const lastCompositionEndRef = useRef(0);
+  const titleComposingRef = useRef(false);
+  const sendingDraftRef = useRef(false);
+
   // Live snapshot ref so session switches and view unmounts persist unsent drafts accurately.
   const composerKeyRef = useRef(composerKey);
   const draftStateRef = useRef({
@@ -422,7 +429,7 @@ export const ChatWorkspace: React.FC = () => {
     pendingDraftFiles,
   });
   draftStateRef.current = {
-    input,
+    input: isComposingRef.current && textareaRef.current ? textareaRef.current.value : input,
     attachedPaths,
     selectedSkills,
     pendingDraftFiles,
@@ -476,9 +483,6 @@ export const ChatWorkspace: React.FC = () => {
   const autocompleteMenuRef = useRef<HTMLDivElement | null>(null);
   const stickyBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const isComposingRef = useRef(false);
-  const lastCompositionEndRef = useRef(0);
 
   const isIMEComposing = (e: React.KeyboardEvent): boolean => {
     const native = e.nativeEvent as KeyboardEvent;
@@ -539,13 +543,15 @@ export const ChatWorkspace: React.FC = () => {
     setQuickAskFocusNonce((n) => n + 1);
   }, []);
 
-  // Track live floating composer height so scrolled messages always clear the bottom floating bar
+  // Track live floating composer height so scrolled messages always clear the bottom floating bar.
+  // Skip updates during active IME composition so Windows WebView2 never reflows mid-composition.
   useLayoutEffect(() => {
     const el = composerShellRef.current;
     if (!el) return;
     const update = () => {
+      if (isComposingRef.current) return;
       const h = Math.ceil(el.getBoundingClientRect().height);
-      if (h > 0) setComposerHeight(h);
+      if (h > 0) setComposerHeight((prev) => (prev === h ? prev : h));
     };
     update();
     if (typeof ResizeObserver === 'undefined') return;
@@ -553,6 +559,23 @@ export const ChatWorkspace: React.FC = () => {
     ro.observe(el);
     return () => ro.disconnect();
   }, [activeSessionId]);
+
+  const isLanGroupSession = activeSession?.session_kind === 'lan_group';
+
+  useWindowsIMEFocusRecovery({
+    textareaRef,
+    isComposingRef,
+    visible: activeAppView === 'workbench' && !isLanGroupSession,
+  });
+
+  // Composition-safe DOM sync: never overwrite textarea.value while Windows/macOS IME composition is active.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || isComposingRef.current) return;
+    if (el.value !== input) {
+      el.value = input;
+    }
+  }, [input, isLanGroupSession]);
 
   const events = useMemo(
     () => (activeSessionId ? eventsBySession[activeSessionId] ?? [] : []),
@@ -987,8 +1010,11 @@ export const ChatWorkspace: React.FC = () => {
   useEffect(() => {
     const prevKey = composerKeyRef.current;
     if (prevKey !== composerKey) {
-      saveComposerDraft(prevKey, draftStateRef.current);
+      if (!sendingDraftRef.current) {
+        saveComposerDraft(prevKey, draftStateRef.current);
+      }
       composerKeyRef.current = composerKey;
+      isComposingRef.current = false;
       const saved = useOwlStore.getState().composerDrafts[composerKey];
       const nextInput = saved?.input ?? '';
       setInput(nextInput);
@@ -996,15 +1022,9 @@ export const ChatWorkspace: React.FC = () => {
       setAttachedPaths(saved?.attachedPaths ?? []);
       setPendingDraftFiles(saved?.pendingDraftFiles ?? []);
       setSelectedSkills(saved?.selectedSkills ?? []);
-      window.requestAnimationFrame(() => {
-        const ta = textareaRef.current;
-        if (ta) {
-          ta.style.height = 'auto';
-          if (nextInput) {
-            ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`;
-          }
-        }
-      });
+      if (textareaRef.current) {
+        textareaRef.current.value = nextInput;
+      }
     }
   }, [composerKey, saveComposerDraft]);
 
@@ -1044,6 +1064,7 @@ export const ChatWorkspace: React.FC = () => {
       setRecallPopoverEventId(null);
       if (restored !== null) {
         const parsed = parseUserMessageContent(restored);
+        isComposingRef.current = false;
         setAttachedPaths(parsed.attachments);
         setSelectedSkills(parsed.skills);
         setInput(parsed.text);
@@ -1051,8 +1072,7 @@ export const ChatWorkspace: React.FC = () => {
         window.requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (el) {
-            el.style.height = 'auto';
-            el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+            if (el.value !== parsed.text) el.value = parsed.text;
             el.focus();
             el.setSelectionRange(parsed.text.length, parsed.text.length);
           }
@@ -1352,6 +1372,7 @@ export const ChatWorkspace: React.FC = () => {
 
   const applyAutocompleteOption = (opt: AutocompleteOption) => {
     if (!activeTrigger) return;
+    isComposingRef.current = false;
 
     if (opt.kind === 'acp_command') {
       const nextVal = opt.command.input_hint ? `/${opt.command.name} ` : `/${opt.command.name}`;
@@ -1441,8 +1462,9 @@ export const ChatWorkspace: React.FC = () => {
   const isSubmitBusy = sending || isCompacting;
 
   const handleSend = async () => {
+    const liveInput = textareaRef.current?.value ?? input;
     if (
-      (!input.trim() &&
+      (!liveInput.trim() &&
         attachedPaths.length === 0 &&
         pendingDraftFiles.length === 0 &&
         selectedSkills.length === 0) ||
@@ -1452,12 +1474,14 @@ export const ChatWorkspace: React.FC = () => {
       return;
     }
 
-    const inputSnapshot = input;
+    const initialSentKey = composerKeyRef.current;
+    const inputSnapshot = liveInput;
     const attachedSnapshot = [...attachedPaths];
     const draftFilesSnapshot = [...pendingDraftFiles];
     const skillsSnapshot = [...selectedSkills];
 
     stickyBottomRef.current = true;
+    sendingDraftRef.current = true;
     setSending(true);
     try {
       let targetSessionId = activeSessionId;
@@ -1510,8 +1534,10 @@ export const ChatWorkspace: React.FC = () => {
       if (!text.trim()) return;
 
       const sentKey = composerKeyRef.current;
+      clearComposerDraft(initialSentKey, false);
       clearComposerDraft(sentKey, false);
-      clearComposerDraft(`session:${targetSessionId}`, false);
+      clearComposerDraft(`${activeHostId}:session:${targetSessionId}`, false);
+      isComposingRef.current = false;
       draftStateRef.current = {
         input: '',
         attachedPaths: [],
@@ -1530,11 +1556,12 @@ export const ChatWorkspace: React.FC = () => {
       setSelectedSkills([]);
       setMenuDismissedAtKey(null);
       if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
+        textareaRef.current.value = '';
       }
 
       await sendMessage(targetSessionId, text);
     } finally {
+      sendingDraftRef.current = false;
       setSending(false);
     }
   };
@@ -1754,14 +1781,23 @@ export const ChatWorkspace: React.FC = () => {
                 }
               }}
               onCompositionStart={() => {
-                isComposingRef.current = true;
+                titleComposingRef.current = true;
               }}
               onCompositionEnd={() => {
-                isComposingRef.current = false;
+                titleComposingRef.current = false;
                 lastCompositionEndRef.current = Date.now();
               }}
               onKeyDown={(e) => {
-                if (isIMEComposing(e)) return;
+                const native = e.nativeEvent as KeyboardEvent;
+                if (
+                  native.isComposing ||
+                  native.keyCode === 229 ||
+                  e.key === 'Process' ||
+                  titleComposingRef.current ||
+                  Date.now() - lastCompositionEndRef.current < 120
+                ) {
+                  return;
+                }
                 if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                 else if (e.key === 'Escape') setEditingTitle(false);
               }}
@@ -2878,7 +2914,7 @@ export const ChatWorkspace: React.FC = () => {
         />
 
         {/* Floating Rounded Composer (aligned pixel-for-pixel with message column above; right-[6px] clears scrollbar) */}
-        <div className="pointer-events-none absolute bottom-0 left-0 right-[6px] z-20 px-8 sm:px-10 pb-4 pt-8 bg-gradient-to-t from-canvas via-canvas/90 to-transparent select-none">
+        <div className="pointer-events-none absolute bottom-0 left-0 right-[6px] z-20 px-8 sm:px-10 pb-4 pt-8 bg-gradient-to-t from-canvas via-canvas/90 to-transparent">
           <div ref={composerShellRef} className="pointer-events-auto relative mx-auto w-full max-w-[820px]">
             {/* Floating Scroll-to-Bottom Button hovering cleanly above the floating composer (flex centered, no -translate-x-1/2 subpixel shift) */}
             {showScrollBottom && (
@@ -3120,9 +3156,9 @@ export const ChatWorkspace: React.FC = () => {
           )}
 
           {/* Two-Layer Rounded Floating Composer Shell */}
-          <div className="rounded-2xl border border-hairline-strong bg-panel/90 p-1.5 shadow-xl backdrop-blur-md">
+          <div className="owl-composer-shell rounded-2xl border border-hairline-strong bg-panel/90 p-1.5 shadow-xl backdrop-blur-md">
             {/* Top Context Strip: Bound Project + Selected Skills + Attached Files/Folders */}
-            <div className="flex flex-wrap items-center gap-1.5 px-2 pt-0.5 pb-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 px-2 pt-0.5 pb-1.5 text-xs select-none">
               {activeWorkspace ? (
                 <>
                   <span className="inline-flex items-center rounded-md text-ink-secondary">
@@ -3344,68 +3380,90 @@ export const ChatWorkspace: React.FC = () => {
                 isCompacting ? 'opacity-75' : ''
               }`}
             >
-              <textarea
-                ref={textareaRef}
-                rows={2}
-                value={input}
-                disabled={isCompacting}
-                onCompositionStart={() => {
-                  isComposingRef.current = true;
-                }}
-                onCompositionEnd={(e) => {
-                  isComposingRef.current = false;
-                  lastCompositionEndRef.current = Date.now();
-                  const el = e.currentTarget;
-                  setCursorPos(el.selectionStart ?? el.value.length);
-                  window.requestAnimationFrame(() => {
-                    if (!el || isComposingRef.current) return;
-                    el.style.height = 'auto';
-                    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-                  });
-                }}
-                onChange={(e) => {
-                  const el = e.target;
-                  const composing =
-                    isComposingRef.current ||
-                    Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
-                  setInput(el.value);
-                  if (composing) {
-                    // Never collapse style.height = 'auto' during active IME composition on Windows WebView2;
-                    // doing so invalidates TSF caret coordinates and sends the candidate window to (0,0).
-                    if (el.scrollHeight > el.clientHeight) {
-                      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+              {/* Zero-collapse CSS Grid auto-grow sizer: never resets textarea.style.height = 'auto',
+                  preserving Windows WebView2 / TSF IME caret coordinates across multi-line edits. */}
+              <div className="grid grid-cols-[minmax(0,1fr)]">
+                <div
+                  aria-hidden="true"
+                  className="col-start-1 row-start-1 min-w-0 invisible pointer-events-none whitespace-pre-wrap break-words px-3.5 pt-3 pb-2 text-[0.96rem] leading-relaxed min-h-[4.375rem] max-h-56 overflow-hidden"
+                >
+                  {input ? `${input}\u200b` : ' \n '}
+                </div>
+                <textarea
+                  ref={textareaRef}
+                  rows={2}
+                  defaultValue={input}
+                  disabled={isCompacting}
+                  onCompositionStart={() => {
+                    isComposingRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingRef.current = false;
+                    lastCompositionEndRef.current = Date.now();
+                    const el = e.currentTarget;
+                    const val = el.value;
+                    draftStateRef.current.input = val;
+                    setInput(val);
+                    setCursorPos(el.selectionStart ?? val.length);
+                    setMenuDismissedAtKey(null);
+                    window.requestAnimationFrame(() => {
+                      const shell = composerShellRef.current;
+                      if (!shell || isComposingRef.current) return;
+                      const h = Math.ceil(shell.getBoundingClientRect().height);
+                      if (h > 0) setComposerHeight((prev) => (prev === h ? prev : h));
+                    });
+                  }}
+                  onBlur={(e) => {
+                    const el = e.currentTarget;
+                    if (isComposingRef.current) {
+                      isComposingRef.current = false;
+                      const val = el.value;
+                      draftStateRef.current.input = val;
+                      setInput(val);
+                      setCursorPos(el.selectionStart ?? val.length);
                     }
-                    return;
+                  }}
+                  onChange={(e) => {
+                    const el = e.target;
+                    const val = el.value;
+                    draftStateRef.current.input = val;
+                    const composing =
+                      isComposingRef.current ||
+                      Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+                    if (composing) {
+                      // Avoid React re-renders & layout reflows while IME composition is active
+                      // so Windows WebView2 / TSF never loses caret coordinates.
+                      return;
+                    }
+                    setInput(val);
+                    setCursorPos(el.selectionStart ?? val.length);
+                    setMenuDismissedAtKey(null);
+                  }}
+                  onSelect={(e) => {
+                    if (isComposingRef.current) return;
+                    const target = e.target as HTMLTextAreaElement;
+                    setCursorPos(target.selectionStart ?? target.value.length);
+                  }}
+                  onKeyUp={(e) => {
+                    if (isComposingRef.current) return;
+                    const target = e.target as HTMLTextAreaElement;
+                    setCursorPos(target.selectionStart ?? target.value.length);
+                  }}
+                  onKeyDown={handleComposerKeyDown}
+                  onPaste={handleComposerPaste}
+                  placeholder={
+                    isCompacting
+                      ? t('chat.compactingPlaceholder')
+                      : isRunning
+                      ? t('chat.composerPlaceholderBusy')
+                      : t('chat.composerPlaceholder')
                   }
-                  setCursorPos(el.selectionStart ?? el.value.length);
-                  setMenuDismissedAtKey(null);
-                  el.style.height = 'auto';
-                  el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-                }}
-                onSelect={(e) => {
-                  if (isComposingRef.current) return;
-                  const target = e.target as HTMLTextAreaElement;
-                  setCursorPos(target.selectionStart ?? input.length);
-                }}
-                onKeyUp={(e) => {
-                  if (isComposingRef.current) return;
-                  const target = e.target as HTMLTextAreaElement;
-                  setCursorPos(target.selectionStart ?? input.length);
-                }}
-                onKeyDown={handleComposerKeyDown}
-                onPaste={handleComposerPaste}
-                placeholder={
-                  isCompacting
-                    ? t('chat.compactingPlaceholder')
-                    : isRunning
-                    ? t('chat.composerPlaceholderBusy')
-                    : t('chat.composerPlaceholder')
-                }
-                className="w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[0.96rem] leading-relaxed text-ink placeholder:text-ink-muted focus:outline-none max-h-56 select-text disabled:cursor-not-allowed"
-              />
+                  className="col-start-1 row-start-1 min-w-0 w-full h-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[0.96rem] leading-relaxed text-ink placeholder:text-ink-muted focus:outline-none min-h-[4.375rem] max-h-56 overflow-y-auto whitespace-pre-wrap break-words select-text disabled:cursor-not-allowed"
+                />
+              </div>
 
               {/* Embedded Composer Footer Toolbar */}
-              <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+              <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1 select-none">
                 <div className="flex items-center gap-1 min-w-0">
                   {/* + Attach Files / Folder Reference */}
                   <DropdownMenu>

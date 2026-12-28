@@ -2277,6 +2277,13 @@ export const owlApi = {
     );
   },
 
+  downgradeLANRoomToLocal(roomId: string): Promise<LANRoomDetailView> {
+    return requestJson<LANRoomDetailView>(
+      `/api/v1/lan-rooms/${encodeURIComponent(roomId)}/downgrade-local`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+
   attachManagedHostToLANRoom(
     roomId: string,
     spec: LANManagedHostInviteSpec

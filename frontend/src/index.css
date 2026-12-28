@@ -418,8 +418,17 @@ html[data-os='darwin'] .owl-chat-column {
 
 /* On Windows WebView2, avoid CSS transform animations on view containers wrapping inputs
    so Chromium/TSF IME candidate window coordinates stay anchored to the text caret. */
-html[data-os='windows'] .owl-view-enter {
+html[data-os='windows'] .owl-view-enter,
+html[data-os='windows'] .owl-quickask-panel {
   animation-name: owl-collapse-enter;
+}
+
+/* On Windows WebView2, avoid GPU backdrop-filter render passes wrapping floating composers
+   over live scrolling canvases so DirectComposition / TSF caret rects never desync to (0,0). */
+html[data-os='windows'] .owl-composer-shell {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: rgb(var(--owl-bg-panel) / 0.98);
 }
 
 .owl-panel-enter-right {

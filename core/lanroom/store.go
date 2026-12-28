@@ -32,11 +32,13 @@ type RoomRecord struct {
 	LatestSeq       int64  `json:"latest_seq"`
 	Status          string `json:"status"` // "active" | "disconnected" | "ended"
 	Connected       bool   `json:"connected"`
-	InviteLink      string `json:"invite_link,omitempty"`
-	SeatCount       int    `json:"seat_count,omitempty"`
-	LocalSeatCount  int    `json:"local_seat_count,omitempty"`
-	CreatedAt       int64  `json:"created_at"`
-	UpdatedAt       int64  `json:"updated_at"`
+	InviteLink               string `json:"invite_link,omitempty"`
+	SeatCount                int    `json:"seat_count,omitempty"`
+	LocalSeatCount           int    `json:"local_seat_count,omitempty"`
+	BusySeatCount            int    `json:"busy_seat_count,omitempty"`
+	WaitingApprovalSeatCount int    `json:"waiting_approval_seat_count,omitempty"`
+	CreatedAt                int64  `json:"created_at"`
+	UpdatedAt                int64  `json:"updated_at"`
 }
 
 // SeatRecord mirrors a persisted row from `group_seats` (combining public SeatCard + local/controller fields).
@@ -64,6 +66,9 @@ type SeatRecord struct {
 	LastInjectedBoardRev int64  `json:"last_injected_board_rev"`
 	LastSeenAt           int64  `json:"last_seen_at"`
 	CreatedAt            int64  `json:"created_at"`
+	ContextUsedTokens    int    `json:"context_used_tokens,omitempty"`
+	ContextMaxTokens     int    `json:"context_max_tokens,omitempty"`
+	CachedPromptTokens   int    `json:"cached_prompt_tokens,omitempty"`
 }
 
 // ToCard converts a persisted SeatRecord into a sanitized public SeatCard (never exposes local IDs/paths).
@@ -290,9 +295,13 @@ func (m *Manager) hydrateRoomRecord(ctx context.Context, r *RoomRecord) {
 
 	if m.db != nil {
 		_ = m.db.Reader().QueryRowContext(ctx, `
-			SELECT COUNT(1), COALESCE(SUM(CASE WHEN trust_mode = 'local' THEN 1 ELSE 0 END), 0)
+			SELECT
+				COUNT(1),
+				COALESCE(SUM(CASE WHEN trust_mode = 'local' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN state = 'thinking' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN state IN ('waiting_approval', 'draft_pending') THEN 1 ELSE 0 END), 0)
 			FROM group_seats WHERE room_id = ?
-		`, r.RoomID).Scan(&r.SeatCount, &r.LocalSeatCount)
+		`, r.RoomID).Scan(&r.SeatCount, &r.LocalSeatCount, &r.BusySeatCount, &r.WaitingApprovalSeatCount)
 	}
 
 	if r.Role == RoleHost && r.Scope == ScopeLAN && r.Status == StatusActive && r.HubURL != "" {
@@ -375,7 +384,7 @@ func (m *Manager) upsertSeat(ctx context.Context, s SeatRecord) error {
 			exec_session_id = CASE WHEN excluded.exec_session_id != '' THEN excluded.exec_session_id ELSE group_seats.exec_session_id END,
 			remote_session_id = CASE WHEN excluded.remote_session_id != '' THEN excluded.remote_session_id ELSE group_seats.remote_session_id END,
 			local_runtime_id = CASE WHEN excluded.local_runtime_id != '' THEN excluded.local_runtime_id ELSE group_seats.local_runtime_id END,
-			local_model_override = CASE WHEN excluded.local_model_override != '' THEN excluded.local_model_override ELSE group_seats.local_model_override END,
+			local_model_override = CASE WHEN group_seats.trust_mode IN ('local', 'managed_fleet') AND excluded.trust_mode = 'colleague_peer' THEN group_seats.local_model_override ELSE excluded.local_model_override END,
 			approval_policy = CASE WHEN group_seats.trust_mode IN ('local', 'managed_fleet') AND excluded.trust_mode = 'colleague_peer' THEN group_seats.approval_policy ELSE excluded.approval_policy END,
 			last_delivered_seq = CASE WHEN excluded.last_delivered_seq > group_seats.last_delivered_seq THEN excluded.last_delivered_seq ELSE group_seats.last_delivered_seq END,
 			last_injected_board_rev = CASE WHEN excluded.last_injected_board_rev > group_seats.last_injected_board_rev THEN excluded.last_injected_board_rev ELSE group_seats.last_injected_board_rev END,

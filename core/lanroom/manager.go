@@ -598,6 +598,62 @@ func (m *Manager) UpgradeRoomToLAN(ctx context.Context, roomID, listenAddr, adve
 	return m.GetRoomDetail(ctx, roomID)
 }
 
+// DowngradeRoomToLocal closes the LAN TCP listener, disconnects remote peers, and switches
+// a host room from scope='lan' back to scope='local' while keeping all local seats and history.
+func (m *Manager) DowngradeRoomToLocal(ctx context.Context, roomID string) (*RoomDetailView, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	room, err := m.GetRoom(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	if room.Role != RoleHost {
+		return nil, errors.New("lanroom: only host can close LAN sharing for a room")
+	}
+	if room.Status != StatusActive {
+		return nil, errors.New("lanroom: room is not active")
+	}
+	if room.Scope == ScopeLocal {
+		return m.GetRoomDetail(ctx, roomID)
+	}
+
+	m.mu.RLock()
+	hub := m.hubs[roomID]
+	m.mu.RUnlock()
+	if hub == nil {
+		return nil, errors.New("lanroom: room hub is not running")
+	}
+
+	disconnected, err := hub.StopLAN()
+	if err != nil {
+		return nil, err
+	}
+	if err := m.updateRoomFields(ctx, roomID, `UPDATE group_rooms SET scope = 'local', hub_url = ?, updated_at = ? WHERE room_id = ?`, ""); err != nil {
+		return nil, err
+	}
+	if m.db != nil {
+		_, _ = m.db.Writer().ExecContext(ctx, `
+			UPDATE group_seats SET state = ?, last_seen_at = ? WHERE room_id = ? AND trust_mode != ?
+		`, SeatStateOffline, time.Now().UnixMilli(), roomID, TrustLocal)
+	}
+
+	var actor UserCard
+	if m.db != nil {
+		if u, uErr := m.db.GetLocalUser(ctx); uErr == nil && u != nil {
+			actor = localUserCard(u)
+		}
+	}
+	notice := "房主已关闭局域网共享，当前群聊已切换回仅本机模式"
+	if disconnected > 0 {
+		notice = fmt.Sprintf("房主已关闭局域网共享（已断开 %d 个远端连接），当前群聊已切换回仅本机模式", disconnected)
+	}
+	hub.BroadcastSystemNotice(actor, notice)
+
+	m.publishRoomUpdated(roomID)
+	return m.GetRoomDetail(ctx, roomID)
+}
+
 // JoinRoom connects this Owl as a Peer to a remote Host RoomHub (mandatory workspace_id, 0..N local seats).
 func (m *Manager) JoinRoom(ctx context.Context, in JoinRoomInput) (*RoomDetailView, error) {
 	if ctx == nil {
@@ -1841,9 +1897,14 @@ func (m *Manager) SendDraft(ctx context.Context, roomID, draftID, editedContent 
 	if content == "" {
 		content = draft.Content
 	}
+	cleanedContent, explicitWakes := ExtractWakeDirectives(content)
 	mentions := draft.Mentions
-	if strings.TrimSpace(editedContent) != "" {
-		mentions = ParseMentions(content)
+	if len(explicitWakes) > 0 {
+		mentions = explicitWakes
+		content = cleanedContent
+	} else if strings.TrimSpace(editedContent) != "" && strings.TrimSpace(editedContent) != strings.TrimSpace(draft.Content) {
+		// Human edited the draft manually: honor explicit [[OWL_WAKE:...]] only; do not spuriously re-trigger prose @mentions.
+		content = cleanedContent
 	}
 	suppress := len(mentions) == 0 || room.AutoHopsPaused
 	if err := m.postSeatAgentMessage(ctx, *room, *seat, draft.TopicID, content, mentions, suppress, draft.HopCount); err != nil {
@@ -1899,6 +1960,17 @@ func (m *Manager) GetRoomDetail(ctx context.Context, roomID string) (*RoomDetail
 		return nil, err
 	}
 	seats, _ := m.ListSeats(ctx, roomID)
+	if m.scheduler != nil {
+		for i := range seats {
+			if seats[i].TrustMode == TrustLocal && seats[i].ExecSessionID != "" {
+				if st, stErr := m.scheduler.GetSessionStats(ctx, seats[i].ExecSessionID); stErr == nil && st != nil {
+					seats[i].ContextUsedTokens = st.ContextUsedTokens
+					seats[i].ContextMaxTokens = st.ContextMaxTokens
+					seats[i].CachedPromptTokens = st.LastCachedTokens
+				}
+			}
+		}
+	}
 	topics, _ := m.ListTopics(ctx, roomID)
 	board, _ := m.ListBoardItems(ctx, roomID)
 	msgs, _ := m.ListMessagesAfter(ctx, roomID, 0)
@@ -2484,11 +2556,14 @@ func (m *Manager) setLocalSeatState(roomID, seatID, state string) {
 	if err != nil || seat == nil {
 		return
 	}
-	_ = m.broadcastSeatManage(ctx, *room, SeatManagePayload{
+	sm := SeatManagePayload{
 		RoomID: roomID,
 		Action: "state",
 		Seat:   seat.ToCard(),
-	})
+	}
+	_ = m.broadcastSeatManage(ctx, *room, sm)
+	m.publishPeerUpdated(roomID, sm)
+	m.publishRoomUpdated(roomID)
 }
 
 func (m *Manager) closeLocalSeatRuntimes(ctx context.Context, roomID string) {

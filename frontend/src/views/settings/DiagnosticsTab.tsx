@@ -46,7 +46,13 @@ export const DiagnosticsTab: React.FC = () => {
         query: queryFilter.trim() || undefined,
         limit: 200,
       });
-      setLogs(items);
+      // Ensure reverse-chronological order (newest first), even if connected to an older remote Owl host.
+      const ordered =
+        items.length > 1 &&
+        Date.parse(items[0].time) < Date.parse(items[items.length - 1].time)
+          ? [...items].reverse()
+          : items;
+      setLogs(ordered);
     } catch (err) {
       pushToast({
         level: 'error',

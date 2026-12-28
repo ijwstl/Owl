@@ -403,7 +403,7 @@ func TestMultiHumanLANRoomPureHumanZeroSeatsAutoHopsFreezeAndNOOP(t *testing.T) 
 	ctx := context.Background()
 
 	host := newTestNode(t, "alice", "Alice", "order-api", func(req sdk.ChatRequest) (string, []sdk.ToolCall) {
-		return "订单接口就绪\n---SPLIT---\n@web-fe 请同步前端类型", nil
+		return "订单接口就绪\n---SPLIT---\n请同步前端类型\n[[OWL_WAKE:@web-fe]]", nil
 	})
 	peer := newTestNode(t, "bob", "Bob", "web-fe", func(req sdk.ChatRequest) (string, []sdk.ToolCall) {
 		if strings.Contains(req.Messages[len(req.Messages)-1].Content, "silent-check") {
@@ -516,8 +516,8 @@ func TestMultiHumanLANRoomPureHumanZeroSeatsAutoHopsFreezeAndNOOP(t *testing.T) 
 }
 
 func TestSplitOutboundAgentMessagesAndParseMentions(t *testing.T) {
-	// 1. Multi-paragraph reply without explicit ---SPLIT--- MUST stay as ONE single message in exact order,
-	//    and MUST NOT delete mid-sentence self mentions like "@coder".
+	// 1. Multi-paragraph reply mentioning @arch in prose (WITHOUT [[OWL_WAKE:...]]) MUST stay ONE message,
+	//    preserve mid-sentence @coder, AND NOT auto-wake @arch (0% false positive wakes!).
 	single := "王祺，我是群里的 @coder 席位，具体能做的事：\n\n- 功能开发\n- 评审辅助：配合 @arch 的架构意见落地\n\n我在工作区有读写权限。"
 	segs := lanroom.SplitOutboundAgentMessages(single, "coder")
 	if len(segs) != 1 {
@@ -529,9 +529,25 @@ func TestSplitOutboundAgentMessagesAndParseMentions(t *testing.T) {
 	if strings.Index(segs[0].Content, "功能开发") > strings.Index(segs[0].Content, "读写权限") {
 		t.Fatalf("expected original paragraph order preserved, got: %q", segs[0].Content)
 	}
+	if len(segs[0].Mentions) != 0 || !segs[0].SuppressMentions {
+		t.Fatalf("prose @arch without [[OWL_WAKE:...]] must NOT auto-wake, got mentions=%+v suppress=%v", segs[0].Mentions, segs[0].SuppressMentions)
+	}
 
-	// 2. Explicit ---SPLIT--- still splits cleanly into 2 messages.
-	split := "@coder: 结论已总结完毕\n---SPLIT---\n@arch 请评审这段改动"
+	// 2. Explicit [[OWL_WAKE:...]] (even wrapped in backticks or spaces) deterministically wakes target and strips cleanly.
+	wakeMsg := "设计稿已完成，请按上述接口落地。\n`[[OWL_WAKE: @coder, @qa]]`"
+	wakeSegs := lanroom.SplitOutboundAgentMessages(wakeMsg, "arch")
+	if len(wakeSegs) != 1 {
+		t.Fatalf("expected 1 segment for explicit wake directive, got %d: %+v", len(wakeSegs), wakeSegs)
+	}
+	if strings.Contains(wakeSegs[0].Content, "OWL_WAKE") {
+		t.Fatalf("expected [[OWL_WAKE:...]] stripped from visible text, got: %q", wakeSegs[0].Content)
+	}
+	if len(wakeSegs[0].Mentions) != 2 || wakeSegs[0].Mentions[0] != "coder" || wakeSegs[0].Mentions[1] != "qa" || wakeSegs[0].SuppressMentions {
+		t.Fatalf("expected deterministic wake targets [coder qa], got %+v", wakeSegs[0])
+	}
+
+	// 3. Explicit ---SPLIT--- + [[OWL_WAKE:@arch]] splits cleanly into human summary + wake segment.
+	split := "@coder: 结论已总结完毕\n---SPLIT---\n请评审这段改动\n[[OWL_WAKE:@arch]]"
 	splitSegs := lanroom.SplitOutboundAgentMessages(split, "coder")
 	if len(splitSegs) != 2 {
 		t.Fatalf("expected 2 segments on explicit ---SPLIT---, got %d: %+v", len(splitSegs), splitSegs)
@@ -539,11 +555,11 @@ func TestSplitOutboundAgentMessagesAndParseMentions(t *testing.T) {
 	if splitSegs[0].Content != "结论已总结完毕" || !splitSegs[0].SuppressMentions {
 		t.Fatalf("unexpected first split segment: %+v", splitSegs[0])
 	}
-	if len(splitSegs[1].Mentions) != 1 || splitSegs[1].Mentions[0] != "arch" {
-		t.Fatalf("expected second segment to mention arch, got: %+v", splitSegs[1])
+	if len(splitSegs[1].Mentions) != 1 || splitSegs[1].Mentions[0] != "arch" || strings.Contains(splitSegs[1].Content, "OWL_WAKE") {
+		t.Fatalf("expected second segment to wake arch with stripped directive, got: %+v", splitSegs[1])
 	}
 
-	// 3. ParseMentions ignores handles inside inline backticks and fenced code blocks.
+	// 4. ParseMentions (for human messages) ignores handles inside inline backticks and fenced code blocks.
 	codeText := "配合 `@arch` 角色说明，代码里有：\n```java\n@Override\n@Component\n```\n真正需要唤醒的是 @reviewer"
 	mentions := lanroom.ParseMentions(codeText)
 	if len(mentions) != 1 || mentions[0] != "reviewer" {
@@ -714,5 +730,80 @@ func TestGroupChatWorkspaceFileAndFolderAttachments(t *testing.T) {
 	}
 	if !strings.Contains(got, "[Attached Folder:") || !strings.Contains(got, "api]") {
 		t.Fatalf("expected [Attached Folder: ...api] in agent prompt, got:\n%s", got)
+	}
+}
+
+func TestGroupRoomOpenAndCloseLANRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	host := newTestNode(t, "alice", "Alice", "demo-app", func(_ sdk.ChatRequest) (string, []sdk.ToolCall) {
+		return "local seat still works", nil
+	})
+
+	detail, err := host.mgr.CreateRoom(ctx, lanroom.CreateRoomInput{
+		RoomName:    "LAN Toggle Test",
+		Scope:       lanroom.ScopeLocal,
+		WorkspaceID: host.ws.ID,
+		Seats: []lanroom.SeatCreateSpec{
+			{
+				AgentHandle:    "coder",
+				RuntimeID:      sdk.DefaultRuntimeID,
+				AccessMode:     lanroom.AccessReadWrite,
+				ApprovalPolicy: lanroom.PolicyAllowAll,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	if detail.Room.Scope != lanroom.ScopeLocal || detail.Room.HubURL != "" {
+		t.Fatalf("expected initial local scope with empty hub_url, got scope=%q url=%q", detail.Room.Scope, detail.Room.HubURL)
+	}
+	if detail.Room.BusySeatCount != 0 || detail.Room.WaitingApprovalSeatCount != 0 {
+		t.Fatalf("expected zero busy/waiting seats when idle, got busy=%d waiting=%d", detail.Room.BusySeatCount, detail.Room.WaitingApprovalSeatCount)
+	}
+
+	// 1. Upgrade local -> LAN
+	opened, err := host.mgr.UpgradeRoomToLAN(ctx, detail.Room.RoomID, "127.0.0.1:0", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("UpgradeRoomToLAN: %v", err)
+	}
+	if opened.Room.Scope != lanroom.ScopeLAN || opened.Room.HubURL == "" || opened.Room.InviteLink == "" {
+		t.Fatalf("expected LAN scope with hub_url and invite_link, got %+v", opened.Room)
+	}
+
+	// 2. Downgrade LAN -> local (close TCP listener, clear hub_url/invite_link, record system notice)
+	closed, err := host.mgr.DowngradeRoomToLocal(ctx, detail.Room.RoomID)
+	if err != nil {
+		t.Fatalf("DowngradeRoomToLocal: %v", err)
+	}
+	if closed.Room.Scope != lanroom.ScopeLocal || closed.Room.HubURL != "" || closed.Room.InviteLink != "" {
+		t.Fatalf("expected local scope with cleared hub_url/invite_link, got scope=%q url=%q inv=%q",
+			closed.Room.Scope, closed.Room.HubURL, closed.Room.InviteLink)
+	}
+
+	// Verify local seat still replies after closing LAN sharing.
+	if err := host.mgr.PostHumanMessage(ctx, detail.Room.RoomID, "@coder still alive?", nil); err != nil {
+		t.Fatalf("PostHumanMessage after DowngradeRoomToLocal: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "local coder replies after LAN closed", func() bool {
+		d, dErr := host.mgr.GetRoomDetail(ctx, detail.Room.RoomID)
+		if dErr != nil {
+			return false
+		}
+		for _, m := range d.Messages {
+			if m.SenderAgentHandle == "coder" && strings.Contains(m.Content, "local seat still works") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 3. Re-open LAN sharing again on demand
+	reopened, err := host.mgr.UpgradeRoomToLAN(ctx, detail.Room.RoomID, "127.0.0.1:0", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("re-open UpgradeRoomToLAN: %v", err)
+	}
+	if reopened.Room.Scope != lanroom.ScopeLAN || reopened.Room.HubURL == "" || reopened.Room.InviteLink == "" {
+		t.Fatalf("expected re-opened LAN scope with fresh url/invite, got %+v", reopened.Room)
 	}
 }

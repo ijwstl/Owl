@@ -11,6 +11,15 @@
           var saved = localStorage.getItem('owl:theme');
           var theme = saved === 'light' ? 'light' : 'dark';
           document.documentElement.setAttribute('data-theme', theme);
+          var ua = (navigator.userAgent || '').toLowerCase();
+          var plat = (navigator.platform || '').toLowerCase();
+          var os =
+            plat.indexOf('mac') >= 0 || ua.indexOf('macintosh') >= 0
+              ? 'darwin'
+              : plat.indexOf('win') >= 0 || ua.indexOf('windows') >= 0
+              ? 'windows'
+              : 'linux';
+          document.documentElement.setAttribute('data-os', os);
         } catch (e) {}
       })();
     </script>

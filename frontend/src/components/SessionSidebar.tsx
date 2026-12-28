@@ -625,18 +625,46 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
     if (sess.session_kind === 'lan_group') {
       const room = lanRoomBySessionId.get(sess.id);
       const isEnded = room?.status === 'ended';
-      const isOnline = room?.status === 'active' && room?.connected;
+      const isWaiting =
+        !isEnded &&
+        ((room?.waiting_approval_seat_count ?? 0) > 0 || pendingApprovalSessionIds.has(sess.id));
+      const isRunning = !isEnded && (room?.busy_seat_count ?? 0) > 0;
+      const isDisconnected =
+        !isEnded &&
+        room?.scope === 'lan' &&
+        room?.role === 'peer' &&
+        (!room.connected || room.status === 'disconnected');
+
+      const groupDotClass = isWaiting
+        ? 'owl-dot-approval'
+        : isRunning
+        ? 'owl-dot-running'
+        : isDisconnected
+        ? 'owl-dot-error'
+        : '';
+      const groupHint = isWaiting
+        ? t('sidebar.statusWaitingApproval')
+        : isRunning
+        ? t('sidebar.statusRunning')
+        : isDisconnected
+        ? t('lanRoom.statusDisconnected')
+        : '';
+
       return (
         <span
-          className="relative inline-flex items-center shrink-0"
-          title={t('lanRoom.sidebarBadge')}
+          className="relative inline-flex items-center justify-center shrink-0"
+          title={groupHint ? `${t('lanRoom.sidebarBadge')} · ${groupHint}` : t('lanRoom.sidebarBadge')}
         >
-          <Users className={`h-3.5 w-3.5 ${isEnded ? 'text-ink-muted' : 'text-blue-600 dark:text-blue-400'}`} />
-          <span
-            className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ${
-              isEnded ? 'bg-ink-muted/40' : isOnline ? 'bg-emerald-500' : 'bg-amber-500'
+          <Users
+            className={`h-3.5 w-3.5 ${
+              isEnded ? 'text-ink-muted' : 'text-blue-600 dark:text-blue-400'
             }`}
           />
+          {groupDotClass && (
+            <span
+              className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-sidebar ${groupDotClass}`}
+            />
+          )}
         </span>
       );
     }

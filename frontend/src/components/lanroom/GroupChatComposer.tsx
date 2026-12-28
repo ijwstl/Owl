@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUp,
@@ -19,6 +19,7 @@ import type {
 } from '../../types/owl';
 import { basename } from '../../utils/format';
 import { isImageFilePath, type AttachedPathRef } from '../../utils/messageRefs';
+import { useWindowsIMEFocusRecovery } from '../../utils/useWindowsIMEFocusRecovery';
 import { FileTypeIcon } from '../FileTypeIcon';
 import {
   AttachmentStrip,
@@ -79,7 +80,6 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
   const [input, setInput] = useState('');
   const [cursorPos, setCursorPos] = useState(0);
   const [sending, setSending] = useState(false);
-  const [isComposing, setIsComposing] = useState(false);
   const [attachedPaths, setAttachedPaths] = useState<AttachedPathRef[]>([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
 
@@ -89,7 +89,23 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
   const [autocompleteIdx, setAutocompleteIdx] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef(false);
+  const lastCompositionEndRef = useRef(0);
   const menuListRef = useRef<HTMLDivElement | null>(null);
+
+  useWindowsIMEFocusRecovery({
+    textareaRef,
+    isComposingRef,
+    visible: activeAppView === 'workbench' && !disabled,
+  });
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || isComposingRef.current) return;
+    if (el.value !== input) {
+      el.value = input;
+    }
+  }, [input]);
 
   const appendAttachmentItems = useCallback((items: AttachedPathRef[]) => {
     if (!items.length) return;
@@ -222,11 +238,10 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
         window.requestAnimationFrame(() => {
           const node = textareaRef.current;
           if (!node) return;
+          if (node.value !== nextVal) node.value = nextVal;
           node.focus();
           node.setSelectionRange(nextCaret, nextCaret);
           setCursorPos(nextCaret);
-          node.style.height = 'auto';
-          node.style.height = `${Math.min(node.scrollHeight, 192)}px`;
         });
         return nextVal;
       });
@@ -444,8 +459,9 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
   };
 
   const handleSend = async () => {
+    const liveInput = textareaRef.current?.value ?? input;
     if (disabled || sending || uploadingAttachments) return;
-    if (!input.trim() && attachedPaths.length === 0) return;
+    if (!liveInput.trim() && attachedPaths.length === 0) return;
 
     setSending(true);
     try {
@@ -463,14 +479,15 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
             }))
           : undefined;
 
-      await owlApi.postLANRoomMessage(roomId, input.trim(), attachments);
+      await owlApi.postLANRoomMessage(roomId, liveInput.trim(), attachments);
+      isComposingRef.current = false;
       setInput('');
       setCursorPos(0);
       setAttachedPaths([]);
       setMenuDismissedKey(null);
       setAutocompleteIdx(0);
       if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
+        textareaRef.current.value = '';
       }
     } catch (err) {
       pushToast({
@@ -514,13 +531,15 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
                       }}
                       className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                         selected
-                          ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
-                          : 'text-ink hover:bg-hover'
+                          ? 'bg-active text-ink'
+                          : 'text-ink-secondary hover:bg-hover'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 truncate">
                         <AtSign className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                        <span className="font-mono font-medium">{opt.seat.agent_handle}</span>
+                        <span className="font-mono font-medium text-ink">
+                          {opt.seat.agent_handle}
+                        </span>
                         <span className="truncate text-ink-muted">{opt.seat.project_name}</span>
                       </div>
                       <Badge variant="secondary" className="text-[10px] shrink-0">
@@ -560,7 +579,7 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
                       }}
                       className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                         selected
-                          ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                          ? 'bg-active text-ink'
                           : 'text-ink-secondary hover:bg-hover'
                       }`}
                     >
@@ -597,7 +616,7 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
                     }}
                     className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                       selected
-                        ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                        ? 'bg-active text-ink'
                         : 'text-ink-secondary hover:bg-hover'
                     }`}
                   >
@@ -627,7 +646,7 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
             }
           }}
           onDrop={handleComposerDrop}
-          className="rounded-2xl border border-hairline-strong bg-panel/95 p-1.5 shadow-xl backdrop-blur-md"
+          className="owl-composer-shell rounded-2xl border border-hairline-strong bg-panel/95 p-1.5 shadow-xl backdrop-blur-md"
         >
           {/* Top Context Strip: Bound Project + Unified Staged Attachments (Images / Files / Folders) */}
           {(workspace || attachedPaths.length > 0 || uploadingAttachments) && (
@@ -660,84 +679,108 @@ export const GroupChatComposer: React.FC<GroupChatComposerProps> = ({
 
           {/* Inner Elevated Input Card */}
           <div className="rounded-xl border border-hairline bg-elevated focus-within:border-blue-500/50 transition-colors">
-            <textarea
-              ref={textareaRef}
-              value={input}
-              disabled={disabled}
-              rows={2}
-              onCompositionStart={() => setIsComposing(true)}
-              onCompositionEnd={(e) => {
-                setIsComposing(false);
-                const el = e.currentTarget;
-                setCursorPos(el.selectionStart ?? el.value.length);
-                window.requestAnimationFrame(() => {
-                  el.style.height = 'auto';
-                  el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
-                });
-              }}
-              onChange={(e) => {
-                const el = e.target;
-                const val = el.value;
-                setInput(val);
-                const composing =
-                  isComposing || Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
-                if (composing) {
-                  if (el.scrollHeight > el.clientHeight) {
-                    el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
+            <div className="grid grid-cols-[minmax(0,1fr)]">
+              <div
+                aria-hidden="true"
+                className="col-start-1 row-start-1 min-w-0 invisible pointer-events-none whitespace-pre-wrap break-words px-3.5 pt-3 pb-1.5 text-[0.94rem] leading-relaxed min-h-[4.2rem] max-h-48 overflow-hidden"
+              >
+                {input ? `${input}\u200b` : ' \n '}
+              </div>
+              <textarea
+                ref={textareaRef}
+                defaultValue={input}
+                disabled={disabled}
+                rows={2}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false;
+                  lastCompositionEndRef.current = Date.now();
+                  const el = e.currentTarget;
+                  const val = el.value;
+                  setInput(val);
+                  setCursorPos(el.selectionStart ?? val.length);
+                  setMenuDismissedKey(null);
+                }}
+                onBlur={(e) => {
+                  if (isComposingRef.current) {
+                    isComposingRef.current = false;
+                    const el = e.currentTarget;
+                    setInput(el.value);
+                    setCursorPos(el.selectionStart ?? el.value.length);
                   }
-                  return;
+                }}
+                onChange={(e) => {
+                  const el = e.target;
+                  const composing =
+                    isComposingRef.current ||
+                    Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+                  if (composing) {
+                    return;
+                  }
+                  const val = el.value;
+                  setInput(val);
+                  setCursorPos(el.selectionStart ?? val.length);
+                  setMenuDismissedKey(null);
+                }}
+                onSelect={(e) => {
+                  if (isComposingRef.current) return;
+                  const el = e.currentTarget;
+                  setCursorPos(el.selectionStart ?? el.value.length);
+                }}
+                onKeyUp={(e) => {
+                  if (isComposingRef.current) return;
+                  const el = e.currentTarget;
+                  setCursorPos(el.selectionStart ?? el.value.length);
+                }}
+                onPaste={handlePaste}
+                onKeyDown={(e) => {
+                  if (
+                    e.nativeEvent.isComposing ||
+                    e.keyCode === 229 ||
+                    e.key === 'Process' ||
+                    isComposingRef.current ||
+                    Date.now() - lastCompositionEndRef.current < 120
+                  ) {
+                    return;
+                  }
+                  if (showAtMenu && atOptions.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setAutocompleteIdx((i) => (Math.min(i, atOptions.length - 1) + 1) % atOptions.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setAutocompleteIdx(
+                        (i) => (Math.min(i, atOptions.length - 1) - 1 + atOptions.length) % atOptions.length
+                      );
+                      return;
+                    }
+                    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                      e.preventDefault();
+                      const opt = atOptions[safeAutocompleteIdx];
+                      if (opt) applyAtOption(opt);
+                      return;
+                    }
+                    if (e.key === 'Escape' && activeAtTrigger) {
+                      e.preventDefault();
+                      setMenuDismissedKey(activeAtTrigger.key);
+                      return;
+                    }
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder={
+                  disabled ? t('lanRoom.endedInputPlaceholder') : t('lanRoom.inputPlaceholderV2')
                 }
-                setCursorPos(el.selectionStart ?? val.length);
-                setMenuDismissedKey(null);
-                el.style.height = 'auto';
-                el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
-              }}
-              onSelect={(e) => {
-                if (isComposing) return;
-                const el = e.currentTarget;
-                setCursorPos(el.selectionStart ?? el.value.length);
-              }}
-              onKeyUp={(e) => {
-                if (isComposing) return;
-                const el = e.currentTarget;
-                setCursorPos(el.selectionStart ?? el.value.length);
-              }}
-              onPaste={handlePaste}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposing) return;
-                if (showAtMenu && atOptions.length > 0) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setAutocompleteIdx((i) => (i + 1) % atOptions.length);
-                    return;
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setAutocompleteIdx((i) => (i - 1 + atOptions.length) % atOptions.length);
-                    return;
-                  }
-                  if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
-                    e.preventDefault();
-                    const opt = atOptions[safeAutocompleteIdx];
-                    if (opt) applyAtOption(opt);
-                    return;
-                  }
-                  if (e.key === 'Escape' && activeAtTrigger) {
-                    e.preventDefault();
-                    setMenuDismissedKey(activeAtTrigger.key);
-                    return;
-                  }
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-              placeholder={
-                disabled ? t('lanRoom.endedInputPlaceholder') : t('lanRoom.inputPlaceholderV2')
-              }
-              className="w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[0.94rem] leading-relaxed text-ink placeholder:text-ink-muted focus:outline-none max-h-48 select-text disabled:cursor-not-allowed disabled:opacity-50"
-            />
+                className="col-start-1 row-start-1 min-w-0 w-full h-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[0.94rem] leading-relaxed text-ink placeholder:text-ink-muted focus:outline-none min-h-[4.2rem] max-h-48 overflow-y-auto whitespace-pre-wrap break-words select-text disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
 
             {/* Embedded Composer Footer Toolbar */}
             <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">

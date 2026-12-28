@@ -181,7 +181,8 @@ func (m *Manager) Close() error {
 	return m.rotator.Close()
 }
 
-// ReadRecentLogs scans the active log file and returns the newest matching entries.
+// ReadRecentLogs scans the active log file and returns the newest matching entries
+// in reverse-chronological order (newest first).
 func (m *Manager) ReadRecentLogs(filter LogFilter) ([]LogEntry, error) {
 	_ = m.rotator.Sync()
 
@@ -259,6 +260,9 @@ func (m *Manager) ReadRecentLogs(filter LogFilter) ([]LogEntry, error) {
 	}
 	if len(matched) > limit {
 		matched = matched[len(matched)-limit:]
+	}
+	for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
+		matched[i], matched[j] = matched[j], matched[i]
 	}
 	return matched, nil
 }

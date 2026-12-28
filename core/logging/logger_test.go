@@ -63,7 +63,7 @@ func TestLoggerRedactionAndLiveLevelSwitch(t *testing.T) {
 		t.Fatalf("harmless telemetry field prompt_tokens should NOT be redacted: %s", content)
 	}
 
-	// Verify structured log viewer query.
+	// Verify structured log viewer query returns newest entries first (reverse-chronological).
 	entries, err := mgr.ReadRecentLogs(LogFilter{
 		SessionID: "sess-1",
 		Component: "agent",
@@ -74,6 +74,12 @@ func TestLoggerRedactionAndLiveLevelSwitch(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 entries, got %d", len(entries))
+	}
+	if entries[0].Msg != "visible debug after hot switch" {
+		t.Fatalf("expected newest entry first, got entries[0].Msg=%q entries[1].Msg=%q", entries[0].Msg, entries[1].Msg)
+	}
+	if !strings.HasPrefix(entries[1].Msg, "calling model with") {
+		t.Fatalf("expected older entry second, got entries[1].Msg=%q", entries[1].Msg)
 	}
 }
 

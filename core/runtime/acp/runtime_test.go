@@ -1432,6 +1432,45 @@ func TestACPNativeSessionFork_SuccessCollisionAndUnsupported(t *testing.T) {
 	}
 }
 
+func TestParseCodexACPv2CapabilitiesIncludesNativeFork(t *testing.T) {
+	// Mirrors @agentclientprotocol/codex-acp v2.x initialize result.
+	res := initializeResult{
+		ProtocolVersion: 1,
+		AgentInfo: implementationInfo{
+			Name:    "@agentclientprotocol/codex-acp",
+			Title:   "Codex",
+			Version: "2.17.0",
+		},
+		AgentCapabilities: json.RawMessage(`{
+			"loadSession": true,
+			"promptCapabilities": {"embeddedContext": true, "image": true},
+			"sessionCapabilities": {
+				"resume": {},
+				"list": {},
+				"close": {},
+				"delete": {},
+				"fork": {},
+				"options": {},
+				"title": {},
+				"additionalDirectories": {},
+				"systemPrompt": {}
+			},
+			"mcpCapabilities": {"acp": true, "http": true, "sse": false}
+		}`),
+	}
+
+	caps, mcpCaps := parseAgentCapabilitiesDetailed(res)
+	if !caps.SupportsForkSession {
+		t.Fatalf("expected Codex ACP v2 SupportsForkSession=true, got %+v", caps)
+	}
+	if !caps.SupportsLoadSession || !caps.SupportsMultiRoot || !caps.SupportsImage || !caps.SupportsMCPServers {
+		t.Fatalf("unexpected Codex ACP v2 capabilities: %+v", caps)
+	}
+	if !mcpCaps.HTTP || mcpCaps.SSE || !mcpCaps.Stdio {
+		t.Fatalf("unexpected Codex ACP v2 mcpCaps: %+v", mcpCaps)
+	}
+}
+
 type recordingApprovalBridge struct {
 	called bool
 }

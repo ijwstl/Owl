@@ -706,7 +706,7 @@ func (s *SessionService) tryNativeExternalFork(ctx context.Context, source, fork
 	if err != nil {
 		return
 	}
-	forkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	forkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	newExtID, err := forkable.ForkSession(forkCtx, source.ID, strings.TrimSpace(source.ExternalSessionID), spec)

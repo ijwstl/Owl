@@ -76,7 +76,6 @@ export const LANRoomModal: React.FC = () => {
   const [roomName, setRoomName] = useState('');
   const [inviteLink, setInviteLink] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
-  const [pureHuman, setPureHuman] = useState(false);
   const [localSeats, setLocalSeats] = useState<LocalSeatDraft[]>([]);
   const [fleetDrafts, setFleetDrafts] = useState<FleetSeatDraft[]>([]);
   const [maxAutoHops, setMaxAutoHops] = useState('3');
@@ -118,7 +117,6 @@ export const LANRoomModal: React.FC = () => {
     setRoomName('');
     const defaultWs = modal.workspaceId || workspaces[0]?.id || '';
     setWorkspaceId(defaultWs);
-    setPureHuman(false);
     const baseHandle =
       sanitizeHandle(userProfile?.user_name || userProfile?.display_name || '') || 'owl-agent';
     setLocalSeats([
@@ -193,7 +191,6 @@ export const LANRoomModal: React.FC = () => {
   const hasWritableSeat = localSeats.some((s) => s.access_mode === 'readwrite');
 
   const applyPresetHighLow = () => {
-    setPureHuman(false);
     setScope('local');
     const firstRt = enabledRuntimes[0]?.id || 'owl-native';
     const secondRt = enabledRuntimes[1]?.id || firstRt;
@@ -218,7 +215,6 @@ export const LANRoomModal: React.FC = () => {
   };
 
   const handleAddLocalSeat = () => {
-    setPureHuman(false);
     const idx = localSeats.length + 1;
     setLocalSeats((prev) => [
       ...prev,
@@ -264,7 +260,6 @@ export const LANRoomModal: React.FC = () => {
   };
 
   const buildSeatPayload = (): LANSeatCreateSpec[] => {
-    if (pureHuman) return [];
     return localSeats
       .filter((s) => sanitizeHandle(s.agent_handle) !== '')
       .map((s) => ({
@@ -306,7 +301,7 @@ export const LANRoomModal: React.FC = () => {
         workspace_id: workspaceId,
         seats,
         managed_hosts: managedHosts.length > 0 ? managedHosts : undefined,
-        pure_human: pureHuman || seats.length === 0,
+        pure_human: seats.length === 0,
         max_auto_hops: Math.max(1, parseInt(maxAutoHops, 10) || 3),
       });
       await Promise.all([refreshSessions(), refreshLANRooms()]);
@@ -347,7 +342,7 @@ export const LANRoomModal: React.FC = () => {
         invite_link: inviteLink.trim(),
         workspace_id: workspaceId,
         seats,
-        pure_human: pureHuman || seats.length === 0,
+        pure_human: seats.length === 0,
       });
       await Promise.all([refreshSessions(), refreshLANRooms()]);
       await selectSession(detail.room.anchor_session_id);
@@ -375,11 +370,11 @@ export const LANRoomModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4 owl-overlay-anim">
-      <div className="flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-panel text-ink shadow-2xl owl-dialog-anim">
+      <div className="flex max-h-[88vh] w-full max-w-[700px] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-panel text-ink shadow-2xl owl-dialog-anim">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
               <Users className="h-4 w-4" />
             </div>
             <div>
@@ -568,25 +563,25 @@ export const LANRoomModal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setScope('lan')}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
                           scope === 'lan'
-                            ? 'border-blue-500/60 bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                            ? 'border-blue-500/60 bg-blue-500/10 text-blue-700 dark:text-blue-300'
                             : 'border-hairline bg-elevated text-ink-secondary hover:text-ink'
                         }`}
                       >
-                        <Globe className="h-3.5 w-3.5" />
+                        <Globe className="h-3.5 w-3.5 shrink-0" />
                         {t('lanRoom.scopeLAN')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setScope('local')}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
                           scope === 'local'
-                            ? 'border-blue-500/60 bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                            ? 'border-blue-500/60 bg-blue-500/10 text-blue-700 dark:text-blue-300'
                             : 'border-hairline bg-elevated text-ink-secondary hover:text-ink'
                         }`}
                       >
-                        <Laptop className="h-3.5 w-3.5" />
+                        <Laptop className="h-3.5 w-3.5 shrink-0" />
                         {t('lanRoom.scopeLocal')}
                       </button>
                     </div>
@@ -594,9 +589,9 @@ export const LANRoomModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={applyPresetHighLow}
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11.5px] font-medium text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
                     >
-                      <Sparkles className="h-3 w-3" />
+                      <Sparkles className="h-3 w-3 shrink-0" />
                       {t('lanRoom.presetHighLow')}
                     </button>
                   </div>
@@ -605,8 +600,8 @@ export const LANRoomModal: React.FC = () => {
 
               {/* Local Seats Builder (0..N seats; max 1 readwrite) */}
               <div className="space-y-2 rounded-xl border border-hairline bg-canvas/70 p-3">
-                <div className="flex items-center justify-between">
-                  <div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
                     <div className="text-[12px] font-semibold text-ink">
                       {t('lanRoom.localSeatsTitle')}
                     </div>
@@ -614,34 +609,19 @@ export const LANRoomModal: React.FC = () => {
                       {t('lanRoom.localSeatsRule')}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setPureHuman((v) => !v)}
-                      className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
-                        pureHuman
-                          ? 'border-blue-500/60 bg-blue-500/12 text-blue-700 dark:text-blue-300'
-                          : 'border-hairline bg-elevated text-ink-secondary hover:text-ink'
-                      }`}
-                    >
-                      {t('lanRoom.pureHumanToggle')}
-                    </button>
-                    {!pureHuman && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="h-7 gap-1 px-2 text-[11px]"
-                        onClick={handleAddLocalSeat}
-                      >
-                        <Plus className="h-3 w-3" />
-                        {t('lanRoom.addSeat')}
-                      </Button>
-                    )}
-                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 shrink-0 gap-1 whitespace-nowrap px-2.5 text-[11.5px]"
+                    onClick={handleAddLocalSeat}
+                  >
+                    <Plus className="h-3 w-3" />
+                    {t('lanRoom.addSeat')}
+                  </Button>
                 </div>
 
-                {pureHuman ? (
+                {localSeats.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-hairline px-3 py-2.5 text-[11.5px] text-ink-muted">
                     {t('lanRoom.pureHumanDesc')}
                   </div>
@@ -660,7 +640,7 @@ export const LANRoomModal: React.FC = () => {
                                 updateLocalSeat(seat.key, { agent_handle: e.target.value })
                               }
                               placeholder="@handle"
-                              className="h-8 font-mono text-[12px]"
+                              className="h-8 font-mono text-xs"
                             />
                           </div>
                           <div className="col-span-3">
@@ -668,6 +648,7 @@ export const LANRoomModal: React.FC = () => {
                               value={seat.runtime_id}
                               onValueChange={(v) => updateLocalSeat(seat.key, { runtime_id: v })}
                               options={runtimeOptions}
+                              className="h-8 px-2.5 text-xs"
                             />
                           </div>
                           <div className="col-span-2">
@@ -677,6 +658,7 @@ export const LANRoomModal: React.FC = () => {
                                 updateLocalSeat(seat.key, { access_mode: v as LANAccessMode })
                               }
                               options={accessOptions}
+                              className="h-8 px-2.5 text-xs"
                             />
                           </div>
                           <div className="col-span-3">
@@ -688,6 +670,7 @@ export const LANRoomModal: React.FC = () => {
                                 })
                               }
                               options={policyOptions}
+                              className="h-8 px-2.5 text-xs"
                             />
                           </div>
                           <div className="col-span-1 flex justify-end">

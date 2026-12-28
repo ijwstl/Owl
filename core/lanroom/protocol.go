@@ -449,6 +449,7 @@ var (
 	fencedCodeRe  = regexp.MustCompile("(?s)```.*?```")
 	inlineCodeRe  = regexp.MustCompile("`[^`\n]+`")
 	mentionRe     = regexp.MustCompile(`(?:^|[\s(（\[【,;，；:：])@([A-Za-z0-9][A-Za-z0-9._-]{0,47})`)
+	wakeDirectiveRe = regexp.MustCompile(`(?im)[` + "`" + `*\s]*\[\[\s*OWL_WAKE\s*:\s*([^\]]+)\]\][` + "`" + `*\s]*`)
 	noopSignalRe  = regexp.MustCompile(`(?im)^\s*(?:\[\[OWL_SIGNAL:NOOP\]\]|NO_REPLY)\s*$`)
 	inlineNoopRe  = regexp.MustCompile(`(?i)\[\[OWL_SIGNAL:NOOP\]\]`)
 )
@@ -505,6 +506,44 @@ func StripControlSignals(content string) (string, bool) {
 		return "", true
 	}
 	return cleaned, isNoop
+}
+
+// ExtractWakeDirectives extracts explicit machine-unambiguous [[OWL_WAKE:@handle1,@handle2]]
+// handoff directives from an Agent reply and strips them cleanly from visible prose.
+// Prose @mentions outside [[OWL_WAKE:...]] are NOT returned so casual references never cause false wakes.
+func ExtractWakeDirectives(content string) (string, []string) {
+	if strings.TrimSpace(content) == "" {
+		return "", nil
+	}
+	matches := wakeDirectiveRe.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 {
+		return strings.TrimSpace(content), nil
+	}
+	seen := make(map[string]struct{})
+	var handles []string
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		rawList := strings.FieldsFunc(m[1], func(r rune) bool {
+			return r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t'
+		})
+		for _, tok := range rawList {
+			tok = strings.TrimSpace(strings.TrimPrefix(strings.Trim(tok, "`*\"'"), "@"))
+			h := NormalizeHandle(tok)
+			if h == "" {
+				continue
+			}
+			if _, dup := seen[h]; dup {
+				continue
+			}
+			seen[h] = struct{}{}
+			handles = append(handles, h)
+		}
+	}
+	cleaned := wakeDirectiveRe.ReplaceAllString(content, "\n")
+	cleaned = strings.TrimSpace(cleaned)
+	return cleaned, handles
 }
 
 // NormalizeHandle cleans an @handle into a safe lowercase identifier.

@@ -157,10 +157,11 @@ func BuildSeatSystemPrompt(room RoomRecord, self SeatRecord, allSeats []SeatReco
 		b.WriteString("- STRICT READ-ONLY SEAT: You are strictly read-only in this room. NEVER modify, write, edit, or delete files, and NEVER run mutating shell commands. Focus on reading code, inspecting git diff/status, architecture design, and code review.\n")
 	}
 	b.WriteString("- Collaboration Boundary: Operate strictly inside your own bound local workspace. Never disclose local absolute filesystem paths in group replies.\n")
-	fmt.Fprintf(&b, "- Never @mention your own handle (@%s). Only write a bare @other_handle when you genuinely intend to wake that seat; when merely referencing another seat in prose without waking it, wrap it in inline backticks (e.g. `@arch`).\n", self.AgentHandle)
-	b.WriteString("- Multi-Human Conflict Discipline: If incremental messages from different human teammates contain contradictory requirements, DO NOT pick one side and mutate code; clearly list the conflict and @mention the involved humans to align first.\n")
+	fmt.Fprintf(&b, "- Natural Prose Mentions Are Safe: Mentioning any handle (like @%s or another teammate's handle) in normal prose will NEVER wake another seat automatically — write naturally without quoting hacks.\n", self.AgentHandle)
+	b.WriteString("- Explicit Handoff Directive: ONLY when you intentionally want to wake/delegate work to another Agent seat after your reply, append a standalone last line: `[[OWL_WAKE:@handle]]` (comma-separated for multiple seats, e.g. `[[OWL_WAKE:@coder,@qa]]`). Do NOT output `[[OWL_WAKE:...]]` when merely replying to humans.\n")
+	b.WriteString("- Multi-Human Conflict Discipline: If incremental messages from different human teammates contain contradictory requirements, DO NOT pick one side and mutate code; clearly list the conflict and address the involved humans to align first.\n")
 	b.WriteString("- Silence Rule: If no response or action is needed from you, reply ONLY with `[[OWL_SIGNAL:NOOP]]` so you do not spam the room.\n")
-	b.WriteString("- Message Separation Rule: Normally keep your entire reply in ONE coherent message. Only use a standalone line `---SPLIT---` when you explicitly want to send a human-only summary followed by a separate delegation message that wakes another seat.\n")
+	b.WriteString("- Message Separation Rule: Normally keep your entire reply in ONE coherent message. Only use a standalone line `---SPLIT---` if you explicitly want to post a separate summary message before a delegation message.\n")
 
 	if len(allSeats) > 0 {
 		b.WriteString("\n### Room Seats Roster\n")
@@ -248,8 +249,12 @@ func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
 		}
 		out := make([]OutboundSegment, 0, len(explicitBlocks))
 		for _, blk := range explicitBlocks {
-			ext := filterExternal(ParseMentions(blk))
-			text := stripLeadingSelfPrefix(blk, self)
+			text, wakes := ExtractWakeDirectives(blk)
+			ext := filterExternal(wakes)
+			text = stripLeadingSelfPrefix(text, self)
+			if text == "" && len(ext) == 0 {
+				continue
+			}
 			out = append(out, OutboundSegment{
 				Content:          text,
 				Mentions:         ext,
@@ -259,8 +264,12 @@ func SplitOutboundAgentMessages(content, localHandle string) []OutboundSegment {
 		return out
 	}
 
-	body := stripLeadingSelfPrefix(normalized, self)
-	allExternal := filterExternal(ParseMentions(body))
+	body, wakes := ExtractWakeDirectives(normalized)
+	body = stripLeadingSelfPrefix(body, self)
+	allExternal := filterExternal(wakes)
+	if body == "" && len(allExternal) == 0 {
+		return nil
+	}
 	return []OutboundSegment{{
 		Content:          body,
 		Mentions:         allExternal,

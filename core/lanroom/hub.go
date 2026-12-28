@@ -286,6 +286,88 @@ func (h *Hub) StartLAN(listenAddrOverride, advertiseHostOverride string) (string
 	return wsURL, nil
 }
 
+// StopLAN shuts down the LAN TCP listener and disconnects all remote WebSocket peers,
+// returning the room to scope='local' while keeping the host's in-process local node
+// and full history intact. Safe to call repeatedly; StartLAN can re-open LAN later.
+func (h *Hub) StopLAN() (int, error) {
+	h.mu.Lock()
+	if h.server == nil && h.scope == ScopeLocal {
+		h.mu.Unlock()
+		return 0, nil
+	}
+	srv := h.server
+	h.server = nil
+	h.listener = nil
+	h.wsURL = ""
+	h.scope = ScopeLocal
+
+	remotes := make([]*hubConn, 0)
+	for _, c := range h.conns {
+		if !c.isLocal {
+			remotes = append(remotes, c)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range remotes {
+		c.closeDone()
+		if c.conn != nil {
+			_ = c.conn.Close(websocket.StatusNormalClosure, "host closed LAN access")
+		}
+	}
+
+	var shutErr error
+	if srv != nil {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shutErr = srv.Shutdown(shutCtx)
+		cancel()
+	}
+	return len(remotes), shutErr
+}
+
+// BroadcastSystemNotice appends and broadcasts a system_notice message (persisted if store is attached).
+func (h *Hub) BroadcastSystemNotice(actor UserCard, content string) {
+	text := strings.TrimSpace(content)
+	if text == "" {
+		return
+	}
+	actor = SanitizeUserCard(actor)
+	actorName := actor.DisplayName
+	if actorName == "" {
+		actorName = actor.UserName
+	}
+
+	h.mu.Lock()
+	if h.closed || h.status == StatusEnded {
+		h.mu.Unlock()
+		return
+	}
+	msg := h.appendMessageLocked(RoomMessage{
+		RoomID:            h.roomID,
+		ClientMsgID:       "sys_" + storage.NewID(),
+		TopicID:           h.activeTopicID,
+		MsgKind:           MsgKindSystemNotice,
+		SenderUserID:      actor.UserID,
+		SenderUserName:    actor.UserName,
+		SenderDisplayName: actorName,
+		SenderKind:        SenderKindSystem,
+		SuppressMentions:  true,
+		Content:           text,
+		Timestamp:         time.Now().UnixMilli(),
+	})
+	frame, _ := EncodeFrame(FrameTypeMsgBroadcast, msg)
+	conns := h.snapshotConnsLocked()
+	store := h.store
+	h.mu.Unlock()
+
+	if store != nil {
+		_ = store.SaveMessage(context.Background(), msg)
+	}
+	for _, c := range conns {
+		enqueueFrame(c, frame)
+	}
+}
+
 // URL returns the WebSocket endpoint URL (empty when running in local-only mode).
 func (h *Hub) URL() string {
 	h.mu.RLock()
@@ -602,6 +684,11 @@ func (h *Hub) serveWSConn(ctx context.Context, conn *websocket.Conn) {
 		_ = conn.Close(websocket.StatusNormalClosure, "room ended")
 		return
 	}
+	if h.scope != ScopeLAN {
+		h.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "room is in local-only mode")
+		return
+	}
 	// Check handle uniqueness against all existing seats from different seat_ids.
 	for _, sc := range cleanSeats {
 		for existingID, existingSeat := range h.seats {
@@ -845,7 +932,11 @@ func (h *Hub) handleMsgPost(hc *hubConn, post *MsgPostPayload) (RoomMessage, err
 	suppress := post.SuppressMentions
 	if !suppress {
 		if len(post.Mentions) == 0 {
-			mentions = ParseMentions(content)
+			// Only human messages derive wake targets from bare @mentions in prose.
+			// Agent messages MUST supply explicit Mentions (parsed from [[OWL_WAKE:...]]) so prose never causes false wakes.
+			if senderKind == SenderKindHuman {
+				mentions = ParseMentions(content)
+			}
 		} else {
 			norm := make([]string, 0, len(post.Mentions))
 			for _, m := range post.Mentions {

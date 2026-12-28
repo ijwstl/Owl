@@ -47,6 +47,7 @@ func (s *RuntimeService) buildView(cfg sdk.AgentRuntimeConfig) AgentRuntimeView 
 		caps := sdk.RuntimeCapabilities{
 			SupportsMultiRoot:      true,
 			SupportsLoadSession:    true,
+			SupportsForkSession:    true,
 			SupportsMCPServers:     true,
 			SupportsApprovalBridge: true,
 			AgentName:              "Owl Native",

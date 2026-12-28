@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   Archive,
+  ArrowRight,
   Bot,
   Check,
   CheckSquare,
@@ -29,6 +30,7 @@ import {
   Upload,
   User,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { isWailsRuntime, LOCAL_HOST_ID, owlApi } from '../api/client';
@@ -50,6 +52,7 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ImageLightboxModal, type LightboxImageTarget } from './composer/AttachmentStrip';
 import { GroupChatComposer } from './lanroom/GroupChatComposer';
+import { LiveSeatActivityCard } from './lanroom/LiveSeatActivityCard';
 import { SeatTraceModal } from './lanroom/SeatTraceModal';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -147,6 +150,11 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
   const isEnded = room?.status === 'ended';
   const isHost = room?.role === 'host';
 
+  const activeBusySeats = useMemo(
+    () => seats.filter((s) => s.state === 'thinking' || s.state === 'waiting_approval'),
+    [seats]
+  );
+
   const boundWorkspace = useMemo(() => {
     const wsId = room?.workspace_id || session.workspace_id;
     if (!wsId) return null;
@@ -214,7 +222,7 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, roomApprovals.length, pendingDrafts.length]);
+  }, [messages.length, activeBusySeats.length, roomApprovals.length, pendingDrafts.length]);
 
   const hasDragFiles = (dt: DataTransfer | null | undefined): boolean => {
     if (!dt) return false;
@@ -284,8 +292,23 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
     if (!room) return;
     try {
       await owlApi.upgradeLANRoomToLAN(room.room_id);
-      await loadLANRoomBySession(session.id);
+      await Promise.all([loadLANRoomBySession(session.id), refreshLANRooms()]);
       pushToast({ level: 'success', title: t('lanRoom.upgradedToLAN') });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleDowngradeToLocal = async () => {
+    if (!room) return;
+    try {
+      await owlApi.downgradeLANRoomToLocal(room.room_id);
+      await Promise.all([loadLANRoomBySession(session.id), refreshLANRooms()]);
+      pushToast({ level: 'success', title: t('lanRoom.downgradedToLocal') });
     } catch (err) {
       pushToast({
         level: 'error',
@@ -531,7 +554,7 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
         data-drag-active={isDragOver ? 'true' : 'false'}
         className="owl-native-drop-overlay absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-blue-500/60 bg-canvas/90 backdrop-blur-sm select-none"
       >
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/35 bg-blue-500/12 text-blue-600 dark:text-blue-400">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/35 bg-blue-500/10 text-blue-600 dark:text-blue-400">
           <Upload className="h-6 w-6" />
         </div>
         <p className="text-sm font-medium text-ink">{t('chat.dropFilesTitle')}</p>
@@ -652,7 +675,7 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
             onClick={() => setBoardOpen((v) => !v)}
             className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition-colors ${
               boardOpen
-                ? 'border-blue-500/50 bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                ? 'border-blue-500/50 bg-blue-500/10 text-blue-700 dark:text-blue-300'
                 : 'border-hairline bg-elevated text-ink-secondary hover:text-ink'
             }`}
           >
@@ -701,33 +724,47 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
             </Button>
           )}
 
-          {/* Copy Invite Link */}
-          {!isEnded && isHost && room.scope === 'lan' && room.invite_link && (
-            <Button
-              size="sm"
-              variant="secondary"
-              className="h-7 gap-1 px-2 text-[11.5px]"
-              onClick={handleCopyInvite}
-              title={t('lanRoom.copyInvite')}
-            >
-              {copiedInvite ? (
-                <Check className="h-3 w-3 text-emerald-500" />
-              ) : (
-                <Copy className="h-3 w-3" />
+          {/* Copy Invite Link & Close LAN Sharing (LAN -> local) */}
+          {!isEnded && isHost && room.scope === 'lan' && (
+            <>
+              {room.invite_link && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 gap-1 px-2 text-[11.5px]"
+                  onClick={handleCopyInvite}
+                  title={t('lanRoom.copyInvite')}
+                >
+                  {copiedInvite ? (
+                    <Check className="h-3 w-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span className="hidden xl:inline">
+                    {copiedInvite ? t('common.copied') : t('lanRoom.copyInvite')}
+                  </span>
+                </Button>
               )}
-              <span className="hidden xl:inline">
-                {copiedInvite ? t('common.copied') : t('lanRoom.copyInvite')}
-              </span>
-            </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-7 gap-1 px-2 text-[11.5px]"
+                onClick={() => void handleDowngradeToLocal()}
+                title={t('lanRoom.downgradeToLocalTooltip')}
+              >
+                <WifiOff className="h-3 w-3" />
+                <span className="hidden xl:inline">{t('lanRoom.downgradeToLocal')}</span>
+              </Button>
+            </>
           )}
 
           {/* Dissolve / Leave */}
           {!isEnded && (
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               title={isHost ? t('lanRoom.dissolve') : t('lanRoom.leave')}
-              className="h-7 gap-1 px-2 text-[11.5px] text-red-500 hover:bg-red-500/10 hover:text-red-600"
+              className="h-7 gap-1 border-red-500/30 px-2 text-[11.5px] text-red-600 hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
               onClick={handleDissolveOrLeave}
             >
               <LogOut className="h-3 w-3" />
@@ -760,7 +797,7 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
             title={t('lanRoom.seatsRosterTitle')}
             className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition-colors ${
               rightPanelOpen && rightPanelTab === 'roster'
-                ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
                 : 'text-ink-muted hover:bg-hover hover:text-ink'
             }`}
           >
@@ -897,7 +934,7 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
                           <CheckSquare className="h-3.5 w-3.5" />
                         </button>
                       )}
-                      <span className="rounded bg-blue-500/12 px-1 py-0.2 text-[10px] font-medium text-blue-700 dark:text-blue-300">
+                      <span className="rounded bg-blue-500/10 px-1 py-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-300">
                         {it.category === 'architecture'
                           ? t('lanRoom.boardCatArch')
                           : it.category === 'todo'
@@ -937,7 +974,13 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
       {/* Main Message Stream + Approvals + Unified Componentized Composer */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4">
-          <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col space-y-3 owl-chat-column">
+          <div
+            className={`mx-auto w-full max-w-[820px] owl-chat-column ${
+              messages.length === 0 && activeBusySeats.length === 0
+                ? 'min-h-full flex flex-col justify-center'
+                : 'space-y-3'
+            }`}
+          >
             {messages.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center text-center text-ink-muted">
                 <Users className="mb-2 h-8 w-8 text-blue-500/60" />
@@ -982,21 +1025,21 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
                   return (
                     <div
                       key={msg.seq}
-                      className="mx-auto w-full max-w-2xl rounded-lg border border-hairline bg-panel px-3 py-1.5 text-[11.5px] text-ink-secondary"
+                      className="mx-auto w-full max-w-2xl overflow-hidden rounded-lg border border-hairline bg-panel px-3 py-2 text-[11.5px] text-ink-secondary"
                     >
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-start gap-1.5">
                         {msg.msg_kind === 'board_notice' ? (
-                          <Pin className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <Pin className="mt-0.5 h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
                         ) : (
-                          <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-500" />
                         )}
-                        <span className="flex-1">{msg.content}</span>
-                        <span className="text-[10.5px] text-ink-muted">
+                        <span className="min-w-0 flex-1 break-words">{msg.content}</span>
+                        <span className="shrink-0 text-[10.5px] tabular-nums text-ink-muted">
                           {formatTime(msg.timestamp)}
                         </span>
                       </div>
                       {diffAtt?.content && (
-                        <pre className="mt-1.5 overflow-x-auto rounded bg-[#14161a] p-2 font-mono text-[11px] text-zinc-200">
+                        <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[#14161a] p-2 font-mono text-[11px] leading-relaxed text-zinc-200">
                           {diffAtt.content}
                         </pre>
                       )}
@@ -1020,6 +1063,27 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
                 const fileAtts = (msg.attachments ?? []).filter(
                   (a) => a.kind === 'file' || a.kind === 'folder'
                 );
+
+                // Authoritative explicit wake targets (via [[OWL_WAKE:...]])
+                const wokenTargets =
+                  isAgent && !msg.suppress_mentions && msg.mentions?.length
+                    ? msg.mentions
+                    : [];
+
+                // Non-woken prose seat references on the latest agent messages -> 1-click safe handoff fallback!
+                const suggestedRelayHandles =
+                  isAgent && !isEnded
+                    ? seats
+                        .map((s) => s.agent_handle)
+                        .filter((h) => {
+                          if (!h || h === msg.sender_agent_handle) return false;
+                          if (wokenTargets.includes(h)) return false;
+                          const escaped = h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                          return new RegExp(`@${escaped}(?![A-Za-z0-9._-])`, 'i').test(
+                            msg.content || ''
+                          );
+                        })
+                    : [];
 
                 return (
                   <div key={msg.seq} className="group flex flex-col gap-1">
@@ -1069,7 +1133,7 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
                                 preview: msg.content,
                               })
                             }
-                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-blue-500/12 hover:text-blue-600 dark:hover:text-blue-400"
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400"
                           >
                             <Pin className="h-3 w-3" />
                             {t('lanRoom.pinToBoardBtn')}
@@ -1162,11 +1226,51 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
                       )}
 
                       {msg.content && <MarkdownRenderer content={msg.content} />}
+
+                      {(wokenTargets.length > 0 || suggestedRelayHandles.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline/70 pt-2 text-[11px]">
+                          {wokenTargets.map((h) => (
+                            <span
+                              key={`woke_${h}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 font-mono text-blue-700 dark:text-blue-300"
+                            >
+                              <ArrowRight className="h-3 w-3" />
+                              {t('lanRoom.handedOffBadge', { handle: h })}
+                            </span>
+                          ))}
+                          {suggestedRelayHandles.map((h) => (
+                            <button
+                              key={`relay_${h}`}
+                              type="button"
+                              onClick={() =>
+                                void owlApi.postLANRoomMessage(
+                                  room.room_id,
+                                  t('lanRoom.quickRelayMessage', {
+                                    handle: h,
+                                    from: msg.sender_agent_handle || 'agent',
+                                  })
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-ink-secondary hover:border-blue-500/45 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                            >
+                              <ArrowRight className="h-3 w-3" />
+                              {t('lanRoom.quickRelayBtn', { handle: h })}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })
             )}
+
+            {/* Real-time in-flight Agent activity cards (collapsed by default, expandable live trace) */}
+            {!isEnded &&
+              activeBusySeats.map((seat) => (
+                <LiveSeatActivityCard key={seat.seat_id} roomId={room.room_id} seat={seat} />
+              ))}
+
             <div ref={listEndRef} />
           </div>
         </div>

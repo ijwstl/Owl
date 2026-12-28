@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUp,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { streamQuickAsk, type QuickAskMessage } from '../api/client';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { useWindowsIMEFocusRecovery } from '../utils/useWindowsIMEFocusRecovery';
 
 interface QuickAskTurn {
   id: string;
@@ -74,6 +75,20 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
+
+  useWindowsIMEFocusRecovery({
+    textareaRef,
+    isComposingRef,
+    visible: open,
+  });
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || isComposingRef.current) return;
+    if (el.value !== input) {
+      el.value = input;
+    }
+  }, [input, open]);
   const dragStateRef = useRef<{
     startX: number;
     startY: number;
@@ -95,8 +110,12 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
       abortRef.current.abort();
       abortRef.current = null;
     }
+    isComposingRef.current = false;
     setTurns([]);
     setInput('');
+    if (textareaRef.current) {
+      textareaRef.current.value = '';
+    }
     setStreaming(false);
     setError(null);
     setQuoteExpanded(false);
@@ -340,14 +359,16 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
 
   const handleSend = useCallback(
     async (overridePrompt?: string) => {
-      const prompt = (overridePrompt ?? input).trim();
+      const liveInput = textareaRef.current?.value ?? input;
+      const prompt = (overridePrompt ?? liveInput).trim();
       if (!prompt || streaming) return;
 
       setError(null);
       if (overridePrompt === undefined) {
+        isComposingRef.current = false;
         setInput('');
         if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
+          textareaRef.current.value = '';
         }
       }
 
@@ -498,7 +519,7 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
       ref={panelRef}
       style={panelStyle}
       aria-label={t('chat.quickAskTitle')}
-      className={`absolute ${dockPositionClass} ${defaultSizeClass} z-30 flex max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] min-w-[300px] min-h-[320px] flex-col rounded-2xl border bg-panel shadow-2xl owl-popover-anim ${
+      className={`absolute ${dockPositionClass} ${defaultSizeClass} z-30 flex max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] min-w-[300px] min-h-[320px] flex-col rounded-2xl border bg-panel shadow-2xl owl-popover-anim owl-quickask-panel ${
         interacting
           ? 'select-none border-brand/60 ring-1 ring-brand/35 shadow-2xl'
           : 'border-hairline-strong'
@@ -790,35 +811,52 @@ export const QuickAskPanel: React.FC<QuickAskPanelProps> = ({
       {/* Compact Composer */}
       <div className="border-t border-hairline bg-elevated/60 p-2.5 shrink-0">
         <div className="flex items-end gap-1.5 rounded-xl border border-hairline-strong bg-panel px-2.5 py-1.5 focus-within:border-brand/60 transition-colors">
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={input}
-            onChange={(e) => {
-              setInput(e.target.value);
-              e.target.style.height = 'auto';
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 108)}px`;
-            }}
-            onCompositionStart={() => {
-              isComposingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              isComposingRef.current = false;
-              lastCompositionEndRef.current = Date.now();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !isIMEComposing(e)) {
-                e.preventDefault();
-                void handleSend();
+          <div className="grid flex-1 min-w-0 grid-cols-[minmax(0,1fr)]">
+            <div
+              aria-hidden="true"
+              className="col-start-1 row-start-1 min-w-0 invisible pointer-events-none whitespace-pre-wrap break-words py-1 text-[13px] leading-snug min-h-[1.75rem] max-h-[108px] overflow-hidden"
+            >
+              {input ? `${input}\u200b` : ' '}
+            </div>
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              defaultValue={input}
+              onChange={(e) => {
+                const composing =
+                  isComposingRef.current ||
+                  Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+                if (composing) return;
+                setInput(e.target.value);
+              }}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isComposingRef.current = false;
+                lastCompositionEndRef.current = Date.now();
+                setInput(e.currentTarget.value);
+              }}
+              onBlur={(e) => {
+                if (isComposingRef.current) {
+                  isComposingRef.current = false;
+                  setInput(e.currentTarget.value);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !isIMEComposing(e)) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder={
+                trimmedQuote
+                  ? t('chat.quickAskPlaceholderWithQuote')
+                  : t('chat.quickAskPlaceholder')
               }
-            }}
-            placeholder={
-              trimmedQuote
-                ? t('chat.quickAskPlaceholderWithQuote')
-                : t('chat.quickAskPlaceholder')
-            }
-            className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-snug text-ink placeholder:text-ink-muted focus:outline-none max-h-[108px]"
-          />
+              className="col-start-1 row-start-1 min-w-0 w-full h-full resize-none bg-transparent py-1 text-[13px] leading-snug text-ink placeholder:text-ink-muted focus:outline-none min-h-[1.75rem] max-h-[108px] overflow-y-auto whitespace-pre-wrap break-words select-text"
+            />
+          </div>
           {streaming ? (
             <button
               type="button"

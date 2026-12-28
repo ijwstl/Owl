@@ -143,6 +143,15 @@ func registerLANRoomRoutes(v1 *gin.RouterGroup, svc *Services) {
 			c.JSON(http.StatusOK, detail)
 		})
 
+		rooms.POST("/:id/downgrade-local", func(c *gin.Context) {
+			detail, err := svc.LANRooms.DowngradeToLocal(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				respondServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, detail)
+		})
+
 		rooms.POST("/:id/managed-hosts", func(c *gin.Context) {
 			var spec lanroom.ManagedHostInviteSpec
 			if err := bindJSON(c, &spec, false); err != nil {

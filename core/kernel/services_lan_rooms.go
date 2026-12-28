@@ -96,6 +96,13 @@ func (s *LANRoomService) UpgradeToLAN(ctx context.Context, roomID, listenAddr, a
 	return s.k.LANRooms.UpgradeRoomToLAN(defaultCtx(ctx), roomID, listenAddr, advertiseHost)
 }
 
+func (s *LANRoomService) DowngradeToLocal(ctx context.Context, roomID string) (*lanroom.RoomDetailView, error) {
+	if s.k.LANRooms == nil {
+		return nil, errors.New("lan room manager not initialized")
+	}
+	return s.k.LANRooms.DowngradeRoomToLocal(defaultCtx(ctx), roomID)
+}
+
 func (s *LANRoomService) Join(ctx context.Context, in lanroom.JoinRoomInput) (*lanroom.RoomDetailView, error) {
 	if s.k.LANRooms == nil {
 		return nil, errors.New("lan room manager not initialized")

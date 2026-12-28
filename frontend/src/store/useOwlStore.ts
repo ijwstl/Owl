@@ -1531,6 +1531,9 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       case 'lan_room.draft_pending':
       case 'lan_room.topic_changed': {
         const sid = evt.session_id || evt.root_session_id;
+        if (evt.type === 'lan_room.peer_updated' || evt.type === 'lan_room.draft_pending') {
+          void get().refreshLANRooms();
+        }
         if (sid) {
           void get().loadLANRoomBySession(sid);
         }

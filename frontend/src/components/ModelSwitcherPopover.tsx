@@ -25,6 +25,7 @@ interface ModelSwitcherPopoverProps {
   onSelectDraftModel?: (providerId: string, modelId: string) => void;
   compact?: boolean;
   side?: 'top' | 'bottom';
+  align?: 'start' | 'end';
 }
 
 export function resolveSessionProviderAndModel(
@@ -58,6 +59,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   onSelectDraftModel,
   compact = false,
   side = 'top',
+  align = 'start',
 }) => {
   const { t } = useTranslation();
   const config = useOwlStore((s) => s.config);
@@ -274,7 +276,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
         </button>
       </PopoverTrigger>
 
-      <PopoverContent side={side} align="start" className="w-[340px] p-0 overflow-hidden">
+      <PopoverContent side={side} align={align} className="w-[340px] p-0 overflow-hidden">
         {isACP ? (
           <>
             <div className="flex items-center gap-1.5 border-b border-hairline p-2">
