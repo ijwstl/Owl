@@ -117,8 +117,17 @@ func Open(ctx context.Context, dbPath string) (*DB, error) {
 		_ = writer.Close()
 		return nil, fmt.Errorf("open sqlite reader: %w", err)
 	}
-	reader.SetMaxOpenConns(4)
-	reader.SetMaxIdleConns(4)
+	readerConns := runtime.NumCPU()
+	if readerConns < 8 {
+		readerConns = 8
+	}
+	if readerConns > 16 {
+		readerConns = 16
+	}
+	// WAL concurrent reader pool. Callers MUST still scan and close *sql.Rows
+	// before issuing any follow-up Reader() queries to avoid pool starvation.
+	reader.SetMaxOpenConns(readerConns)
+	reader.SetMaxIdleConns(readerConns)
 	reader.SetConnMaxLifetime(0)
 
 	d.reader = reader

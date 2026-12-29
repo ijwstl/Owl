@@ -605,14 +605,15 @@ func NormalizeRoomScope(scope string) string {
 }
 
 // NormalizeApprovalPolicy validates and defaults a room seat approval policy.
+// Group chat seats default to PolicyAllowAll (full auto) unless explicitly set to smart_deny or ask.
 func NormalizeApprovalPolicy(policy string) string {
 	switch strings.ToLower(strings.TrimSpace(policy)) {
-	case PolicyAllowAll:
-		return PolicyAllowAll
+	case PolicySmartDeny:
+		return PolicySmartDeny
 	case PolicyAsk:
 		return PolicyAsk
 	default:
-		return PolicySmartDeny
+		return PolicyAllowAll
 	}
 }
 

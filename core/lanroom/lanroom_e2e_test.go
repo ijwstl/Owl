@@ -807,3 +807,128 @@ func TestGroupRoomOpenAndCloseLANRoundTrip(t *testing.T) {
 		t.Fatalf("expected re-opened LAN scope with fresh url/invite, got %+v", reopened.Room)
 	}
 }
+
+func TestListRoomsNoReaderPoolDeadlockUnderSingleConnAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	host := newTestNode(t, "alice", "Alice", "deadlock-app", func(_ sdk.ChatRequest) (string, []sdk.ToolCall) {
+		return "ok", nil
+	})
+
+	// Create multiple rooms (both local and LAN) with seats so ListRooms hydrates workspaces, seat counts & invites.
+	for i := 0; i < 3; i++ {
+		scope := lanroom.ScopeLocal
+		if i == 0 {
+			scope = lanroom.ScopeLAN
+		}
+		if _, err := host.mgr.CreateRoom(ctx, lanroom.CreateRoomInput{
+			RoomName:      "Room " + string(rune('A'+i)),
+			Scope:         scope,
+			WorkspaceID:   host.ws.ID,
+			ListenAddr:    "127.0.0.1:0",
+			AdvertiseHost: "127.0.0.1",
+			Seats: []lanroom.SeatCreateSpec{
+				{
+					AgentHandle: "agent-" + string(rune('a'+i)),
+					AccessMode:  lanroom.AccessReadWrite,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("CreateRoom %d: %v", i, err)
+		}
+	}
+
+	// Force worst-case single-connection SQLite reader pool: ANY nested Reader() query while holding
+	// an open *sql.Rows cursor will immediately deadlock under concurrent callers.
+	host.db.Reader().SetMaxOpenConns(1)
+
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for iter := 0; iter < 5; iter++ {
+				rooms, err := host.mgr.ListRooms(callCtx)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if len(rooms) != 3 {
+					errCh <- errors.New("unexpected room count")
+					return
+				}
+				for _, r := range rooms {
+					if r.WorkspaceName != "deadlock-app" || r.SeatCount != 1 {
+						errCh <- errors.New("room hydration incomplete")
+						return
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent ListRooms failed/deadlocked: %v", err)
+	}
+}
+
+func TestUpdateMaxAutoHopsRuntimeAndDefaultAllowAllPolicy(t *testing.T) {
+	ctx := context.Background()
+	host := newTestNode(t, "alice", "Alice", "hops-app", func(_ sdk.ChatRequest) (string, []sdk.ToolCall) {
+		return "ok", nil
+	})
+
+	// 1. Omitting ApprovalPolicy must default to PolicyAllowAll ("allow_all").
+	detail, err := host.mgr.CreateRoom(ctx, lanroom.CreateRoomInput{
+		RoomName:    "Hops Runtime Room",
+		Scope:       lanroom.ScopeLocal,
+		WorkspaceID: host.ws.ID,
+		MaxAutoHops: 3,
+		Seats: []lanroom.SeatCreateSpec{
+			{AgentHandle: "coder", AccessMode: lanroom.AccessReadWrite},
+			{AgentHandle: "arch", AccessMode: lanroom.AccessReadOnly, ApprovalPolicy: lanroom.PolicyAsk},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	for _, s := range detail.Seats {
+		if s.AgentHandle == "coder" && s.ApprovalPolicy != lanroom.PolicyAllowAll {
+			t.Fatalf("expected default seat policy %q, got %q", lanroom.PolicyAllowAll, s.ApprovalPolicy)
+		}
+		if s.AgentHandle == "arch" && s.ApprovalPolicy != lanroom.PolicyAsk {
+			t.Fatalf("expected explicit seat policy %q, got %q", lanroom.PolicyAsk, s.ApprovalPolicy)
+		}
+	}
+
+	// 2. Host updates max_auto_hops at runtime without overwriting existing seat policies.
+	nextHops := 7
+	updated, err := host.mgr.UpdatePolicy(ctx, detail.Room.RoomID, "", &nextHops)
+	if err != nil {
+		t.Fatalf("UpdatePolicy(max_auto_hops=7): %v", err)
+	}
+	if updated.Room.MaxAutoHops != 7 {
+		t.Fatalf("expected updated max_auto_hops=7, got %d", updated.Room.MaxAutoHops)
+	}
+	for _, s := range updated.Seats {
+		if s.AgentHandle == "arch" && s.ApprovalPolicy != lanroom.PolicyAsk {
+			t.Fatalf("updating max_auto_hops should not overwrite seat policy, got %q", s.ApprovalPolicy)
+		}
+	}
+
+	// Verify audit system_notice recorded in message stream.
+	foundNotice := false
+	for _, m := range updated.Messages {
+		if m.MsgKind == lanroom.MsgKindSystemNotice && strings.Contains(m.Content, "7") {
+			foundNotice = true
+			break
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected system_notice for max_auto_hops update in room messages")
+	}
+}

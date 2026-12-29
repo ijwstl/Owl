@@ -59,6 +59,11 @@
 ### 7. 可插拔 Agent 运行引擎（纯 ACP 标准协议）
 * **执行引擎抽象（`sdk.AgentRuntime`）**：将 Owl 内置 ReAct 循环（`OwlNativeRuntime`）与外部 Coding Agent 统一抽象（配合 `sdk.CachedCapabilitiesProvider` 透传实时能力），共享会话调度、持久化事件流、审批状态机、定时任务、IM 通道与局域网群聊。
 * **纯 ACP 协议（JSON-RPC 2.0 over stdio）**：内置 **Claude Code**（`claude-agent-acp`）、**Codex**（`codex-acp`）、**Gemini CLI**（`gemini --acp`）、**DeepSeek Harness**（`dsh --profile acp`）四大开箱预设，支持自定义任意 ACP 命令与设置页一键探活（自动发现能力、可用模型与原生斜杠指令）。
+
+<p align="center">
+  <img src="docs/screenshots/Agent-Runtime.png" alt="Owl Pure-Go Backend Agent Architecture" width="100%" />
+</p>
+
 * **完整协议能力与容错**：支持 ACP 模型动态切换（标准 `configOptions` 扁平/分组选项 + `session/set_config_option` 并兼容 `session/set_model`）、真实图片 `ContentBlock` 传递、流式 `tool_call_update` 参数/输出补全、ACP 原生 `/` 指令分组补全与透传、Owl `SKILL.md` 正文展开、按 `mcpCapabilities` 过滤与同步建连失败自动降级、多目录协商、观测态工具卡片及只读工作区写保护拦截。
 
 ### 8. 局域网多 Owl 联机群聊与统一用户身份

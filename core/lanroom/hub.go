@@ -1434,9 +1434,9 @@ func (h *Hub) handleControl(hc *hubConn, ctrl *ControlPayload) error {
 			h.mu.Unlock()
 			return errors.New("lanroom hub: only host may change max_auto_hops")
 		}
-		if ctrl.MaxAutoHops == nil || *ctrl.MaxAutoHops <= 0 {
+		if ctrl.MaxAutoHops == nil || *ctrl.MaxAutoHops <= 0 || *ctrl.MaxAutoHops > 50 {
 			h.mu.Unlock()
-			return errors.New("max_auto_hops must be positive")
+			return errors.New("max_auto_hops must be between 1 and 50")
 		}
 		h.maxAutoHops = *ctrl.MaxAutoHops
 		f, _ := EncodeFrame(FrameTypeControl, ControlPayload{
@@ -1447,6 +1447,20 @@ func (h *Hub) handleControl(hc *hubConn, ctrl *ControlPayload) error {
 			ActorName:   actorName,
 		})
 		outFrames = append(outFrames, f)
+		m := h.appendMessageLocked(RoomMessage{
+			RoomID:            h.roomID,
+			ClientMsgID:       "ctrl_" + storage.NewID(),
+			TopicID:           h.activeTopicID,
+			MsgKind:           MsgKindSystemNotice,
+			SenderUserID:      hc.userID,
+			SenderUserName:    hc.user.UserName,
+			SenderDisplayName: actorName,
+			SenderKind:        SenderKindSystem,
+			SuppressMentions:  true,
+			Content:           fmt.Sprintf("%s 将最大自动互 @ 轮数调整为 %d 轮", actorName, *ctrl.MaxAutoHops),
+			Timestamp:         time.Now().UnixMilli(),
+		})
+		noticeMsg = &m
 
 	case "kick_seat":
 		// Iron Law 3: Host-only governance.

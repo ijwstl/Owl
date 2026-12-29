@@ -2201,7 +2201,7 @@ export const owlApi = {
 
   updateLANRoomPolicy(
     roomId: string,
-    approvalPolicy: LANApprovalPolicy,
+    approvalPolicy?: LANApprovalPolicy,
     maxAutoHops?: number
   ): Promise<LANRoomDetailView> {
     return requestJson<LANRoomDetailView>(
@@ -2209,8 +2209,8 @@ export const owlApi = {
       {
         method: 'PATCH',
         body: JSON.stringify({
-          approval_policy: approvalPolicy,
-          ...(maxAutoHops ? { max_auto_hops: maxAutoHops } : {}),
+          ...(approvalPolicy ? { approval_policy: approvalPolicy } : {}),
+          ...(maxAutoHops !== undefined ? { max_auto_hops: maxAutoHops } : {}),
         }),
       }
     );

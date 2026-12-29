@@ -56,7 +56,13 @@
 
 ### 7. Pluggable Agent Runtimes (Pure ACP Standard)
 * **Runtime Abstraction (`sdk.AgentRuntime`)**: Decouples Owl's built-in ReAct engine (`OwlNativeRuntime`) from external coding agents (with optional `sdk.CachedCapabilitiesProvider` for live-discovered capabilities) so every runtime shares the same session scheduler, event store, approval tickets, schedules, IM gateway, and LAN rooms.
+
 * **Pure ACP over Stdio JSON-RPC 2.0**: Built-in presets for **Claude Code** (`claude-agent-acp`), **Codex** (`codex-acp`), **Gemini CLI** (`gemini --acp`), and **DeepSeek Harness** (`dsh --profile acp`), plus custom ACP commands with one-click Settings probing (`initialize` + `session/new` capability, model, and slash command discovery).
+
+* <p align="center">
+    <img src="docs/screenshots/Agent-Runtime.png" alt="Owl Pure-Go Backend Agent Architecture" width="100%" />
+  </p>
+
 * **Full Protocol Parity & Resilience**: Supports ACP model switching (`configOptions` flat/grouped options + `session/set_config_option` & legacy `session/set_model`), native image `ContentBlock` attachments, streaming `tool_call_update` enrichment, native ACP `/` command passthrough alongside Owl `SKILL.md` expansion, per-transport MCP filtering with automatic fallback retry, multi-root `additionalDirectories` negotiation, `observed: true` tool cards, and read-only workspace root approval guards.
 
 ### 8. LAN Multi-Owl Group Collaboration (Host-Spoke)
@@ -66,6 +72,7 @@
 
 ### 9. LAN Multi-Device Fleet Control (Unified Sidebar)
 * **One-Screen Fleet Control**: Displays **This Machine** alongside every paired LAN Owl host (macOS, Windows, and headless Linux) grouped inside one unified sidebar. Clicking any remote project or session switches the workbench context seamlessly — controlling remote workspaces, Git/SVN, embedded PTY terminals, approvals, and remote ACP engines (**Codex / Claude Code / Gemini CLI / DeepSeek Harness**) from a single desktop UI.
+
 * **Keychain-Isolated One-Click Pairing**: Remote LAN control is off by default; enabling it (via Settings or `--remote-enable --remote-port 18422`) generates a Keychain-only Bearer token and a copyable `owl-host://` pairing URI with instant token rotation and revocation, plus a cross-platform remote directory browser (Unix paths & Windows drives).
 * **Strict Execution-Host Boundary**: The local Owl kernel transparently proxies remote REST/SSE APIs and relays cross-host events/approval alerts over a single SSE connection. Unreachable (`unverifiable`) or revoked (`refused`) devices retain their last cached snapshot with clear reconnect actions, never silently fall back to local execution, and reject nested proxy loops.
 
@@ -81,10 +88,13 @@
 
 The backend kernel is organized around five cooperating layers:
 1. **Multi-Surface Ingress (`core/kernel`, `core/hosts`, `core/channel`, `core/schedule`, `core/subagent`)**: Desktop HTTP/SSE, LAN multi-host reverse proxy & SSE relay, IM bots, cron tasks, and subagents all normalize into `session.SendMessageInput` (including run-scoped `ApprovalPolicyOverride` and `UnattendedDenyOnAsk`).
-2. **Event-Sourced ReAct Core (`core/session`, `core/agent`, `core/jobs`)**: Per-session FIFO serialization with cross-session concurrency and zero idle goroutines, streaming over four LLM protocols via `EventBus`.
-3. **5-Layer Prompt Composer (`core/memory`, `core/skill`, `core/retrieval`)**: Live per-turn `P0–P4` composition with token budget caps, progressive skill disclosure, and Staging Inbox write protection.
-4. **Tool Registry & 4-Stage Permission Gate (`core/tools`, `core/approval`)**: Scope/mode filtering followed by `tool.EvaluateRisk()` → global `shell_exec` hard guardrail → optional custom `sdk.ApprovalPolicy` → `Risk × Policy` decision (`Allow` / `Ask` / `Deny`).
-5. **Unified Plugin Bus (`core/plugin`)**: Manifest validation, Zip-Slip safe installation, permission-gated `host.*` RPC callbacks, kernel bridges, and reverse-order LIFO `Scope.Dispose()`.
+
+
+
+1. **Event-Sourced ReAct Core (`core/session`, `core/agent`, `core/jobs`)**: Per-session FIFO serialization with cross-session concurrency and zero idle goroutines, streaming over four LLM protocols via `EventBus`.
+2. **5-Layer Prompt Composer (`core/memory`, `core/skill`, `core/retrieval`)**: Live per-turn `P0–P4` composition with token budget caps, progressive skill disclosure, and Staging Inbox write protection.
+3. **Tool Registry & 4-Stage Permission Gate (`core/tools`, `core/approval`)**: Scope/mode filtering followed by `tool.EvaluateRisk()` → global `shell_exec` hard guardrail → optional custom `sdk.ApprovalPolicy` → `Risk × Policy` decision (`Allow` / `Ask` / `Deny`).
+4. **Unified Plugin Bus (`core/plugin`)**: Manifest validation, Zip-Slip safe installation, permission-gated `host.*` RPC callbacks, kernel bridges, and reverse-order LIFO `Scope.Dispose()`.
 
 ---
 

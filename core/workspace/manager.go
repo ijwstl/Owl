@@ -156,6 +156,7 @@ func (m *Manager) List(ctx context.Context) ([]sdk.Workspace, error) {
 		var memEnabled int
 		var storageMode string
 		if err := rows.Scan(&ws.ID, &ws.Name, &ws.Description, &memEnabled, &storageMode, &ws.SortOrder, &ws.CreatedAt, &ws.UpdatedAt); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("workspace: scan workspace: %w", err)
 		}
 		ws.MemoryEnabled = memEnabled != 0
@@ -165,8 +166,11 @@ func (m *Manager) List(ctx context.Context) ([]sdk.Workspace, error) {
 		result = append(result, ws)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("workspace: iterate workspaces: %w", err)
 	}
+	// Explicitly release reader connection before opening the second cursor.
+	_ = rows.Close()
 
 	if len(result) == 0 {
 		return result, nil

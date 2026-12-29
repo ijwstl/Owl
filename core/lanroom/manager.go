@@ -1783,7 +1783,10 @@ func (m *Manager) UpdatePolicy(ctx context.Context, roomID, policy string, maxAu
 	if err != nil {
 		return nil, err
 	}
-	if maxAutoHops != nil && *maxAutoHops > 0 {
+	if maxAutoHops != nil {
+		if *maxAutoHops <= 0 || *maxAutoHops > 50 {
+			return nil, errors.New("lanroom: max_auto_hops must be between 1 and 50")
+		}
 		if room.Role != RoleHost {
 			return nil, errors.New("lanroom: only host may change max_auto_hops")
 		}

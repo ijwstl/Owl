@@ -356,6 +356,15 @@ func (m *Manager) nextPollDelay(ctx context.Context) time.Duration {
 		return delay
 	}
 
+	// Snapshot activeRuns before acquiring a DB reader connection so m.mu and a
+	// SQLite reader connection are never held simultaneously.
+	m.mu.Lock()
+	active := make(map[string]bool, len(m.activeRuns))
+	for k, v := range m.activeRuns {
+		active[k] = v
+	}
+	m.mu.Unlock()
+
 	rows, err := m.db.Reader().QueryContext(ctx, `
 		SELECT id, next_run_at
 		FROM scheduled_tasks
@@ -368,16 +377,13 @@ func (m *Manager) nextPollDelay(ctx context.Context) time.Duration {
 	defer func() { _ = rows.Close() }()
 
 	nowMs := m.now().UnixMilli()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	for rows.Next() {
 		var id string
 		var nextRunAt int64
 		if scanErr := rows.Scan(&id, &nextRunAt); scanErr != nil {
 			break
 		}
-		if m.activeRuns[id] {
+		if active[id] {
 			continue
 		}
 		delta := time.Duration(nextRunAt-nowMs) * time.Millisecond

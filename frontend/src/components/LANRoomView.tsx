@@ -23,6 +23,7 @@ import {
   Pin,
   Play,
   Plus,
+  Repeat,
   Send,
   ShieldAlert,
   Terminal,
@@ -108,6 +109,9 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
 
   const [boardOpen, setBoardOpen] = useState(true);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [maxHopsOpen, setMaxHopsOpen] = useState(false);
+  const [maxHopsDraft, setMaxHopsDraft] = useState('3');
+  const [updatingMaxHops, setUpdatingMaxHops] = useState(false);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
 
@@ -329,6 +333,33 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
         title: t('common.error'),
         description: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const handleSaveMaxAutoHops = async (nextVal: number) => {
+    if (!room || updatingMaxHops) return;
+    const clamped = Math.max(1, Math.min(50, Math.floor(nextVal)));
+    if (clamped === room.max_auto_hops) {
+      setMaxHopsOpen(false);
+      return;
+    }
+    setUpdatingMaxHops(true);
+    try {
+      await owlApi.updateLANRoomPolicy(room.room_id, undefined, clamped);
+      await Promise.all([loadLANRoomBySession(session.id), refreshLANRooms()]);
+      setMaxHopsOpen(false);
+      pushToast({
+        level: 'success',
+        title: t('lanRoom.maxAutoHopsUpdated', { count: clamped }),
+      });
+    } catch (err) {
+      pushToast({
+        level: 'error',
+        title: t('common.error'),
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setUpdatingMaxHops(false);
     }
   };
 
@@ -709,6 +740,106 @@ export const LANRoomView: React.FC<LANRoomViewProps> = ({ session }) => {
                 </>
               )}
             </button>
+          )}
+
+          {/* Runtime Max Auto-Hops Control (Host adjustable anytime, Peers read-only badge) */}
+          {!isEnded && isHost ? (
+            <Popover
+              open={maxHopsOpen}
+              onOpenChange={(nextOpen) => {
+                setMaxHopsOpen(nextOpen);
+                if (nextOpen) {
+                  setMaxHopsDraft(String(room.max_auto_hops || 3));
+                }
+              }}
+            >
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  title={t('lanRoom.maxAutoHopsTooltip')}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-elevated px-2 text-[11.5px] font-medium text-ink-secondary hover:border-blue-500/50 hover:text-ink transition-colors"
+                >
+                  <Repeat className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                  <span className="tabular-nums">
+                    {t('lanRoom.maxAutoHopsBadge', { count: room.max_auto_hops || 3 })}
+                  </span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-64 space-y-2.5 p-3">
+                <div>
+                  <div className="text-[12px] font-semibold text-ink">
+                    {t('lanRoom.maxAutoHops')}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">
+                    {t('lanRoom.maxAutoHopsDesc')}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-6 gap-1">
+                  {[1, 2, 3, 5, 8, 10].map((n) => {
+                    const active = (room.max_auto_hops || 3) === n;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        disabled={updatingMaxHops}
+                        onClick={() => void handleSaveMaxAutoHops(n)}
+                        className={`h-7 rounded-md border text-[11.5px] font-mono tabular-nums transition-colors ${
+                          active
+                            ? 'border-blue-500/60 bg-blue-500/10 font-semibold text-blue-700 dark:text-blue-300'
+                            : 'border-hairline bg-elevated text-ink-secondary hover:border-hairline-strong hover:text-ink'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={maxHopsDraft}
+                    onChange={(e) => setMaxHopsDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const parsed = parseInt(maxHopsDraft, 10);
+                        if (!Number.isNaN(parsed) && parsed >= 1) {
+                          void handleSaveMaxAutoHops(parsed);
+                        }
+                      }
+                    }}
+                    className="h-7 flex-1 text-center font-mono text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    disabled={updatingMaxHops}
+                    className="h-7 shrink-0 px-2.5 text-[11.5px]"
+                    onClick={() => {
+                      const parsed = parseInt(maxHopsDraft, 10);
+                      if (!Number.isNaN(parsed) && parsed >= 1) {
+                        void handleSaveMaxAutoHops(parsed);
+                      }
+                    }}
+                  >
+                    {t('common.save')}
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <span
+              title={t('lanRoom.maxAutoHopsTooltip')}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-panel px-2 text-[11.5px] text-ink-muted"
+            >
+              <Repeat className="h-3 w-3" />
+              <span className="tabular-nums">
+                {t('lanRoom.maxAutoHopsBadge', { count: room.max_auto_hops || 3 })}
+              </span>
+            </span>
           )}
 
           {/* Upgrade local -> LAN */}

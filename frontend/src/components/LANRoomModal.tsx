@@ -125,7 +125,7 @@ export const LANRoomModal: React.FC = () => {
         agent_handle: baseHandle,
         runtime_id: enabledRuntimes[0]?.id || 'owl-native',
         access_mode: 'readwrite',
-        approval_policy: 'smart_deny',
+        approval_policy: 'allow_all',
         role_hint: '',
       },
     ]);
@@ -141,7 +141,7 @@ export const LANRoomModal: React.FC = () => {
           agent_handle: sanitizeHandle(h.name || h.hostname || 'remote') || 'remote-agent',
           runtime_id: firstRt,
           access_mode: 'readwrite',
-          approval_policy: 'smart_deny',
+          approval_policy: 'allow_all',
         };
       })
     );
@@ -171,8 +171,8 @@ export const LANRoomModal: React.FC = () => {
 
   const policyOptions = useMemo(
     () => [
-      { value: 'smart_deny', label: t('lanRoom.policySmart') },
       { value: 'allow_all', label: t('lanRoom.policyAllowAll') },
+      { value: 'smart_deny', label: t('lanRoom.policySmart') },
       { value: 'ask', label: t('lanRoom.policyAsk') },
     ],
     [t]
@@ -208,7 +208,7 @@ export const LANRoomModal: React.FC = () => {
         agent_handle: 'coder',
         runtime_id: secondRt,
         access_mode: 'readwrite',
-        approval_policy: 'smart_deny',
+        approval_policy: 'allow_all',
         role_hint: t('lanRoom.presetCoderHint'),
       },
     ]);
@@ -223,7 +223,7 @@ export const LANRoomModal: React.FC = () => {
         agent_handle: idx === 1 ? 'coder' : `reviewer-${idx - 1}`,
         runtime_id: enabledRuntimes[0]?.id || 'owl-native',
         access_mode: prev.some((s) => s.access_mode === 'readwrite') ? 'readonly' : 'readwrite',
-        approval_policy: 'smart_deny',
+        approval_policy: 'allow_all',
         role_hint: '',
       },
     ]);
@@ -831,7 +831,7 @@ export const LANRoomModal: React.FC = () => {
                   <Input
                     type="number"
                     min={1}
-                    max={10}
+                    max={50}
                     value={maxAutoHops}
                     onChange={(e) => setMaxAutoHops(e.target.value)}
                     className="h-8 w-20 text-center text-[12px]"

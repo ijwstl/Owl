@@ -259,22 +259,121 @@ func (m *Manager) ListRooms(ctx context.Context) ([]RoomRecord, error) {
 	if m.db == nil {
 		return []RoomRecord{}, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rows, err := m.db.Reader().QueryContext(ctx, `SELECT `+roomSelectCols+` FROM group_rooms ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 
 	out := make([]RoomRecord, 0)
 	for rows.Next() {
-		rec, err := m.scanRoomRow(rows)
-		if err != nil {
-			return nil, err
+		rec, scanErr := m.scanRoomRow(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
 		}
-		m.hydrateRoomRecord(ctx, rec)
 		out = append(out, *rec)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	// Close cursor BEFORE issuing any follow-up Reader() queries to prevent
+	// SQLite reader connection pool starvation/deadlock under concurrency.
+	_ = rows.Close()
+
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	wsNames := make(map[string]string)
+	if wsRows, wsErr := m.db.Reader().QueryContext(ctx, `SELECT id, name FROM workspaces`); wsErr == nil {
+		for wsRows.Next() {
+			var id, name string
+			if wsRows.Scan(&id, &name) == nil {
+				wsNames[id] = name
+			}
+		}
+		_ = wsRows.Close()
+	}
+
+	type seatAgg struct {
+		total   int
+		local   int
+		busy    int
+		waiting int
+	}
+	seatCounts := make(map[string]seatAgg, len(out))
+	if seatRows, seatErr := m.db.Reader().QueryContext(ctx, `
+		SELECT
+			room_id,
+			COUNT(1),
+			COALESCE(SUM(CASE WHEN trust_mode = 'local' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN state = 'thinking' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN state IN ('waiting_approval', 'draft_pending') THEN 1 ELSE 0 END), 0)
+		FROM group_seats
+		GROUP BY room_id
+	`); seatErr == nil {
+		for seatRows.Next() {
+			var roomID string
+			var agg seatAgg
+			if seatRows.Scan(&roomID, &agg.total, &agg.local, &agg.busy, &agg.waiting) == nil {
+				seatCounts[roomID] = agg
+			}
+		}
+		_ = seatRows.Close()
+	}
+
+	hostName := ""
+	for i := range out {
+		if out[i].Role == RoleHost && out[i].Scope == ScopeLAN && out[i].Status == StatusActive && out[i].HubURL != "" {
+			if u, uErr := m.db.GetLocalUser(ctx); uErr == nil && u != nil {
+				hostName = u.DisplayName
+			}
+			break
+		}
+	}
+
+	m.mu.RLock()
+	for i := range out {
+		r := &out[i]
+		r.Connected = m.connectedByRoom[r.RoomID]
+		if r.Scope == ScopeLocal && r.Status == StatusActive {
+			r.Connected = true
+		}
+	}
+	m.mu.RUnlock()
+
+	for i := range out {
+		r := &out[i]
+		if r.WorkspaceID != "" {
+			r.WorkspaceName = wsNames[r.WorkspaceID]
+		}
+		if agg, ok := seatCounts[r.RoomID]; ok {
+			r.SeatCount = agg.total
+			r.LocalSeatCount = agg.local
+			r.BusySeatCount = agg.busy
+			r.WaitingApprovalSeatCount = agg.waiting
+		}
+		if r.Role == RoleHost && r.Scope == ScopeLAN && r.Status == StatusActive && r.HubURL != "" {
+			if tok, tokErr := m.loadJoinToken(r.JoinTokenRef); tokErr == nil && tok != "" {
+				if inv, invErr := EncodeInviteLink(RoomInvite{
+					RoomID:      r.RoomID,
+					RoomName:    r.RoomName,
+					HubURL:      r.HubURL,
+					JoinToken:   tok,
+					HostName:    hostName,
+					MaxAutoHops: r.MaxAutoHops,
+				}); invErr == nil {
+					r.InviteLink = inv
+				}
+			}
+		}
+	}
+
+	return out, nil
 }
 
 func (m *Manager) hydrateRoomRecord(ctx context.Context, r *RoomRecord) {

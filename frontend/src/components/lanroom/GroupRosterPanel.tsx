@@ -39,7 +39,7 @@ export const GroupRosterPanel: React.FC<GroupRosterPanelProps> = ({ sessionId })
   const [addSeatHandle, setAddSeatHandle] = useState('');
   const [addSeatRuntime, setAddSeatRuntime] = useState('owl-native');
   const [addSeatAccess, setAddSeatAccess] = useState<LANAccessMode>('readonly');
-  const [addSeatPolicy, setAddSeatPolicy] = useState<LANApprovalPolicy>('smart_deny');
+  const [addSeatPolicy, setAddSeatPolicy] = useState<LANApprovalPolicy>('allow_all');
   const [addSeatHint, setAddSeatHint] = useState('');
 
   const room = detail?.room;
@@ -64,8 +64,8 @@ export const GroupRosterPanel: React.FC<GroupRosterPanelProps> = ({ sessionId })
 
   const policyOptions = useMemo(
     () => [
-      { value: 'smart_deny', label: t('lanRoom.policySmart') },
       { value: 'allow_all', label: t('lanRoom.policyAllowAll') },
+      { value: 'smart_deny', label: t('lanRoom.policySmart') },
       { value: 'ask', label: t('lanRoom.policyAsk') },
     ],
     [t]
