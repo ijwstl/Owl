@@ -70,6 +70,9 @@ export const enUS: TranslationDict = {
   },
   sidebar: {
     newConversation: 'New Conversation',
+    recentMessages: 'Recent Messages',
+    noRecentMessages: 'No running or unread sessions',
+    unreadReplyBadge: 'Unread reply',
     projects: 'Projects',
     directChats: 'Chats',
     filterPlaceholder: 'Search titles or conversation content…',
@@ -1022,6 +1025,8 @@ export const enUS: TranslationDict = {
       fontScaleStandard: 'Standard',
       fontScaleLarge: 'Large',
       fontScaleXLarge: 'Extra Large',
+      showRecentMessages: 'Recent Messages',
+      showRecentMessagesDesc: 'Show running sessions and unread completed replies above Projects in the sidebar.',
       themeGalleryTitle: 'Color Themes & Plugin Packs',
       themeGalleryDesc: 'Switch between built-in themes and VS Code-style theme packs contributed by plugins with instant live apply.',
       getThemePlugins: 'Get Theme Plugins',

@@ -532,21 +532,24 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	r.markLLMSeenSeq(maxSeenSeq)
 
 	var (
-		mu                    sync.Mutex
-		contentBuf            strings.Builder
-		reasoningBuf          strings.Builder
-		pendingContent        strings.Builder
-		pendingReasoning      strings.Builder
-		streamStart           = time.Now()
-		firstTokenAt          time.Time
-		lastPublishAt         time.Time
-		promptTokens          int
-		cachedPromptTokens    int
-		outputTokens          int
-		contextUsedTokens     int
-		contextMaxTokens      int
-		estOutTokens          int
-		toolCallEventByCallID = make(map[string]string)
+		mu                     sync.Mutex
+		contentBuf             strings.Builder
+		reasoningBuf           strings.Builder
+		pendingContent         strings.Builder
+		pendingReasoning       strings.Builder
+		committedSegments      int
+		lastCommittedContent   string
+		lastCommittedReasoning string
+		streamStart            = time.Now()
+		firstTokenAt           time.Time
+		lastPublishAt          time.Time
+		promptTokens           int
+		cachedPromptTokens     int
+		outputTokens           int
+		contextUsedTokens      int
+		contextMaxTokens       int
+		estOutTokens           int
+		toolCallEventByCallID  = make(map[string]string)
 	)
 
 	flushDeltaLocked := func(force bool) {
@@ -588,6 +591,43 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		lastPublishAt = time.Now()
 	}
 
+	// commitIntermediateSegment persists any accumulated thinking/text segment as its own
+	// chronological assistant_message event before tool calls or a new thinking phase start.
+	// This mirrors Owl Native's per-step ReAct persistence so Claude Code, Codex, and other ACP
+	// engines never pile all thoughts into one box or concatenate intermediate prose across steps.
+	commitIntermediateSegment := func(emitCtx context.Context, rtID, finishReason string) error {
+		mu.Lock()
+		segContent := contentBuf.String()
+		segReasoning := reasoningBuf.String()
+		if segContent == "" && segReasoning == "" {
+			mu.Unlock()
+			return nil
+		}
+		contentBuf.Reset()
+		reasoningBuf.Reset()
+		pendingContent.Reset()
+		pendingReasoning.Reset()
+		committedSegments++
+		if strings.TrimSpace(segContent) != "" {
+			lastCommittedContent = segContent
+		}
+		if strings.TrimSpace(segReasoning) != "" {
+			lastCommittedReasoning = segReasoning
+		}
+		mu.Unlock()
+
+		_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventAssistantMessage, AssistantMessagePayload{
+			Content:      segContent,
+			Reasoning:    segReasoning,
+			FinishReason: finishReason,
+			ProviderID:   rtID,
+			Model:        sess.ModelOverride,
+			RuntimeID:    rtID,
+			Observed:     true,
+		})
+		return err
+	}
+
 	sink := sdk.RuntimeEventSinkFunc(func(emitCtx context.Context, ev sdk.RuntimeEvent) error {
 		rtID := strings.TrimSpace(ev.RuntimeID)
 		if rtID == "" {
@@ -597,6 +637,14 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		case sdk.RuntimeEventThinkingDelta:
 			if ev.Delta == "" {
 				return nil
+			}
+			mu.Lock()
+			hasPriorProse := strings.TrimSpace(contentBuf.String()) != ""
+			mu.Unlock()
+			if hasPriorProse {
+				if err := commitIntermediateSegment(emitCtx, rtID, "thinking_boundary"); err != nil {
+					return err
+				}
 			}
 			mu.Lock()
 			if firstTokenAt.IsZero() {
@@ -624,13 +672,17 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 
 		case sdk.RuntimeEventObservedToolCall:
 			mu.Lock()
-			flushDeltaLocked(true)
 			toolCallID := strings.TrimSpace(ev.ToolCallID)
 			if toolCallID == "" {
 				toolCallID = storage.NewID()
 			}
 			existingEvtID := toolCallEventByCallID[toolCallID]
 			mu.Unlock()
+			if existingEvtID == "" {
+				if err := commitIntermediateSegment(emitCtx, rtID, "tool_calls"); err != nil {
+					return err
+				}
+			}
 			toolName := strings.TrimSpace(ev.ToolName)
 			if toolName == "" {
 				toolName = "acp_tool"
@@ -660,13 +712,17 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 
 		case sdk.RuntimeEventObservedToolResult:
 			mu.Lock()
-			flushDeltaLocked(true)
 			toolCallID := strings.TrimSpace(ev.ToolCallID)
 			if toolCallID == "" {
 				toolCallID = storage.NewID()
 			}
 			existingEvtID := toolCallEventByCallID[toolCallID]
 			mu.Unlock()
+			if existingEvtID == "" {
+				if err := commitIntermediateSegment(emitCtx, rtID, "tool_calls"); err != nil {
+					return err
+				}
+			}
 			toolName := strings.TrimSpace(ev.ToolName)
 			if toolName == "" {
 				toolName = "acp_tool"
@@ -701,6 +757,9 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 			msg := formatPlanNotice(ev.Plan)
 			if msg == "" {
 				return nil
+			}
+			if err := commitIntermediateSegment(emitCtx, rtID, "tool_calls"); err != nil {
+				return err
 			}
 			_, err := s.store.AppendEvent(emitCtx, r.sessionID, runID, sourceChannel, sdk.EventSystemNotice, SystemNoticePayload{
 				Level:     "info",
@@ -765,11 +824,15 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	flushDeltaLocked(true)
 	finalContent := contentBuf.String()
 	finalReasoning := reasoningBuf.String()
+	segCount := committedSegments
+	fallbackContent := lastCommittedContent
+	fallbackReasoning := lastCommittedReasoning
 	finalPromptToks := promptTokens
 	finalCachedToks := cachedPromptTokens
 	finalOutputToks := outputTokens
 	finalCtxUsedToks := contextUsedTokens
 	finalCtxMaxToks := contextMaxTokens
+	finalEstOutToks := estOutTokens
 	firstTokAt := firstTokenAt
 	mu.Unlock()
 
@@ -781,10 +844,10 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 		if retExtID := strings.TrimSpace(turnRes.ExternalSessionID); retExtID != "" && retExtID != sess.ExternalSessionID {
 			s.persistExternalSessionIDIfUnique(runCtx, sess, retExtID)
 		}
-		if finalContent == "" && turnRes.Content != "" {
+		if segCount == 0 && finalContent == "" && turnRes.Content != "" {
 			finalContent = turnRes.Content
 		}
-		if finalReasoning == "" && turnRes.Reasoning != "" {
+		if segCount == 0 && finalReasoning == "" && turnRes.Reasoning != "" {
 			finalReasoning = turnRes.Reasoning
 		}
 		if turnRes.PromptTokens > 0 {
@@ -812,8 +875,12 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	if !firstTokAt.IsZero() {
 		firstTokenMs = firstTokAt.Sub(streamStart).Milliseconds()
 	}
-	if finalOutputToks == 0 && (finalContent != "" || finalReasoning != "") {
-		finalOutputToks = memory.EstimateTokens(finalContent + finalReasoning)
+	if finalOutputToks == 0 {
+		if finalEstOutToks > 0 {
+			finalOutputToks = finalEstOutToks
+		} else if finalContent != "" || finalReasoning != "" {
+			finalOutputToks = memory.EstimateTokens(finalContent + finalReasoning)
+		}
 	}
 	var tokPerSec float64
 	if finalOutputToks > 0 {
@@ -861,12 +928,21 @@ func (r *sessionRunner) runExternalRuntimeTurn(
 	}
 	r.setExternalHistorySeeded(true)
 
+	outcomeContent := finalContent
+	if strings.TrimSpace(outcomeContent) == "" {
+		outcomeContent = fallbackContent
+	}
+	outcomeReasoning := finalReasoning
+	if strings.TrimSpace(outcomeReasoning) == "" {
+		outcomeReasoning = fallbackReasoning
+	}
+
 	return &RunOutcome{
 		SessionID: r.sessionID,
 		RunID:     runID,
 		Status:    sdk.SessionStatusIdle,
-		Content:   finalContent,
-		Reasoning: finalReasoning,
+		Content:   outcomeContent,
+		Reasoning: outcomeReasoning,
 	}
 }
 

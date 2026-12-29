@@ -178,7 +178,7 @@ export function buildTimelineItems(
     switch (ev.event_type) {
       case 'assistant_message': {
         const p = parseJsonSafe<AssistantMessagePayload>(ev.payload);
-        if (!p || (!p.content && !p.reasoning)) break;
+        if (!p) break;
 
         const runKey = ev.run_id || ev.id;
         const acc = runAccMap.get(runKey);
@@ -188,6 +188,8 @@ export function buildTimelineItems(
           acc?.lastAssistantEventId === ev.id &&
           !acc.hasLaterNonAssistantWork &&
           !isStreamingSameRun;
+
+        if (!p.content && !p.reasoning && !showFooter) break;
 
         items.push({
           kind: 'assistant',

@@ -68,6 +68,9 @@ export const zhCN = {
   },
   sidebar: {
     newConversation: '新建对话',
+    recentMessages: '最近消息',
+    noRecentMessages: '暂无运行中或未读会话',
+    unreadReplyBadge: '有未读回复',
     projects: '项目',
     directChats: '对话',
     filterPlaceholder: '搜索会话标题或对话内容…',
@@ -1020,6 +1023,8 @@ export const zhCN = {
       fontScaleStandard: '标准',
       fontScaleLarge: '偏大',
       fontScaleXLarge: '超大',
+      showRecentMessages: '最近消息',
+      showRecentMessagesDesc: '在会话列表的项目分组上方展示正在运行中或已完成但未查看的会话。',
       themeGalleryTitle: '主题与插件配色',
       themeGalleryDesc: '支持内置亮/暗色主题与插件提供的 VS Code 风格主题包，一键切换即时生效。',
       getThemePlugins: '安装主题插件',

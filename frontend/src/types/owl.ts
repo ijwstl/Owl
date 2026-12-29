@@ -149,6 +149,7 @@ export interface RuntimeConfig {
   ui_font_scale?: UIFontScale | string;
   ui_theme_id?: string;
   custom_theme_css?: string;
+  ui_show_recent_messages?: boolean;
   log_level: 'debug' | 'info' | 'warn' | 'error' | string;
   debug_dump_llm_io: boolean;
 }

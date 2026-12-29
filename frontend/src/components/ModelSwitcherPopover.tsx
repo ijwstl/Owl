@@ -47,6 +47,69 @@ interface HoveredThinkingTarget {
   flipLeft: boolean;
 }
 
+export interface ParsedACPModelEntry {
+  raw: string;
+  provider: string;
+  model: string;
+}
+
+/**
+ * Parses an ACP model identifier into optional provider + clean model name.
+ * Supports:
+ * 1. DeepSeek Harness native tuple JSON: `["deepseek-official","deepseek-v4-flash"]` (0 = provider, 1 = model)
+ * 2. DeepSeek Harness ACP plugin wire value: `deepseek-official::deepseek-flash` (left = provider, right = model)
+ * 3. Plain model identifiers: `claude-sonnet-4`, `gpt-5`, etc.
+ */
+export function parseACPModelEntry(rawValue: string): ParsedACPModelEntry {
+  const trimmed = (rawValue || '').trim();
+  if (!trimmed) return { raw: '', provider: '', model: '' };
+
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length >= 2 &&
+        typeof parsed[0] === 'string' &&
+        typeof parsed[1] === 'string'
+      ) {
+        const provider = parsed[0].trim();
+        const model = parsed[1].trim();
+        if (provider && model) {
+          return { raw: trimmed, provider, model };
+        }
+      }
+    } catch {
+      // fall through to other formats
+    }
+  }
+
+  const sepIdx = trimmed.indexOf('::');
+  if (sepIdx > 0 && sepIdx < trimmed.length - 2) {
+    const provider = trimmed.slice(0, sepIdx).trim();
+    const model = trimmed.slice(sepIdx + 2).trim();
+    if (provider && model) {
+      return { raw: trimmed, provider, model };
+    }
+  }
+
+  return { raw: trimmed, provider: '', model: trimmed };
+}
+
+function formatACPProviderLabel(providerId: string): string {
+  const clean = providerId.trim();
+  switch (clean) {
+    case 'deepseek-official':
+      return 'DeepSeek API';
+    case 'deepseek-account':
+      return 'DeepSeek Account';
+    case 'deepseek':
+      return 'DeepSeek';
+    default:
+      return clean;
+  }
+}
+
 export function resolveSessionProviderAndModel(
   modelOverride: string | undefined,
   primaryProviderId: string | undefined,
@@ -132,24 +195,73 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   );
   const isACP = normalizedRuntimeId !== 'owl-native';
 
-  const acpAvailableModels = useMemo(() => {
+  const acpAllEntries = useMemo(() => {
     const raw = acpRuntime?.capabilities?.available_models ?? [];
     const cur = acpRuntime?.capabilities?.current_model?.trim();
     const override = (sessionModelOverride || '').trim();
     const seen = new Set<string>();
-    const list: string[] = [];
+    const list: ParsedACPModelEntry[] = [];
     const add = (m?: string) => {
       const c = (m || '').trim();
       if (!c || seen.has(c)) return;
       seen.add(c);
-      list.push(c);
+      list.push(parseACPModelEntry(c));
     };
-    add(override);
-    add(cur);
     for (const m of raw) add(m);
+    add(cur);
+    add(override);
+    return list;
+  }, [acpRuntime, sessionModelOverride]);
+
+  const hasACPProviderGroups = useMemo(
+    () => acpAllEntries.some((entry) => entry.provider.length > 0),
+    [acpAllEntries]
+  );
+
+  const acpAvailableModels = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const list = acpAllEntries.map((e) => e.raw);
     return q ? list.filter((m) => m.toLowerCase().includes(q)) : list;
-  }, [acpRuntime, sessionModelOverride, query]);
+  }, [acpAllEntries, query]);
+
+  const acpGroupedModels = useMemo(() => {
+    if (!hasACPProviderGroups) return [];
+    const q = query.trim().toLowerCase();
+    const order: string[] = [];
+    const byProvider = new Map<string, ParsedACPModelEntry[]>();
+    for (const entry of acpAllEntries) {
+      const key = entry.provider || '_other';
+      let bucket = byProvider.get(key);
+      if (!bucket) {
+        bucket = [];
+        byProvider.set(key, bucket);
+        order.push(key);
+      }
+      bucket.push(entry);
+    }
+    return order
+      .map((providerId) => {
+        const items = byProvider.get(providerId) ?? [];
+        const label =
+          providerId === '_other'
+            ? acpRuntime?.name || t('common.other', { defaultValue: 'Other' })
+            : formatACPProviderLabel(providerId);
+        const filtered = !q
+          ? items
+          : label.toLowerCase().includes(q) || providerId.toLowerCase().includes(q)
+          ? items
+          : items.filter(
+              (item) =>
+                item.model.toLowerCase().includes(q) || item.raw.toLowerCase().includes(q)
+            );
+        return {
+          providerId,
+          label,
+          items: filtered,
+        };
+      })
+      .filter((group) => group.items.length > 0);
+  }, [hasACPProviderGroups, acpAllEntries, query, acpRuntime, t]);
 
   const handleProbeACPModels = async () => {
     if (!isACP || probingACP) return;
@@ -403,11 +515,22 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
   const activeProviderName =
     enabledProviders.find((p) => p.id === active.providerId)?.name || active.providerId;
 
+  const effectiveACPRaw = isACP
+    ? (sessionModelOverride || '').trim() || (acpRuntime?.capabilities?.current_model || '').trim()
+    : '';
+  const parsedEffectiveACP = useMemo(
+    () => (effectiveACPRaw ? parseACPModelEntry(effectiveACPRaw) : null),
+    [effectiveACPRaw]
+  );
+
   const triggerLabel = isACP
-    ? (sessionModelOverride || '').trim() ||
-      acpRuntime?.capabilities?.current_model ||
-      t('runtimes.defaultModelLabel')
+    ? parsedEffectiveACP?.model || t('runtimes.defaultModelLabel')
     : active.modelId || t('chat.noModelConfigured');
+
+  const acpFooterProviderLabel =
+    parsedEffectiveACP?.provider
+      ? formatACPProviderLabel(parsedEffectiveACP.provider)
+      : acpRuntime?.name || '';
 
   const triggerEffortLabel =
     !isACP && activeThinkingMeta.options.length > 0 && activeThinkingMeta.effort
@@ -456,8 +579,12 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                         void handleSelectACPModel(query.trim());
                       }
                     }}
-                    placeholder={t('runtimes.acpModelSearchPlaceholder')}
-                    className="h-8 pl-8 text-xs bg-canvas font-mono"
+                    placeholder={
+                      hasACPProviderGroups
+                        ? t('chat.searchModels')
+                        : t('runtimes.acpModelSearchPlaceholder')
+                    }
+                    className={`h-8 pl-8 text-xs bg-canvas ${hasACPProviderGroups ? '' : 'font-mono'}`}
                   />
                 </div>
                 <button
@@ -471,51 +598,100 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                 </button>
               </div>
 
-              <div className="max-h-72 overflow-y-auto p-1.5 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => void handleSelectACPModel('')}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                    !(sessionModelOverride || '').trim()
-                      ? 'bg-active text-ink font-medium'
-                      : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                  }`}
-                >
-                  <span className="truncate">{t('runtimes.defaultModelLabel')}</span>
-                  {!(sessionModelOverride || '').trim() && <Check className="h-3.5 w-3.5 shrink-0" />}
-                </button>
+              {hasACPProviderGroups ? (
+                <div className="max-h-72 overflow-y-auto p-1.5 space-y-2">
+                  {acpGroupedModels.length === 0 ? (
+                    <div className="px-3 py-5 text-center text-xs text-ink-muted">
+                      {t('common.none')}
+                    </div>
+                  ) : (
+                    acpGroupedModels.map((group) => (
+                      <div key={group.providerId} className="space-y-0.5">
+                        <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-ink-muted">
+                          <span className="truncate">{group.label}</span>
+                          <span className="font-mono opacity-70">{group.items.length}</span>
+                        </div>
+                        {group.items.map((item) => {
+                          const isSelected = effectiveACPRaw === item.raw;
+                          return (
+                            <button
+                              key={item.raw}
+                              type="button"
+                              onClick={() => void handleSelectACPModel(item.raw)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                isSelected
+                                  ? 'bg-active text-ink font-medium'
+                                  : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                              }`}
+                            >
+                              <span className="truncate font-mono flex-1">{item.model}</span>
+                              {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))
+                  )}
 
-                {acpAvailableModels.map((modelId) => {
-                  const isSelected = (sessionModelOverride || '').trim() === modelId;
-                  return (
+                  {query.trim() && !acpAvailableModels.includes(query.trim()) && (
                     <button
-                      key={modelId}
                       type="button"
-                      onClick={() => void handleSelectACPModel(modelId)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
-                        isSelected
-                          ? 'bg-active text-ink font-medium'
-                          : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                      }`}
+                      onClick={() => void handleSelectACPModel(query.trim())}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 text-left font-mono text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
                     >
-                      <span className="truncate flex-1">{modelId}</span>
-                      {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                      <span className="truncate">
+                        {t('runtimes.useCustomModel', { model: query.trim() })}
+                      </span>
                     </button>
-                  );
-                })}
-
-                {query.trim() && !acpAvailableModels.includes(query.trim()) && (
+                  )}
+                </div>
+              ) : (
+                <div className="max-h-72 overflow-y-auto p-1.5 space-y-1">
                   <button
                     type="button"
-                    onClick={() => void handleSelectACPModel(query.trim())}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 text-left font-mono text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                    onClick={() => void handleSelectACPModel('')}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      !(sessionModelOverride || '').trim()
+                        ? 'bg-active text-ink font-medium'
+                        : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                    }`}
                   >
-                    <span className="truncate">
-                      {t('runtimes.useCustomModel', { model: query.trim() })}
-                    </span>
+                    <span className="truncate">{t('runtimes.defaultModelLabel')}</span>
+                    {!(sessionModelOverride || '').trim() && <Check className="h-3.5 w-3.5 shrink-0" />}
                   </button>
-                )}
-              </div>
+
+                  {acpAvailableModels.map((modelId) => {
+                    const isSelected = (sessionModelOverride || '').trim() === modelId;
+                    return (
+                      <button
+                        key={modelId}
+                        type="button"
+                        onClick={() => void handleSelectACPModel(modelId)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                          isSelected
+                            ? 'bg-active text-ink font-medium'
+                            : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                        }`}
+                      >
+                        <span className="truncate flex-1">{modelId}</span>
+                        {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                      </button>
+                    );
+                  })}
+
+                  {query.trim() && !acpAvailableModels.includes(query.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectACPModel(query.trim())}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 text-left font-mono text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                    >
+                      <span className="truncate">
+                        {t('runtimes.useCustomModel', { model: query.trim() })}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="border-t border-hairline p-1.5 bg-elevated/40">
                 <button
@@ -528,9 +704,9 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                 >
                   <Settings2 className="h-3.5 w-3.5 text-ink-muted" />
                   <span>{t('runtimes.manageInSettings')}</span>
-                  {acpRuntime?.name && (
-                    <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[110px]">
-                      {acpRuntime.name}
+                  {acpFooterProviderLabel && (
+                    <span className="ml-auto font-mono text-[11px] text-ink-muted truncate max-w-[130px]">
+                      {acpFooterProviderLabel}
                     </span>
                   )}
                 </button>

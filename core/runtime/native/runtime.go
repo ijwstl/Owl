@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	defaultMaxToolTurns         = 25
+	defaultMaxToolTurns         = 100
 	maxPersistedToolResultBytes = 64 * 1024
 )
 

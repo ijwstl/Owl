@@ -162,7 +162,7 @@ const InlineFileChip: React.FC<InlineFileChipProps> = React.memo(({ fileRef, lab
         });
       }}
       title={fileRef.path}
-      className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-blue-600/30 bg-blue-600/[0.15] px-1.5 py-0.5 align-baseline font-mono text-[0.86em] font-medium leading-snug text-blue-900 hover:border-blue-700/50 hover:bg-blue-600/[0.24] dark:border-sky-400/35 dark:bg-sky-500/[0.24] dark:text-sky-100 dark:hover:border-sky-300/55 dark:hover:bg-sky-500/[0.34] transition-colors cursor-pointer"
+      className="relative -top-[0.08em] mx-0.5 my-0 box-border inline-flex max-w-full items-center gap-1 rounded-md border border-blue-600/30 bg-blue-600/[0.15] px-1.5 py-[1px] align-middle font-mono text-[0.86em] font-medium leading-[1.35] text-blue-900 hover:border-blue-700/50 hover:bg-blue-600/[0.24] dark:border-sky-400/35 dark:bg-sky-500/[0.24] dark:text-sky-100 dark:hover:border-sky-300/55 dark:hover:bg-sky-500/[0.34] transition-colors cursor-pointer"
     >
       <FileTypeIcon filename={fileRef.path} className="h-3.5 w-3.5" />
       <span className="truncate">{label}</span>

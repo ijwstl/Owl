@@ -177,6 +177,78 @@ function getInitialCustomThemeCSS(): string {
   }
 }
 
+const RECENT_MESSAGES_STORAGE_KEY = 'owl:showRecentMessages';
+const UNREAD_SESSIONS_STORAGE_KEY = 'owl:unreadSessionKeys';
+
+function getInitialShowRecentMessages(): boolean {
+  try {
+    return localStorage.getItem(RECENT_MESSAGES_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function persistShowRecentMessages(enabled: boolean): void {
+  try {
+    localStorage.setItem(RECENT_MESSAGES_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
+function getInitialUnreadSessionKeys(): Record<string, true> {
+  try {
+    const raw = localStorage.getItem(UNREAD_SESSIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, true> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k && v === true) out[k] = true;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistUnreadSessionKeys(keys: Record<string, true>): void {
+  try {
+    localStorage.setItem(UNREAD_SESSIONS_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    // ignore
+  }
+}
+
+function sessionUnreadKey(hostId: string, sessionId: string): string {
+  return `${(hostId || LOCAL_HOST_ID).trim() || LOCAL_HOST_ID}:${sessionId}`;
+}
+
+function addUnreadSessionKey(
+  prev: Record<string, true>,
+  hostId: string,
+  sessionId: string
+): Record<string, true> {
+  const key = sessionUnreadKey(hostId, sessionId);
+  if (prev[key]) return prev;
+  const next: Record<string, true> = { ...prev, [key]: true };
+  persistUnreadSessionKeys(next);
+  return next;
+}
+
+function removeUnreadSessionKey(
+  prev: Record<string, true>,
+  hostId: string,
+  sessionId: string
+): Record<string, true> {
+  const key = sessionUnreadKey(hostId, sessionId);
+  if (!prev[key]) return prev;
+  const next = { ...prev };
+  delete next[key];
+  persistUnreadSessionKeys(next);
+  return next;
+}
+
 function getInitialFontScale(): UIFontScale {
   try {
     const saved = localStorage.getItem('owl:fontScale');
@@ -303,6 +375,8 @@ export interface OwlState {
   customThemeCSS: string;
   fontScale: UIFontScale;
   language: UILanguage;
+  showRecentMessages: boolean;
+  unreadSessionKeys: Record<string, true>;
   toasts: ToastItem[];
   notifications: NotificationItem[];
   notificationCenterOpen: boolean;
@@ -461,6 +535,8 @@ export interface OwlState {
   selectTheme: (themeId: string, persist?: boolean) => void;
   setCustomThemeCSS: (css: string, persist?: boolean) => void;
   setFontScale: (scale: UIFontScale, persist?: boolean) => void;
+  setShowRecentMessages: (enabled: boolean, persist?: boolean) => void;
+  markSessionRead: (hostId: string, sessionId: string) => void;
   setLanguage: (lang: UILanguage, persist?: boolean) => void;
   toggleLanguage: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => string;
@@ -554,6 +630,8 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   customThemeCSS: getInitialCustomThemeCSS(),
   fontScale: getInitialFontScale(),
   language: getInitialLanguage(),
+  showRecentMessages: getInitialShowRecentMessages(),
+  unreadSessionKeys: getInitialUnreadSessionKeys(),
   toasts: [],
   notifications: [],
   notificationCenterOpen: false,
@@ -618,6 +696,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       const nextScale = config?.runtime?.ui_font_scale
         ? normalizeFontScale(config.runtime.ui_font_scale)
         : get().fontScale;
+      const nextShowRecent =
+        typeof config?.runtime?.ui_show_recent_messages === 'boolean'
+          ? config.runtime.ui_show_recent_messages
+          : get().showRecentMessages;
       const nextThemeId = config?.runtime?.ui_theme_id?.trim()
         ? config.runtime.ui_theme_id.trim()
         : get().activeThemeId;
@@ -625,6 +707,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
 
       setAppLanguage(nextLang);
       applyFontScaleToDom(nextScale);
+      persistShowRecentMessages(nextShowRecent);
       const appliedTheme = applyThemeToDocument({
         themeId: nextThemeId,
         fallbackBase: get().theme,
@@ -675,6 +758,10 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         activeSessionId: nextActive,
         language: nextLang,
         fontScale: nextScale,
+        showRecentMessages: nextShowRecent,
+        unreadSessionKeys: nextActive
+          ? removeUnreadSessionKey(s.unreadSessionKeys, LOCAL_HOST_ID, nextActive)
+          : s.unreadSessionKeys,
         theme: appliedTheme.effectiveBase,
         activeThemeId: appliedTheme.effectiveThemeId,
         customThemeCSS: nextCustomCSS,
@@ -1050,7 +1137,16 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           if (p && targetSid) {
             set((s) => {
               const snap = s.hostSnapshots[relay.host_id] ?? makeEmptyHostSnapshot(relay.host_id);
+              const prevSess = snap.sessions.find((sess) => sess.id === targetSid);
+              const wasActive =
+                prevSess?.status === 'running' || prevSess?.status === 'waiting_approval';
+              const isRoot = !prevSess?.parent_session_id;
+              const nextUnread =
+                isRoot && wasActive && p.status === 'idle'
+                  ? addUnreadSessionKey(s.unreadSessionKeys, relay.host_id, targetSid)
+                  : s.unreadSessionKeys;
               return {
+                unreadSessionKeys: nextUnread,
                 hostSnapshots: patchHostSnapshot(s.hostSnapshots, relay.host_id, {
                   sessions: snap.sessions.map((sess) =>
                     sess.id === targetSid ? { ...sess, status: p.status } : sess
@@ -1134,7 +1230,16 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           if (p && targetSid) {
             set((s) => {
               const snap = s.hostSnapshots[LOCAL_HOST_ID] ?? makeEmptyHostSnapshot(LOCAL_HOST_ID);
+              const prevSess = snap.sessions.find((sess) => sess.id === targetSid);
+              const wasActive =
+                prevSess?.status === 'running' || prevSess?.status === 'waiting_approval';
+              const isRoot = !prevSess?.parent_session_id;
+              const nextUnread =
+                isRoot && wasActive && p.status === 'idle'
+                  ? addUnreadSessionKey(s.unreadSessionKeys, LOCAL_HOST_ID, targetSid)
+                  : s.unreadSessionKeys;
               return {
+                unreadSessionKeys: nextUnread,
                 hostSnapshots: patchHostSnapshot(s.hostSnapshots, LOCAL_HOST_ID, {
                   sessions: snap.sessions.map((sess) =>
                     sess.id === targetSid ? { ...sess, status: p.status } : sess
@@ -1252,8 +1357,21 @@ export const useOwlStore = create<OwlState>((set, get) => ({
               ? existing.map((x, i) => (i === existingIdx ? ev : x))
               : [...existing, ev].sort((a, b) => a.seq - b.seq);
           const nextStreams = { ...s.streamingBuffers };
+          let nextUnread = s.unreadSessionKeys;
           if (ev.event_type === 'assistant_message') {
             delete nextStreams[targetSid];
+            const msgPayload = parseJsonSafe<{ finish_reason?: string }>(ev.payload);
+            const reason = (msgPayload?.finish_reason || '').trim();
+            const isIntermediate = reason === 'tool_calls' || reason === 'thinking_boundary';
+            const targetSess = s.sessions.find((sess) => sess.id === targetSid);
+            const isRoot = !targetSess?.parent_session_id;
+            const isViewed =
+              s.activeAppView === 'workbench' &&
+              s.activeHostId === activeHostId &&
+              s.activeSessionId === targetSid;
+            if (!isIntermediate && isRoot && !isViewed) {
+              nextUnread = addUnreadSessionKey(nextUnread, activeHostId, targetSid);
+            }
           }
           const nextSessions = s.sessions.map((sess) =>
             sess.id === targetSid
@@ -1267,6 +1385,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           return {
             eventsBySession: { ...s.eventsBySession, [targetSid]: nextEvents },
             streamingBuffers: nextStreams,
+            unreadSessionKeys: nextUnread,
             sessions: nextSessions,
             hostSnapshots: patchHostSnapshot(s.hostSnapshots, activeHostId, {
               sessions: nextSessions,
@@ -1323,6 +1442,23 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         if (!p) return;
         const targetSid = p.session_id || evt.session_id;
         set((s) => {
+          const prevSess = s.sessions.find((sess) => sess.id === targetSid);
+          const prevStatus = s.sessionStatusById[targetSid] ?? prevSess?.status;
+          const wasActive =
+            prevStatus === 'running' ||
+            prevStatus === 'waiting_approval' ||
+            Boolean(s.streamingBuffers[targetSid]);
+          const isRoot = !prevSess?.parent_session_id;
+          const isViewed =
+            s.activeAppView === 'workbench' &&
+            s.activeHostId === activeHostId &&
+            s.activeSessionId === targetSid;
+          let nextUnread = s.unreadSessionKeys;
+          if (isRoot && wasActive && p.status === 'idle' && !isViewed) {
+            nextUnread = addUnreadSessionKey(nextUnread, activeHostId, targetSid);
+          } else if (isViewed && p.status === 'idle') {
+            nextUnread = removeUnreadSessionKey(nextUnread, activeHostId, targetSid);
+          }
           const nextStreams = { ...s.streamingBuffers };
           if (p.status === 'idle' || p.status === 'error') {
             delete nextStreams[targetSid];
@@ -1337,6 +1473,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
             }),
             sessionStatusById: { ...s.sessionStatusById, [targetSid]: p.status },
             streamingBuffers: nextStreams,
+            unreadSessionKeys: nextUnread,
           };
         });
         if (p.status === 'idle' && get().sessions.some((sess) => sess.id === targetSid)) {
@@ -1578,12 +1715,23 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         const msg = parseJsonSafe<LANRoomMessage>(evt.payload);
         if (sid && msg && typeof msg.seq === 'number') {
           set((s) => {
+            const isViewed =
+              s.activeAppView === 'workbench' &&
+              s.activeHostId === activeHostId &&
+              s.activeSessionId === sid;
+            const nextUnread =
+              !isViewed && msg.sender_kind && msg.sender_kind !== 'human'
+                ? addUnreadSessionKey(s.unreadSessionKeys, activeHostId, sid)
+                : s.unreadSessionKeys;
             const existing = s.lanRoomDetailBySession[sid];
-            if (!existing) return s;
+            if (!existing) {
+              return nextUnread === s.unreadSessionKeys ? s : { unreadSessionKeys: nextUnread };
+            }
             if (existing.messages.some((m) => m.seq === msg.seq)) {
-              return s;
+              return nextUnread === s.unreadSessionKeys ? s : { unreadSessionKeys: nextUnread };
             }
             return {
+              unreadSessionKeys: nextUnread,
               lanRoomDetailBySession: {
                 ...s.lanRoomDetailBySession,
                 [sid]: {
@@ -1852,12 +2000,13 @@ export const useOwlStore = create<OwlState>((set, get) => ({
   },
 
   selectSession: async (sessionId: string) => {
-    set({
+    set((s) => ({
       activeSessionId: sessionId,
       activeAppView: 'workbench',
       activePluginAppId: null,
       selectedJobId: null,
-    });
+      unreadSessionKeys: removeUnreadSessionKey(s.unreadSessionKeys, s.activeHostId, sessionId),
+    }));
     try {
       const selectedSess = get().sessions.find((s) => s.id === sessionId);
       if (selectedSess?.session_kind === 'lan_group') {
@@ -2424,10 +2573,20 @@ export const useOwlStore = create<OwlState>((set, get) => ({
       const nextScale = updated?.runtime?.ui_font_scale
         ? normalizeFontScale(updated.runtime.ui_font_scale)
         : get().fontScale;
+      const nextShowRecent =
+        typeof updated?.runtime?.ui_show_recent_messages === 'boolean'
+          ? updated.runtime.ui_show_recent_messages
+          : get().showRecentMessages;
       setAppLanguage(nextLang);
       applyFontScaleToDom(nextScale);
+      persistShowRecentMessages(nextShowRecent);
       void owlApi.setWindowTheme(get().theme);
-      set({ config: updated, language: nextLang, fontScale: nextScale });
+      set({
+        config: updated,
+        language: nextLang,
+        fontScale: nextScale,
+        showRecentMessages: nextShowRecent,
+      });
 
       const activeId = get().activeSessionId;
       if (activeId) {
@@ -2449,7 +2608,15 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     }
   },
 
-  setActiveAppView: (view) => set({ activeAppView: view, activePluginAppId: null }),
+  setActiveAppView: (view) =>
+    set((s) => ({
+      activeAppView: view,
+      activePluginAppId: null,
+      unreadSessionKeys:
+        view === 'workbench' && s.activeSessionId
+          ? removeUnreadSessionKey(s.unreadSessionKeys, s.activeHostId, s.activeSessionId)
+          : s.unreadSessionKeys,
+    })),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
   openSettingsTab: (tab) => set({ activeAppView: 'settings', activePluginAppId: null, settingsTab: tab }),
   setSkillsToolsTab: (tab) => set({ skillsToolsTab: tab }),
@@ -2580,6 +2747,22 @@ export const useOwlStore = create<OwlState>((set, get) => ({
     if (persist) {
       void owlApi.patchLocalConfig({ runtime: { ui_font_scale: scale } }).catch(() => {});
     }
+  },
+
+  setShowRecentMessages: (enabled, persist = true) => {
+    persistShowRecentMessages(enabled);
+    set({ showRecentMessages: enabled });
+    if (persist) {
+      void owlApi
+        .patchLocalConfig({ runtime: { ui_show_recent_messages: enabled } })
+        .catch(() => {});
+    }
+  },
+
+  markSessionRead: (hostId, sessionId) => {
+    set((s) => ({
+      unreadSessionKeys: removeUnreadSessionKey(s.unreadSessionKeys, hostId, sessionId),
+    }));
   },
 
   setLanguage: (lang, persist = true) => {
@@ -3164,8 +3347,13 @@ export const useOwlStore = create<OwlState>((set, get) => ({
         const nextSnapshots = patchHostSnapshot(s.hostSnapshots, target, {
           sessions: nextSnapSessions,
         });
+        const nextUnread = removeUnreadSessionKey(s.unreadSessionKeys, target, sessionId);
         if (s.activeHostId !== target) {
-          return { hostSnapshots: nextSnapshots, composerDrafts: nextDrafts };
+          return {
+            hostSnapshots: nextSnapshots,
+            composerDrafts: nextDrafts,
+            unreadSessionKeys: nextUnread,
+          };
         }
         const nextSessions = s.sessions.filter((item) => item.id !== sessionId);
         const nextEvents = { ...s.eventsBySession };
@@ -3180,6 +3368,7 @@ export const useOwlStore = create<OwlState>((set, get) => ({
           eventsBySession: nextEvents,
           sessionStatsById: nextStats,
           composerDrafts: nextDrafts,
+          unreadSessionKeys: nextUnread,
           activeSessionId: nextActive,
         };
       });

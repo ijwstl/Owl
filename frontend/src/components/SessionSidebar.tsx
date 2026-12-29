@@ -115,6 +115,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
   const openSettingsTab = useOwlStore((s) => s.openSettingsTab);
   const pendingApprovals = useOwlStore((s) => s.pendingApprovals);
   const activeSessionId = useOwlStore((s) => s.activeSessionId);
+  const showRecentMessages = useOwlStore((s) => s.showRecentMessages);
+  const unreadSessionKeys = useOwlStore((s) => s.unreadSessionKeys);
   const selectHostSession = useOwlStore((s) => s.selectHostSession);
   const startHostDraftSession = useOwlStore((s) => s.startHostDraftSession);
   const switchActiveHost = useOwlStore((s) => s.switchActiveHost);
@@ -620,7 +622,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
     sess: Session,
     runtimeById: Map<string, AgentRuntimeView>,
     pendingApprovalSessionIds: Set<string>,
-    lanRoomBySessionId: Map<string, LANRoomRecord>
+    lanRoomBySessionId: Map<string, LANRoomRecord>,
+    isUnread = false
   ) => {
     if (sess.session_kind === 'lan_group') {
       const room = lanRoomBySessionId.get(sess.id);
@@ -641,6 +644,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         ? 'owl-dot-running'
         : isDisconnected
         ? 'owl-dot-error'
+        : isUnread
+        ? 'bg-amber-500'
         : '';
       const groupHint = isWaiting
         ? t('sidebar.statusWaitingApproval')
@@ -648,6 +653,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
         ? t('sidebar.statusRunning')
         : isDisconnected
         ? t('lanRoom.statusDisconnected')
+        : isUnread
+        ? t('sidebar.unreadReplyBadge')
         : '';
 
       return (
@@ -680,6 +687,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       ? 'owl-dot-running'
       : sess.status === 'error'
       ? 'owl-dot-error'
+      : isUnread
+      ? 'bg-amber-500'
       : '';
     const statusHint = waiting
       ? t('sidebar.statusWaitingApproval')
@@ -687,6 +696,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       ? t('sidebar.statusRunning')
       : sess.status === 'error'
       ? t('sidebar.statusError')
+      : isUnread
+      ? t('sidebar.unreadReplyBadge')
       : '';
     const rtLabel = rt?.name || (runtimeId === 'owl-native' ? 'Owl Native' : runtimeId);
 
@@ -751,11 +762,44 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       lanRoomBySessionId.set(r.anchor_session_id, r);
     }
 
-    const renderSessionRow = (sess: Session, indented = false) => {
+    const isSessionRunningOrWaiting = (sess: Session): boolean => {
+      if (sess.session_kind === 'lan_group') {
+        const room = lanRoomBySessionId.get(sess.id);
+        if (room?.status === 'ended') return false;
+        return (
+          (room?.busy_seat_count ?? 0) > 0 ||
+          (room?.waiting_approval_seat_count ?? 0) > 0 ||
+          pendingApprovalSessionIds.has(sess.id)
+        );
+      }
+      return (
+        sess.status === 'running' ||
+        sess.status === 'waiting_approval' ||
+        pendingApprovalSessionIds.has(sess.id)
+      );
+    };
+
+    const recentSessions = showRecentMessages
+      ? rootSessions
+          .filter(
+            (s) =>
+              isSessionRunningOrWaiting(s) || Boolean(unreadSessionKeys[`${hostId}:${s.id}`])
+          )
+          .sort((a, b) => {
+            const aActive = isSessionRunningOrWaiting(a) ? 1 : 0;
+            const bActive = isSessionRunningOrWaiting(b) ? 1 : 0;
+            if (aActive !== bActive) return bActive - aActive;
+            return b.updated_at - a.updated_at;
+          })
+      : [];
+
+    const renderSessionRow = (sess: Session, indented = false, keyPrefix = '') => {
       const active = hostId === activeHostId && sess.id === activeSessionId;
       const pinned = Boolean(sess.pinned);
+      const unread =
+        Boolean(unreadSessionKeys[`${hostId}:${sess.id}`]) && !isSessionRunningOrWaiting(sess);
       return (
-        <ContextMenu key={`${hostId}:${sess.id}`}>
+        <ContextMenu key={`${keyPrefix}${hostId}:${sess.id}`}>
           <ContextMenuTrigger asChild>
             <div
               onClick={() => void selectHostSession(hostId, sess.id)}
@@ -764,10 +808,18 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
               } ${
                 active
                   ? 'bg-active text-ink font-medium'
+                  : unread
+                  ? 'text-ink font-medium hover:bg-hover'
                   : 'text-ink-secondary hover:bg-hover hover:text-ink'
               }`}
             >
-              {renderStatusDot(sess, runtimeById, pendingApprovalSessionIds, lanRoomBySessionId)}
+              {renderStatusDot(
+                sess,
+                runtimeById,
+                pendingApprovalSessionIds,
+                lanRoomBySessionId,
+                unread
+              )}
               <span className="truncate flex-1 leading-[1.35] py-0.5" title={sess.title}>
                 {sess.title || t('sidebar.newConversation')}
               </span>
@@ -845,10 +897,42 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ width = 272 }) =
       );
     };
 
+    const recentCollapseKey = `recent:${hostId}`;
     const chatCollapseKey = `chat:${hostId}`;
 
     return (
       <div className={compactSubheaders ? 'space-y-2 pl-1' : 'space-y-3'}>
+        {/* Recent Messages Section (running & unread completed sessions) */}
+        {showRecentMessages && (!compactSubheaders || recentSessions.length > 0) && (
+          <section className="space-y-1">
+            <div className="flex items-center justify-between px-2 py-0.5">
+              <span
+                onClick={() => toggleGroup(recentCollapseKey)}
+                className="text-xs font-medium text-ink-muted tracking-wide cursor-pointer hover:text-ink-secondary transition-colors"
+              >
+                {t('sidebar.recentMessages')}
+              </span>
+              {recentSessions.length > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/15 px-1.5 font-mono text-[10px] font-medium text-amber-600 dark:text-amber-300 tabular-nums">
+                  {recentSessions.length}
+                </span>
+              )}
+            </div>
+
+            {!collapsedGroups[recentCollapseKey] && (
+              <div className="owl-collapse-enter space-y-0.5">
+                {recentSessions.length === 0 ? (
+                  <p className="px-2.5 py-1.5 text-xs text-ink-muted">
+                    {t('sidebar.noRecentMessages')}
+                  </p>
+                ) : (
+                  recentSessions.map((sess) => renderSessionRow(sess, false, 'recent:'))
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Projects Section */}
         <section className="space-y-1">
           {!compactSubheaders && (

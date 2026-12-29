@@ -158,10 +158,11 @@ type RuntimeConfig struct {
 	CustomSystemPrompt string `json:"custom_system_prompt,omitempty"`
 
 	// UI preferences (hot-reloadable)
-	UILanguage     string `json:"ui_language"`                // "zh-CN" | "en-US"
-	UIFontScale    string `json:"ui_font_scale"`              // "standard" | "large" | "xlarge"
-	UIThemeID      string `json:"ui_theme_id,omitempty"`      // "builtin:dark" | "builtin:light" | "plugin:<pid>:<tid>"
-	CustomThemeCSS string `json:"custom_theme_css,omitempty"` // user-authored custom CSS overrides
+	UILanguage           string `json:"ui_language"`                // "zh-CN" | "en-US"
+	UIFontScale          string `json:"ui_font_scale"`              // "standard" | "large" | "xlarge"
+	UIThemeID            string `json:"ui_theme_id,omitempty"`      // "builtin:dark" | "builtin:light" | "plugin:<pid>:<tid>"
+	CustomThemeCSS       string `json:"custom_theme_css,omitempty"` // user-authored custom CSS overrides
+	UIShowRecentMessages bool   `json:"ui_show_recent_messages"`    // show "Recent Messages" section above Projects in sidebar
 
 	// Diagnostics & logging
 	LogLevel       string `json:"log_level"` // "debug" | "info" | "warn" | "error"
@@ -210,7 +211,7 @@ func DefaultEffectiveConfig() *EffectiveConfig {
 			LLMFirstByteTimeoutSec:  30,
 			MaxRetries:              3,
 			RetryBackoffMs:          1000,
-			MaxToolTurns:            25,
+			MaxToolTurns:            100,
 			DefaultMaxContextTokens: 128000,
 			ContextCompactRatio:     0.75,
 			ShellSyncWaitSec:        10,
@@ -226,6 +227,7 @@ func DefaultEffectiveConfig() *EffectiveConfig {
 			MemoryRequireApproval:   true,
 			UILanguage:              "zh-CN",
 			UIFontScale:             "standard",
+			UIShowRecentMessages:    false,
 			LogLevel:                "info",
 			DebugDumpLLMIO:          false,
 		},

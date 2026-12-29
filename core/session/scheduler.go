@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	defaultMaxToolTurns = 25
+	defaultMaxToolTurns = 100
 	cleanupWriteTimeout = 5 * time.Second
 )
 

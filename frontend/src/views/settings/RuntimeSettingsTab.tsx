@@ -35,7 +35,7 @@ const DEFAULT_RUNTIME: RuntimeConfig = {
   llm_first_byte_timeout_sec: 30,
   max_retries: 3,
   retry_backoff_ms: 1000,
-  max_tool_turns: 25,
+  max_tool_turns: 100,
   default_max_context_tokens: 128000,
   context_compact_ratio: 0.75,
   shell_sync_wait_sec: 10,
@@ -52,6 +52,7 @@ const DEFAULT_RUNTIME: RuntimeConfig = {
   custom_system_prompt: '',
   ui_language: 'zh-CN',
   ui_font_scale: 'standard',
+  ui_show_recent_messages: false,
   log_level: 'info',
   debug_dump_llm_io: false,
 };
@@ -61,12 +62,14 @@ export const RuntimeSettingsTab: React.FC = () => {
   const config = useOwlStore((s) => s.config);
   const language = useOwlStore((s) => s.language);
   const fontScale = useOwlStore((s) => s.fontScale);
+  const showRecentMessages = useOwlStore((s) => s.showRecentMessages);
   const theme = useOwlStore((s) => s.theme);
   const activeThemeId = useOwlStore((s) => s.activeThemeId);
   const pluginThemes = useOwlStore((s) => s.pluginThemes);
   const customThemeCSS = useOwlStore((s) => s.customThemeCSS);
   const setLanguage = useOwlStore((s) => s.setLanguage);
   const setFontScale = useOwlStore((s) => s.setFontScale);
+  const setShowRecentMessages = useOwlStore((s) => s.setShowRecentMessages);
   const selectTheme = useOwlStore((s) => s.selectTheme);
   const setCustomThemeCSS = useOwlStore((s) => s.setCustomThemeCSS);
   const setActiveAppView = useOwlStore((s) => s.setActiveAppView);
@@ -147,7 +150,7 @@ export const RuntimeSettingsTab: React.FC = () => {
     try {
       const runtimePatch: Record<string, unknown> = {};
       (Object.keys(form) as Array<keyof RuntimeConfig>).forEach((k) => {
-        if (k === 'ui_theme_id' || k === 'custom_theme_css') return;
+        if (k === 'ui_theme_id' || k === 'custom_theme_css' || k === 'ui_show_recent_messages') return;
         if (!fieldLocked(k)) {
           runtimePatch[k] = form[k];
         }
@@ -269,6 +272,21 @@ export const RuntimeSettingsTab: React.FC = () => {
               ))}
             </div>
           </div>
+        </div>
+
+        <div className="pt-3 border-t border-hairline flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-ink">
+              {t('settings.runtime.showRecentMessages')}
+            </div>
+            <p className="text-[11px] text-ink-muted mt-0.5">
+              {t('settings.runtime.showRecentMessagesDesc')}
+            </p>
+          </div>
+          <Switch
+            checked={showRecentMessages}
+            onCheckedChange={(checked) => setShowRecentMessages(checked, true)}
+          />
         </div>
 
         {/* VS Code-style Theme Picker & Plugin Themes */}
@@ -605,7 +623,7 @@ export const RuntimeSettingsTab: React.FC = () => {
             'max_tool_turns',
             t('settings.runtime.maxToolTurns'),
             undefined,
-            { min: 1, max: 100 }
+            { min: 1, max: 500 }
           )}
         </div>
       </section>
