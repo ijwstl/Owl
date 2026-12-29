@@ -104,6 +104,14 @@ func runDesktop(
 		})
 	}
 
+	initialDark := !strings.EqualFold(strings.TrimSpace(cfg.Runtime.UIThemeID), "builtin:light")
+	initialBg := application.NewRGB(16, 17, 20)
+	if !initialDark {
+		initialBg = application.NewRGB(238, 239, 242)
+	}
+	var isDarkTheme atomic.Bool
+	isDarkTheme.Store(initialDark)
+
 	mainWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            appName,
@@ -111,7 +119,7 @@ func runDesktop(
 		Height:           820,
 		MinWidth:         960,
 		MinHeight:        640,
-		BackgroundColour: application.NewRGB(16, 17, 20),
+		BackgroundColour: initialBg,
 		URL:              "/",
 		EnableFileDrop:   true,
 		DevToolsEnabled:  true,
@@ -119,9 +127,7 @@ func runDesktop(
 			TitleBar:                application.MacTitleBarHiddenInset,
 			InvisibleTitleBarHeight: 38,
 		},
-		Windows: application.WindowsWindow{
-			Theme: application.SystemDefault,
-		},
+		Windows: buildInitialWindowsWindowOptions(initialDark),
 	})
 
 	// Bridge native OS drag-and-drop file paths into the frontend composer via the session event bus.
@@ -147,15 +153,22 @@ func runDesktop(
 		}(append([]string(nil), dropped...))
 	})
 
-	// Sync native window background color with frontend light/dark theme so the macOS titlebar matches seamlessly.
+	// Sync native window chrome & background color with frontend light/dark theme
+	// (macOS hidden-inset background + Windows DWM immersive dark titlebar & caption colors).
 	// Keep trayWin transparent so its rounded-rectangle corners stay crisp in both themes.
 	var trayWin application.Window
 	k.SetWindowThemeHook(func(theme string) {
-		if strings.EqualFold(theme, "light") {
+		isDark := !strings.EqualFold(strings.TrimSpace(theme), "light")
+		isDarkTheme.Store(isDark)
+		if !isDark {
 			mainWin.SetBackgroundColour(application.NewRGB(238, 239, 242))
 		} else {
 			mainWin.SetBackgroundColour(application.NewRGB(16, 17, 20))
 		}
+		applyNativeWindowTheme(mainWin, isDark)
+	})
+	mainWin.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		applyNativeWindowTheme(mainWin, isDarkTheme.Load())
 	})
 
 	// Native double-click titlebar zoom/maximize (non-fullscreen).

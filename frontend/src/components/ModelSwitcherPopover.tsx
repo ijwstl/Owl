@@ -10,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Server,
   Settings2,
 } from 'lucide-react';
 import { owlApi } from '../api/client';
@@ -599,36 +600,48 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
               </div>
 
               {hasACPProviderGroups ? (
-                <div className="max-h-72 overflow-y-auto p-1.5 space-y-2">
+                <div className="max-h-72 overflow-y-auto p-1.5 space-y-2.5">
                   {acpGroupedModels.length === 0 ? (
                     <div className="px-3 py-5 text-center text-xs text-ink-muted">
                       {t('common.none')}
                     </div>
                   ) : (
                     acpGroupedModels.map((group) => (
-                      <div key={group.providerId} className="space-y-0.5">
-                        <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-ink-muted">
-                          <span className="truncate">{group.label}</span>
-                          <span className="font-mono opacity-70">{group.items.length}</span>
+                      <div
+                        key={group.providerId}
+                        className="pt-2 first:pt-0 border-t border-hairline/70 first:border-t-0"
+                      >
+                        <div className="flex items-center justify-between gap-2 rounded-md border border-hairline/70 bg-rail dark:bg-white/[0.055] px-2 py-1 select-none">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Server className="h-3 w-3 shrink-0 text-brand/85 dark:text-brand-ink/85" />
+                            <span className="truncate text-[11px] font-semibold tracking-wide text-ink-secondary">
+                              {group.label}
+                            </span>
+                          </div>
+                          <span className="shrink-0 rounded-full border border-hairline bg-canvas/90 dark:bg-black/30 px-1.5 py-px font-mono text-[10px] leading-tight text-ink-muted">
+                            {group.items.length}
+                          </span>
                         </div>
-                        {group.items.map((item) => {
-                          const isSelected = effectiveACPRaw === item.raw;
-                          return (
-                            <button
-                              key={item.raw}
-                              type="button"
-                              onClick={() => void handleSelectACPModel(item.raw)}
-                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                isSelected
-                                  ? 'bg-active text-ink font-medium'
-                                  : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                              }`}
-                            >
-                              <span className="truncate font-mono flex-1">{item.model}</span>
-                              {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
-                            </button>
-                          );
-                        })}
+                        <div className="mt-1 ml-2.5 border-l-2 border-hairline pl-2 space-y-0.5">
+                          {group.items.map((item) => {
+                            const isSelected = effectiveACPRaw === item.raw;
+                            return (
+                              <button
+                                key={item.raw}
+                                type="button"
+                                onClick={() => void handleSelectACPModel(item.raw)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                  isSelected
+                                    ? 'bg-active text-ink font-medium'
+                                    : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                                }`}
+                              >
+                                <span className="truncate font-mono flex-1">{item.model}</span>
+                                {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     ))
                   )}
@@ -738,7 +751,7 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
 
               {/* Grouped Provider -> Model List */}
               <div
-                className="max-h-72 overflow-y-auto p-1.5 space-y-2"
+                className="max-h-72 overflow-y-auto p-1.5 space-y-2.5"
                 onScroll={() => setHoveredThinking(null)}
               >
                 {enabledProviders.length === 0 ? (
@@ -751,73 +764,64 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                   </div>
                 ) : (
                   groups.map((group) => (
-                    <div key={group.provider.id} className="space-y-0.5">
-                      <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-ink-muted">
-                        <span className="truncate">{group.label}</span>
+                    <div
+                      key={group.provider.id}
+                      className="pt-2 first:pt-0 border-t border-hairline/70 first:border-t-0"
+                    >
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-hairline/70 bg-rail dark:bg-white/[0.055] px-2 py-1 select-none">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Server className="h-3 w-3 shrink-0 text-brand/85 dark:text-brand-ink/85" />
+                          <span className="truncate text-[11px] font-semibold tracking-wide text-ink-secondary">
+                            {group.label}
+                          </span>
+                        </div>
                         {group.loading ? (
-                          <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                          <Loader2 className="h-3 w-3 animate-spin shrink-0 text-ink-muted" />
                         ) : (
-                          <span className="font-mono opacity-70">{group.models.length}</span>
+                          <span className="shrink-0 rounded-full border border-hairline bg-canvas/90 dark:bg-black/30 px-1.5 py-px font-mono text-[10px] leading-tight text-ink-muted">
+                            {group.models.length}
+                          </span>
                         )}
                       </div>
-                      {group.models.length === 0 && !group.loading ? (
-                        <div className="px-2.5 py-1 text-xs text-ink-muted/70">
-                          {t('common.none')}
-                        </div>
-                      ) : (
-                        group.models.map((modelId) => {
-                          const isSelected =
-                            active.modelId === modelId &&
-                            (!active.providerId || active.providerId === group.provider.id);
-                          const caps = group.capsByModel.get(modelId);
-                          const ctx =
-                            caps?.max_context || group.provider.capabilities?.max_context || 0;
-                          const effortOptions = resolveModelThinkingOptions(
-                            group.provider,
-                            modelId,
-                            caps
-                          );
-                          const supportsThinking = effortOptions.length > 0;
-                          const rowEffort = supportsThinking
-                            ? resolveEffectiveThinkingEffort(
-                                effortOptions,
-                                isSelected ? sessionThinkingEffort : undefined,
-                                caps?.thinking_effort
-                              )
-                            : '';
-                          const rowEffortLabel = rowEffort
-                            ? formatThinkingEffortLabel(rowEffort)
-                            : '';
-                          const isHoveredTarget =
-                            hoveredThinking?.providerId === group.provider.id &&
-                            hoveredThinking?.modelId === modelId;
+                      <div className="mt-1 ml-2.5 border-l-2 border-hairline pl-2 space-y-0.5">
+                        {group.models.length === 0 && !group.loading ? (
+                          <div className="px-2 py-1 text-xs text-ink-muted/70">
+                            {t('common.none')}
+                          </div>
+                        ) : (
+                          group.models.map((modelId) => {
+                            const isSelected =
+                              active.modelId === modelId &&
+                              (!active.providerId || active.providerId === group.provider.id);
+                            const caps = group.capsByModel.get(modelId);
+                            const ctx =
+                              caps?.max_context || group.provider.capabilities?.max_context || 0;
+                            const effortOptions = resolveModelThinkingOptions(
+                              group.provider,
+                              modelId,
+                              caps
+                            );
+                            const supportsThinking = effortOptions.length > 0;
+                            const rowEffort = supportsThinking
+                              ? resolveEffectiveThinkingEffort(
+                                  effortOptions,
+                                  isSelected ? sessionThinkingEffort : undefined,
+                                  caps?.thinking_effort
+                                )
+                              : '';
+                            const rowEffortLabel = rowEffort
+                              ? formatThinkingEffortLabel(rowEffort)
+                              : '';
+                            const isHoveredTarget =
+                              hoveredThinking?.providerId === group.provider.id &&
+                              hoveredThinking?.modelId === modelId;
 
-                          return (
-                            <button
-                              key={`${group.provider.id}:${modelId}`}
-                              type="button"
-                              onMouseEnter={(e) => {
-                                if (supportsThinking) {
-                                  openThinkingSubmenuForRow(
-                                    e.currentTarget,
-                                    group.provider.id,
-                                    modelId,
-                                    effortOptions,
-                                    rowEffort,
-                                    isSelected
-                                  );
-                                } else {
-                                  scheduleHoverClose();
-                                }
-                              }}
-                              onMouseLeave={() => {
-                                if (supportsThinking) {
-                                  scheduleHoverClose();
-                                }
-                              }}
-                              onClick={(e) => {
-                                if (supportsThinking) {
-                                  if (isSelected && !isHoveredTarget) {
+                            return (
+                              <button
+                                key={`${group.provider.id}:${modelId}`}
+                                type="button"
+                                onMouseEnter={(e) => {
+                                  if (supportsThinking) {
                                     openThinkingSubmenuForRow(
                                       e.currentTarget,
                                       group.provider.id,
@@ -826,44 +830,67 @@ export const ModelSwitcherPopover: React.FC<ModelSwitcherPopoverProps> = ({
                                       rowEffort,
                                       isSelected
                                     );
-                                    return;
+                                  } else {
+                                    scheduleHoverClose();
                                   }
-                                  void handleSelectModel(
-                                    group.provider.id,
-                                    modelId,
-                                    rowEffort || effortOptions[0]
-                                  );
-                                } else {
-                                  void handleSelectModel(group.provider.id, modelId, '');
-                                }
-                              }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                isSelected || isHoveredTarget
-                                  ? 'bg-active text-ink font-medium'
-                                  : 'text-ink-secondary hover:bg-hover hover:text-ink'
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                <span className="truncate font-mono">{modelId}</span>
-                                {supportsThinking && rowEffortLabel && (
-                                  <span className="shrink-0 font-mono text-[11px] font-normal text-ink-muted">
-                                    {rowEffortLabel}
-                                  </span>
-                                )}
-                              </div>
-                              <span className="flex items-center gap-1.5 shrink-0 text-[10px] text-ink-muted">
-                                {caps?.vision && <Eye className="h-3 w-3" />}
-                                {ctx > 0 && <span className="font-mono">{formatTokenCount(ctx)}</span>}
-                                {supportsThinking ? (
-                                  <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />
-                                ) : (
-                                  isSelected && <Check className="h-3.5 w-3.5 text-ink" />
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })
-                      )}
+                                }}
+                                onMouseLeave={() => {
+                                  if (supportsThinking) {
+                                    scheduleHoverClose();
+                                  }
+                                }}
+                                onClick={(e) => {
+                                  if (supportsThinking) {
+                                    if (isSelected && !isHoveredTarget) {
+                                      openThinkingSubmenuForRow(
+                                        e.currentTarget,
+                                        group.provider.id,
+                                        modelId,
+                                        effortOptions,
+                                        rowEffort,
+                                        isSelected
+                                      );
+                                      return;
+                                    }
+                                    void handleSelectModel(
+                                      group.provider.id,
+                                      modelId,
+                                      rowEffort || effortOptions[0]
+                                    );
+                                  } else {
+                                    void handleSelectModel(group.provider.id, modelId, '');
+                                  }
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                  isSelected || isHoveredTarget
+                                    ? 'bg-active text-ink font-medium'
+                                    : 'text-ink-secondary hover:bg-hover hover:text-ink'
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <span className="truncate font-mono">{modelId}</span>
+                                  {supportsThinking && rowEffortLabel && (
+                                    <span className="shrink-0 font-mono text-[11px] font-normal text-ink-muted">
+                                      {rowEffortLabel}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="flex items-center gap-1.5 shrink-0 text-[10px] text-ink-muted">
+                                  {caps?.vision && <Eye className="h-3 w-3" />}
+                                  {ctx > 0 && (
+                                    <span className="font-mono">{formatTokenCount(ctx)}</span>
+                                  )}
+                                  {supportsThinking ? (
+                                    <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />
+                                  ) : (
+                                    isSelected && <Check className="h-3.5 w-3.5 text-ink" />
+                                  )}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
                   ))
                 )}
